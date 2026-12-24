@@ -1,0 +1,108 @@
+# KV260 MiSTer Platform — Authoritative Feature Parity Matrix
+
+This matrix audits upstream **Main_MiSTer** + **Template_MiSTer/sys** subsystem-by-subsystem against the **KV260 MiSTer Platform**, plus first-principles **KV260-Beyond** innovations enabled by ZynqMP (4x Cortex-A53, 4 GB DDR4, 256K LUTs, URAM, VCU H.264/H.265, DisplayPort 1.4, INA260 power telemetry, Gigabit Ethernet).
+
+Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped, advanced items remain) | **MISSING** (planned) | **KV260-BEYOND** (exceeds DE10-Nano MiSTer)
+
+---
+
+## 1. Menu & Navigation
+| Feature | Upstream MiSTer | KV260 Status | Notes / Target Iteration |
+|---|---|---|---|
+| Framebuffer 1080p menu UI | `Main_MiSTer` OSD | **DONE** | 1080p32 native `kv260-menu` with 3 themes |
+| Hierarchical `_Arcade/_Console/_Computer/_Utility` folders | Yes | **DONE (Iter 1)** | Folder browser + flat `.kvcore` discovery |
+| Favorites & Recents lists | `favorites`, `recents` | **DONE (Iter 1)** | `F` toggle -> `favorites.txt`, launch -> `recents.txt` |
+| Search / alphabetical jump | Quick jump | **PARTIAL** | Iter 2: live prefix search filter in menu |
+| Custom wallpapers & menu fonts | `menu.png`, `font=` | **MISSING** | Iter 2: PNG/BMP wallpaper + custom bitmap font |
+| Clock / NTP status bar | RTC / NTP | **DONE (Iter 1)** | Live clock + HW telemetry bar in menu header |
+| In-menu Screenshots viewer | `/media/fat/screenshots` | **PARTIAL** | Iter 1: PNG capture (`S`) + WebUI viewer; Iter 2: in-menu gallery |
+
+## 2. `MiSTer.ini` & Configuration
+| Feature | Upstream MiSTer | KV260 Status | Notes / Target Iteration |
+|---|---|---|---|
+| `[MiSTer]` global INI parser/writer | `MiSTer.ini` | **DONE** | Atomic save, comment-safe |
+| Per-core `[core]` section overrides | `[dirtfox]`, `[ao486]` | **DONE (Iter 1)** | `mister_ini_get_core()` falls back to `[MiSTer]` |
+| `MiSTer_alt_1..3.ini` runtime profile switching | Yes | **DONE (Iter 1)** | Active profile switcher in menu & WebUI |
+| Core key parity (`vscale_mode`, `vsync_adjust`, `reset_combo`, `controller_info`, `recents`, `scanlines`, `shadow_mask`) | Yes | **DONE (Iter 1)** | Full key support in `mister_ini` + menu |
+
+## 3. Core `CONF_STR` Dynamic OSD Protocol & `/sys` Framework
+| Feature | Upstream MiSTer | KV260 Status | Notes / Target Iteration |
+|---|---|---|---|
+| Reusable PL AXI-Lite 40x16 OSD compositor | `sys/osd.v` | **DONE** | `rtl/kv260_osd_overlay.sv` (`0x60..0x68`) |
+| Dynamic `CONF_STR` parser (`O`, `T`, `F`, `S`, `DIP`, `P1..P9`, `-`) | `user_io.cpp` | **DONE (Iter 1)** | `platform/src/conf_str.c/.h` + 64-bit `status` word |
+| Per-core `<core>.cfg` persistence | `/media/fat/config/*.cfg` | **DONE (Iter 1)** | Binary/text persistence in `conf_str` |
+| Live PL `hps_io` AXI-Lite bridge for `CONF_STR` + 64-bit `status` | `sys/hps_io.sv` | **MISSING** | Iter 2: reusable `rtl/kv260_hps_io.sv` for any ported core |
+| In-core file picker (`F`/`S` ROM/VHD/ISO mount from OSD) | `user_io` | **MISSING** | Iter 2: wire `conf_str` file mounts into PL OSD |
+
+## 4. Storage & Virtual Media
+| Feature | Upstream MiSTer | KV260 Status | Notes / Target Iteration |
+|---|---|---|---|
+| `/media/fat` MiSTer layout | Yes | **DONE** | `Cores`, `games`, `config`, `Scripts`, `savestates`, `screenshots` |
+| `.mra` Arcade ROM auto-packer | `mra` | **DONE** | `kv260-mra` XML + interleave + repeat + CRC32 |
+| VHD / disk image launcher (`z86_pc`) | `ao486` VHD | **DONE** | Auto-discovers `.vhd` images under `/media/fat/games/z86_pc` |
+| Persistent NVRAM / SRAM autosave | `autosave` | **PARTIAL** | Dirt Fox Cab 0/1 NVRAM preserved; Iter 2: generic BRAM autosave daemon |
+| USB / SMB / CIFS / NFS network mounts | `cifs` | **PARTIAL** | `network_smb.sh` ready; kernel fragment staged (`CONFIG_CIFS`) |
+
+## 5. Video Pipeline
+| Feature | Upstream MiSTer | KV260 Status | Notes / Target Iteration |
+|---|---|---|---|
+| EDID-aware resolution modes (`720p60`, `1080p60`, `1440p60`, `4k30`) | `video_mode` | **DONE** | `kv260-video-mode.sh` + `MiSTer.ini` |
+| Integer / aspect ratio scaling | `vscale_mode` | **PARTIAL** | 3x integer 1080p60 native in PL; Iter 2: dynamic PL aspect scaler |
+| Hardware Scanlines (25/50/75%) | `sys/video_mixer` | **DONE (Iter 1)** | `rtl/kv260_crt_filter.sv` (`0x6C CRT_CTRL`) |
+| Hardware CRT Shadow Masks (Aperture Grille / Slot / Triad) | `shadow_mask` | **DONE (Iter 1)** | Live AXI-Lite programmable in `kv260_crt_filter.sv` |
+| Brightness boost compensation | Gamma / luma | **DONE (Iter 1)** | Saturating +12.5% / +25% / +37.5% in `kv260_crt_filter.sv` |
+| Polyphase / bilinear scaler & custom gamma LUTs | `ascal.vhd` | **MISSING** | Iter 2: BRAM 256x8 RGB gamma LUT + polyphase filter |
+| Low-latency VSync / genlock (`vsync_adjust=2`) | `sys_top` | **PARTIAL** | PL locked to DP pixel clock; Iter 2: dynamic PLL lock |
+
+## 6. Audio Pipeline
+| Feature | Upstream MiSTer | KV260 Status | Notes / Target Iteration |
+|---|---|---|---|
+| 48 kHz HDMI / DisplayPort PCM audio | Yes | **DONE** | Zero-xrun ALSA FIFO from PL (`kv260_dp_audio.sv`) |
+| Dual-cabinet Split L/R & Blend stereo routing | N/A | **KV260-BEYOND** | Live PL split (L=Cab0, R=Cab1) / Blend / Per-cab mute |
+| Programmable audio low-pass filters & volume/balance | `audio_filter` | **MISSING** | Iter 2: PL IIR LPF + digital volume register |
+| USB Audio DAC routing | ALSA | **MISSING** | Iter 2: selectable ALSA sink in `MiSTer.ini` |
+
+## 7. Input & Peripherals
+| Feature | Upstream MiSTer | KV260 Status | Notes / Target Iteration |
+|---|---|---|---|
+| Evdev USB gamepads & keyboards | `input.cpp` | **DONE** | VID/PID per-device mapping (`input_map.c`) |
+| Interactive Gamepad Remap Wizard | Define Buttons | **DONE (Iter 1)** | Live remap wizard in `kv260-menu` Controllers tab |
+| Hot-plug USB input rescan | Yes | **DONE (Iter 1)** | Auto-rescan in menu + loader |
+| Turbo / autofire, analog deadzone, `reset_combo`, `controller_info` toast | Yes | **PARTIAL** | INI keys in Iter 1; Iter 2: PL turbo/autofire + OSD toast |
+| Mouse / spinner / steering wheel / SNAC PMOD | Yes | **MISSING** | Iter 2: evdev relative axis + KV260 PMOD SNAC pinout |
+
+## 8. Savestates, Cheats & Screenshots
+| Feature | Upstream MiSTer | KV260 Status | Notes / Target Iteration |
+|---|---|---|---|
+| Versioned CRC32 Savestate Slots 0–3 (`.kss`) | `savestates` | **DONE** | `savestate.c/.h` wired into live PL OSD |
+| Full CPU/RAM PL freeze savestates | Core-specific | **MISSING** | Iter 2: wire `ns2_rtl/savestate/` M68K/M6809 park & DDR4 dump |
+| Cheat engine (`.cht` / `.zip` + OSD toggle) | `cheats.cpp` | **MISSING** | Iter 2: `.cht` parser + AXI-Lite cheat bus |
+| PNG Screenshot capture (Menu + WebUI) | `ScreenShot` | **DONE (Iter 1)** | Pure-C PNG writer -> `/media/fat/screenshots/` + `/api/screenshot.png` |
+
+## 9. System, Networking & Ecosystem
+| Feature | Upstream MiSTer | KV260 Status | Notes / Target Iteration |
+|---|---|---|---|
+| Quiet boot (`boot_debug=0|1`) preserving serial recovery | N/A | **DONE** | `kv260-boot-config.sh` + `kv260-mkimage` |
+| Core & platform updater (`update_cores.sh`) | `update_all` | **DONE** | Manifest SHA256 verify + atomic backup/rollback |
+| Bluetooth (`btusb`/BlueZ) & CIFS kernel support | Built-in | **PARTIAL** | Buildroot fragment ready; needs kernel/rootfs refresh |
+| NTP / mDNS / Samba server | Built-in | **MISSING** | Iter 2: Buildroot rootfs refresh bundle |
+
+---
+
+## 10. KV260-Beyond First-Principles Innovations (Impossible on DE10-Nano)
+| Innovation | Why KV260 Enables It | Status | Roadmap |
+|---|---|---|---|
+| **Dual-Cabinet 1080p60 + Split L/R Audio** | 256K LUTs + URAM dual-FB | **KV260-BEYOND (DONE)** | Shipped for Dirt Fox Dual; reusable `kv260_video_out` |
+| **Zero-Dep Companion WebUI & REST API (`kv260-webui`)** | 4x Cortex-A53 + GbE | **KV260-BEYOND (Iter 1)** | Mac/iPhone control plane: telemetry, launch, INI, screenshots, scripts |
+| **Live Hardware Telemetry HUD (INA260 W/V/A + SYSMON °C)** | KV260 INA260 + ZynqMP AMS | **KV260-BEYOND (Iter 1)** | Live in `kv260-menu` & `kv260-webui`; Iter 2: optional PL OSD corner HUD |
+| **Programmable PL CRT Pipeline (Scanlines + 3 Masks + Boost)** | Abundant PL DSP/LUTs | **KV260-BEYOND (Iter 1)** | `rtl/kv260_crt_filter.sv` (`0x6C CRT_CTRL`) before OSD |
+| **DDR4 Ring-Buffer Rewind & Run-Ahead** | 4 GB 64-bit DDR4 + HP0..HP3 | **KV260-BEYOND (Iter 2)** | 60-second instant rewind + 1-2 frame run-ahead |
+| **Zero-Overhead VCU H.264/H.265 Recording & Streaming** | ZynqMP EV hardened VCU | **KV260-BEYOND (Iter 3)** | 1080p60 hardware capture/RTMP stream with 0% CPU impact |
+| **LAN Lockstep / Ring-Link Auto-Discovery Daemon** | GbE + PL C139 FIFO bridge | **KV260-BEYOND (PARTIAL)** | `dirtfox-kv260-netd` shipped; Iter 2: mDNS peer auto-discovery |
+
+---
+
+## Iteration Roadmap
+- **Iteration 1 (Current):** Parity Matrix, `CONF_STR` parser, `MiSTer.ini` `[core]` + alt-INI, `hw_telemetry`, `kv260-menu` v2 (folders, Favorites, Recents, Remap Wizard, PNG screenshots, telemetry bar), `kv260-webui` (HTTP/REST SPA), and `rtl/kv260_crt_filter.sv` + Verilator + Vivado.
+- **Iteration 2:** Reusable `rtl/kv260_hps_io.sv` (live `CONF_STR` + 64-bit `status` + file mount in PL OSD), `.cht` cheat engine, PL gamma LUT + audio LPF, full M68K/M6809 savestate freeze + DDR4 rewind ring-buffer, Buildroot BT/CIFS/mDNS/Samba rootfs refresh.
+- **Iteration 3:** ZynqMP VCU H.264/H.265 zero-overhead recording/streaming, PMOD SNAC adapter support, multi-core arcade/console ports using the unified `kv260_sys` template.

@@ -65,6 +65,12 @@ int main(void) {
 
     unlink(path);
     unlink(cfg_path);
+    mister_ini_set(&ini, "dirtfox", "scanlines", "75");
+    assert(strcmp(mister_ini_get_core(&ini, "dirtfox", "scanlines", "0"), "75") == 0);
+    assert(strcmp(mister_ini_get_core(&ini, "z86_pc", "scanlines", "0"), "0") == 0);
+    char altp[128];
+    mister_ini_profile_path(altp, sizeof(altp), "/tmp", 2);
+    assert(strcmp(altp, "/tmp/media/fat/MiSTer_alt_2.ini") == 0);
     printf("PASS: test_mister_ini (all assertions passed)\n");
     return 0;
 }

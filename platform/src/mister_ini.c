@@ -305,3 +305,20 @@ int mister_ini_save_cfg(const mister_ini_t *ini, const char *section, const char
     }
     return 0;
 }
+
+const char *mister_ini_get_core(const mister_ini_t *ini, const char *core_section,
+                                const char *key, const char *default_val) {
+    if (ini && core_section && core_section[0]) {
+        const char *v = mister_ini_get(ini, core_section, key, NULL);
+        if (v) return v;
+    }
+    return mister_ini_get(ini, "MiSTer", key, default_val);
+}
+
+void mister_ini_profile_path(char *out, size_t out_sz, const char *fat_root, int profile) {
+    const char *r = (fat_root && fat_root[0]) ? fat_root : "";
+    if (profile >= 1 && profile <= 3)
+        snprintf(out, out_sz, "%s/media/fat/MiSTer_alt_%d.ini", r, profile);
+    else
+        snprintf(out, out_sz, "%s/media/fat/MiSTer.ini", r);
+}

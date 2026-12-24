@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BUILD="$ROOT/build-host"
+TMP="$(mktemp -d)"
+PID=""
+cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null || true; rm -rf "$TMP"; }
+trap cleanup EXIT
+
+mkdir -p "$TMP/root/media/fat/cores" "$TMP/root/media/fat/Scripts" "$TMP/sys/sys/class/hwmon/hwmon1" "$TMP/sys/proc"
+printf "[MiSTer]\nvideo_mode=1080p60\nboot_debug=0\nscanlines=50\nshadow_mask=grille\n" > "$TMP/root/media/fat/MiSTer.ini"
+printf "id=dirtfox_dual\nname=Dirt Fox Dual\ncategory=Arcade\nlauncher=/bin/true\n" > "$TMP/root/media/fat/cores/dirtfox_dual.kvcore"
+printf "#!/bin/sh\necho HELLO_FROM_SCRIPT\n" > "$TMP/root/media/fat/Scripts/hello.sh"
+chmod +x "$TMP/root/media/fat/Scripts/hello.sh"
+printf "ina260\n" > "$TMP/sys/sys/class/hwmon/hwmon1/name"
+printf "4190000\n" > "$TMP/sys/sys/class/hwmon/hwmon1/power1_input"
+printf "5050\n" > "$TMP/sys/sys/class/hwmon/hwmon1/in1_input"
+printf "763\n" > "$TMP/sys/sys/class/hwmon/hwmon1/curr1_input"
+printf "0.55 0.40 0.30 1/50 10\n" > "$TMP/sys/proc/loadavg"
+printf "1234.0 4000.0\n" > "$TMP/sys/proc/uptime"
+printf "MemTotal: 4096000 kB\nMemAvailable: 3072000 kB\n" > "$TMP/sys/proc/meminfo"
+
+PORT=18095
+"$BUILD/kv260-webui" --port "$PORT" --root "$TMP/root" --sysfs "$TMP/sys" >"$TMP/webui.log" 2>&1 &
+PID=$!
+sleep 0.5
+
+# 1. GET /
+curl -sf "http://127.0.0.1:$PORT/" | grep -q "KV260 MiSTer Platform"
+# 2. GET /api/status (verify INA260 power & INI keys)
+ST=$(curl -sf "http://127.0.0.1:$PORT/api/status")
+echo "$ST" | grep -q '"power_w":4.190'
+echo "$ST" | grep -q '"scanlines":"50"'
+# 3. GET /api/cores
+curl -sf "http://127.0.0.1:$PORT/api/cores" | grep -q '"id":"dirtfox_dual"'
+# 4. POST /api/ini + readback
+curl -sf -X POST -d '{"key":"video_mode","value":"4k30"}' "http://127.0.0.1:$PORT/api/ini" | grep -q '"ok":true'
+curl -sf "http://127.0.0.1:$PORT/api/ini" | grep -q '"video_mode":"4k30"'
+# 5. GET /api/screenshot.png (check PNG 8-byte magic header)
+curl -sf "http://127.0.0.1:$PORT/api/screenshot.png" -o "$TMP/shot.png"
+python3 -c "import sys; d=open(sys.argv[1],'rb').read(); assert d[:8]==b'\x89PNG\r\n\x1a\n'" "$TMP/shot.png"
+# 6. POST /api/scripts/run (allowlisted script)
+curl -sf -X POST -d '{"script":"hello.sh"}' "http://127.0.0.1:$PORT/api/scripts/run" | grep -q "HELLO_FROM_SCRIPT"
+# 7. Security: reject path traversal & shell injection
+CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d '{"script":"../../etc/passwd"}' "http://127.0.0.1:$PORT/api/scripts/run")
+[ "$CODE" = "400" ] || { echo "FAIL security code=$CODE"; exit 1; }
+CODE2=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d '{"key":"a;id","value":"1"}' "http://127.0.0.1:$PORT/api/ini")
+[ "$CODE2" = "400" ] || { echo "FAIL security ini code=$CODE2"; exit 1; }
+echo "PASS: test_webui (HTML, /api/status, /api/cores, /api/ini, /api/screenshot.png, /api/scripts/run, traversal & injection rejected)"

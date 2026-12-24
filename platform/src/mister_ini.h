@@ -44,6 +44,12 @@ int mister_ini_save(const mister_ini_t *ini, const char *path);
 int mister_ini_save_cfg(const mister_ini_t *ini, const char *section, const char *path);
 
 /* Lookup key in section (case-insensitive section & key). Returns def if not found. */
+/* Per-core override lookup: checks [core_section] first, then falls back to [MiSTer]. */
+const char *mister_ini_get_core(const mister_ini_t *ini, const char *core_section,
+                                const char *key, const char *default_val);
+/* Build path for profile 0 (MiSTer.ini) or 1..3 (MiSTer_alt_1..3.ini). */
+void mister_ini_profile_path(char *out, size_t out_sz, const char *fat_root, int profile);
+
 const char *mister_ini_get(const mister_ini_t *ini, const char *section,
                            const char *key, const char *def);
 

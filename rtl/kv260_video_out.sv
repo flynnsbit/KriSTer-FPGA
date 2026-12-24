@@ -181,7 +181,8 @@ module kv260_video_out #(
 	output reg        vid_de,
 
 	input      [7:0]  osd_ctrl,
-	input             osd_wr_en,
+	input         osd_wr_en,
+	input  [7:0]  crt_ctrl,
 	input      [9:0]  osd_wr_addr,
 	input      [15:0] osd_wr_data,
 
@@ -383,7 +384,11 @@ module kv260_video_out #(
 	endgenerate
 
 	reg [1:0] cab0_hit_d, cab1_hit_d, de_d, hs_d, vs_d, rd_sel0_d, rd_sel1_d;
+	reg [1:0] ysub_d0, ysub_d1, xmod_d0, xmod_d1, vlow_d0, vlow_d1;
+	reg [1:0] h_mod3;
 	always @(posedge clk_dp) begin
+		if (rst_dp || h_last) h_mod3 <= 2'd0;
+		else h_mod3 <= (h_mod3 == 2'd2) ? 2'd0 : (h_mod3 + 2'd1);
 		cab0_hit_d <= {cab0_hit_d[0], cab0_hit};
 		cab1_hit_d <= {cab1_hit_d[0], cab1_hit};
 		de_d       <= {de_d[0], de_w};
@@ -391,6 +396,9 @@ module kv260_video_out #(
 		vs_d       <= {vs_d[0], vsync_w};
 		rd_sel0_d  <= {rd_sel0_d[0], rd_sel0};
 		rd_sel1_d  <= {rd_sel1_d[0], rd_sel1};
+		ysub_d0    <= y_sub;   ysub_d1 <= ysub_d0;
+		xmod_d0    <= h_mod3;  xmod_d1 <= xmod_d0;
+		vlow_d0    <= vcnt[1:0]; vlow_d1 <= vlow_d0;
 	end
 
 	wire [23:0] pix0 = rd_sel0_d[1] ? fb0_dout[47:24] : fb0_dout[23:0];
@@ -400,13 +408,22 @@ module kv260_video_out #(
 	wire [7:0] base_g = cab0_hit_d[1] ? pix0[15:8]  : (cab1_hit_d[1] ? pix1[15:8]  : 8'd0);
 	wire [7:0] base_b = cab0_hit_d[1] ? pix0[7:0]   : (cab1_hit_d[1] ? pix1[7:0]   : 8'd0);
 
+	wire [7:0] crt_r, crt_g, crt_b;
+	kv260_crt_filter u_crt (
+		.clk_dp(clk_dp), .rst_dp(rst_dp), .crt_ctrl(crt_ctrl),
+		.active(cab0_hit_d[1] | cab1_hit_d[1]),
+		.x_mod3(xmod_d1), .y_sub(ysub_d1), .vcnt_low(vlow_d1),
+		.in_r(base_r), .in_g(base_g), .in_b(base_b),
+		.out_r(crt_r), .out_g(crt_g), .out_b(crt_b)
+	);
+
 	wire [7:0] osd_r, osd_g, osd_b;
 	kv260_osd_overlay u_osd (
 		.clk_sys(clk_sys), .rst_sys(rst_sys),
 		.osd_wr_en(osd_wr_en), .osd_wr_addr(osd_wr_addr), .osd_wr_data(osd_wr_data), .osd_ctrl(osd_ctrl),
 		.clk_dp(clk_dp), .rst_dp(rst_dp),
 		.hcnt(hcnt), .vcnt(vcnt), .h_last(h_last), .v_last(v_last),
-		.in_r(base_r), .in_g(base_g), .in_b(base_b),
+		.in_r(crt_r), .in_g(crt_g), .in_b(crt_b),
 		.out_r(osd_r), .out_g(osd_g), .out_b(osd_b)
 	);
 

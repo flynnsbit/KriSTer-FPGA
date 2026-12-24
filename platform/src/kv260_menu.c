@@ -34,6 +34,8 @@
 #include "mister_ini.h"
 #include "core_manifest.h"
 #include "input_map.h"
+#include "hw_telemetry.h"
+#include "png_writer.h"
 #include "fb_ui.h"
 
 enum {
@@ -87,6 +89,53 @@ static char status_msg[256] = "";
 static int boot_countdown = 0;
 static int boot_target_idx = -1;
 static time_t last_tick = 0;
+static hw_telemetry_t telem;
+static char telem_bar[128] = "";
+static char fav_ids[64][64];
+static int  fav_count = 0;
+
+static void rpath(char *out, size_t n, const char *p);
+static void ensure_dir(const char *p);
+static bool is_favorite(const char *id) {
+    for (int i = 0; i < fav_count; i++) if (strcmp(fav_ids[i], id) == 0) return true;
+    return false;
+}
+static void load_favorites(void) {
+    fav_count = 0;
+    char p[512]; rpath(p, sizeof(p), "/media/fat/config/favorites.txt");
+    FILE *f = fopen(p, "r"); if (!f) return;
+    char line[96];
+    while (fav_count < 64 && fgets(line, sizeof(line), f)) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if (n > 0) snprintf(fav_ids[fav_count++], 64, "%s", line);
+    }
+    fclose(f);
+}
+static void toggle_favorite(const char *id) {
+    for (int i = 0; i < fav_count; i++) {
+        if (strcmp(fav_ids[i], id) == 0) {
+            for (int j = i; j + 1 < fav_count; j++) memcpy(fav_ids[j], fav_ids[j + 1], 64);
+            fav_count--;
+            goto save;
+        }
+    }
+    if (fav_count < 64) snprintf(fav_ids[fav_count++], 64, "%s", id);
+save:;
+    ensure_dir("/media/fat/config");
+    char p[512]; rpath(p, sizeof(p), "/media/fat/config/favorites.txt");
+    FILE *f = fopen(p, "w");
+    if (f) { for (int i = 0; i < fav_count; i++) fprintf(f, "%s\n", fav_ids[i]); fclose(f); }
+}
+static void take_screenshot(void) {
+    ensure_dir("/media/fat/screenshots");
+    char rel[128], p[512];
+    snprintf(rel, sizeof(rel), "/media/fat/screenshots/menu_%ld.png", (long)time(NULL));
+    rpath(p, sizeof(p), rel);
+    size_t plen = 0;
+    uint8_t *png = png_capture_fb0("/dev/fb0", &plen);
+    if (png) { FILE *f = fopen(p, "wb"); if (f) { fwrite(png, 1, plen, f); fclose(f); } free(png); }
+}
 
 /* Input / TTY state */
 static int evfd[MAX_EVDEVS];
@@ -146,6 +195,8 @@ static const opt_item_t opt_items[] = {
     { "Global: Video Mode",         "MiSTer",  "video_mode",       NULL,          { "720p60", "1080p60", "1440p60", "4k30" }, 4, "1080p60" },
     { "Global: Aspect Ratio",       "MiSTer",  "aspect_ratio",     NULL,          { "auto", "4:3", "16:9", "integer" }, 4, "auto" },
     { "Global: Boot Debug (Logs)",  "MiSTer",  "boot_debug",       NULL,          { "0", "1" },                    2, "0" },
+    { "Global: CRT Scanlines",      "MiSTer",  "scanlines",        NULL,          { "0", "25", "50", "75" },       4, "0" },
+    { "Global: CRT Shadow Mask",    "MiSTer",  "shadow_mask",      NULL,          { "off", "grille", "slot", "triad" }, 4, "off" },
     { "Global: Default Audio Mode", "MiSTer",  "audio_mode",       NULL,          { "split", "blend", "mute" },    3, "split" },
     { "Global: SMB Auto-Mount",     "MiSTer",  "smb_enabled",      NULL,          { "0", "1" },                    2, "0" },
     { "Dirt Fox: HDMI Audio Mode",  "dirtfox", "audio_mode",       "dirtfox.cfg", { "split", "blend", "mute", "mute_cab0", "mute_cab1" }, 5, "split" },
@@ -347,7 +398,9 @@ static void draw_header(void) {
     fb_ui_fill_rect(&fb, 0, 106, (int)fb.w, 3, fb.theme.accent);
 
     fb_ui_draw_text(&fb, 48, 26, "KV260 MiSTer", 4, fb.theme.accent);
-    fb_ui_draw_text(&fb, 48, 68, "AMD Kria ZynqMP FPGA Platform  |  /media/fat", 2, fb.theme.text_dim);
+    hw_telemetry_read(&telem, NULL);
+    hw_telemetry_format_bar(&telem, telem_bar, sizeof(telem_bar));
+    fb_ui_draw_text(&fb, 48, 68, telem_bar[0] ? telem_bar : "AMD Kria ZynqMP FPGA Platform  |  /media/fat", 2, fb.theme.text_dim);
 
     /* Tab strip on right */
     int tx = 760;

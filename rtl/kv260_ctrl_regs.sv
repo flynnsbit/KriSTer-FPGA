@@ -113,6 +113,7 @@ module kv260_ctrl_regs (
 	// PL OSD overlay interface
 	output reg [7:0]  osd_ctrl,
 	output reg        osd_wr_en,
+	output reg [7:0]  crt_ctrl,
 	output reg [9:0]  osd_wr_addr,
 	output reg [15:0] osd_wr_data
 );
@@ -182,6 +183,7 @@ module kv260_ctrl_regs (
 			osd_wr_en        <= 1'b0;
 			osd_wr_addr      <= 10'd0;
 			osd_wr_data      <= 16'd0;
+			crt_ctrl         <= 8'd0;
 		end else begin
 			dl_wr            <= 1'b0;
 			audio_peak_clr   <= 1'b0;
@@ -278,6 +280,7 @@ module kv260_ctrl_regs (
 						osd_wr_data <= wr_data[15:0];
 						osd_wr_en   <= 1'b1;
 					end
+					8'h6C: crt_ctrl <= wr_data[7:0];
 					default: ;
 				endcase
 			end else if (s_axi_bvalid && s_axi_bready) begin
@@ -320,6 +323,7 @@ module kv260_ctrl_regs (
 					8'h60: s_axi_rdata <= {24'd0, osd_ctrl};
 					8'h64: s_axi_rdata <= {22'd0, osd_wr_addr};
 					8'h68: s_axi_rdata <= {16'd0, osd_wr_data};
+					8'h6C: s_axi_rdata <= {24'd0, crt_ctrl};
 					default: s_axi_rdata <= 32'd0;
 				endcase
 			end else if (s_axi_rvalid && s_axi_rready) begin

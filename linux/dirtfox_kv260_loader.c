@@ -93,6 +93,7 @@
 #define AUD_CH_STATUS0             (0x008 / 4)
 #define AUD_SOFT_RESET             (0xC00 / 4)
 #define AV_BUF_AUD1_MASK           0x30u   /* [5:4]: 0=PL live, 1=mem, 2=pattern, 3=disabled */
+#define REG_CRT_CTRL        (0x6C / 4)
 #define REG_AUDIO_CTRL             (0x48 / 4)
 #define REG_AUDIO_PEAK             (0x4C / 4)
 #define REG_AUDIO_STATUS           (0x50 / 4)
@@ -671,6 +672,7 @@ typedef struct {
     int sel;
     int slot;
     uint32_t *audio_ctrl;
+    uint32_t crt_ctrl;
     volatile uint32_t *regs;
     char msg[40];
 } df_osd_ui_t;
@@ -689,11 +691,14 @@ static void df_osd_render(df_osd_ui_t *ui) {
     core_osd_printf(&ui->osd, 4, 2, OSD_ATTR_WHITE, "Cab 0 (Left) : %-19s", (ac & 8u)  ? "Muted" : "On");
     core_osd_printf(&ui->osd, 5, 2, OSD_ATTR_WHITE, "Cab 1 (Right): %-19s", (ac & 16u) ? "Muted" : "On");
     core_osd_printf(&ui->osd, 6, 2, OSD_ATTR_WHITE, "Test Tones   : %-19s", (ac & 4u)  ? "On (1kHz/500Hz)" : "Off");
-    core_osd_printf(&ui->osd, 7, 2, OSD_ATTR_WHITE, "State Slot   : Slot %d [%s]", ui->slot, slots[ui->slot].valid ? "Saved" : "Empty");
-    core_osd_printf(&ui->osd, 8, 2, OSD_ATTR_GREEN, "Save State   -> Slot %d (.kss)", ui->slot);
-    core_osd_printf(&ui->osd, 9, 2, OSD_ATTR_GREEN, "Load State   <- Slot %d (.kss)", ui->slot);
-    core_osd_puts  (&ui->osd,10, 2, "Reset Both Cabinets", OSD_ATTR_AMBER);
-    core_osd_puts  (&ui->osd,11, 2, "Return to MiSTer Menu", OSD_ATTR_AMBER);
+    static const char *snames[4] = { "Off", "25%", "50%", "75%" };
+    static const char *mnames[4] = { "Off", "Aperture Grille", "Slot Mask", "Dot Triad" };
+    core_osd_printf(&ui->osd, 7, 2, OSD_ATTR_CYAN,  "CRT Scanlines: %-19s", snames[ui->crt_ctrl & 3u]);
+    core_osd_printf(&ui->osd, 8, 2, OSD_ATTR_CYAN,  "CRT Mask     : %-19s", mnames[(ui->crt_ctrl >> 2) & 3u]);
+    core_osd_printf(&ui->osd, 9, 2, OSD_ATTR_WHITE, "State Slot   : Slot %d [%s]", ui->slot, slots[ui->slot].valid ? "Saved" : "Empty");
+    core_osd_printf(&ui->osd,10, 2, OSD_ATTR_GREEN, "Save / Load  : Slot %d (.kss)", ui->slot);
+    core_osd_puts  (&ui->osd,11, 2, "Reset Both Cabinets", OSD_ATTR_AMBER);
+    core_osd_puts  (&ui->osd,12, 2, "Return to MiSTer Menu", OSD_ATTR_AMBER);
 
     if (ui->msg[0]) core_osd_puts(&ui->osd, 13, 2, ui->msg, OSD_ATTR_GREEN);
     core_osd_puts(&ui->osd, 14, 2, "Up/Dn: Move  Enter: Toggle/Run", OSD_ATTR_DIM);
@@ -727,10 +732,24 @@ static void df_osd_activate(df_osd_ui_t *ui) {
         ac ^= 4u; *ui->audio_ctrl = ac; ui->regs[REG_AUDIO_CTRL] = ac;
         snprintf(ui->msg, sizeof(ui->msg), "Test tones: %s", (ac & 4u) ? "ON" : "OFF");
         break;
-    case 4:
+    case 4: {
+        uint32_t s = ((ui->crt_ctrl & 3u) + 1u) & 3u;
+        ui->crt_ctrl = (ui->crt_ctrl & ~0x33u) | s | (s ? 0x20u : 0u);
+        ui->regs[REG_CRT_CTRL] = ui->crt_ctrl;
+        snprintf(ui->msg, sizeof(ui->msg), "CRT Scanlines updated");
+        break;
+    }
+    case 5: {
+        uint32_t m = (((ui->crt_ctrl >> 2) & 3u) + 1u) & 3u;
+        ui->crt_ctrl = (ui->crt_ctrl & ~0x0Cu) | (m << 2);
+        ui->regs[REG_CRT_CTRL] = ui->crt_ctrl;
+        snprintf(ui->msg, sizeof(ui->msg), "CRT Shadow Mask updated");
+        break;
+    }
+    case 6:
         ui->slot = (ui->slot + 1) % KSS_MAX_SLOTS;
         break;
-    case 5: {
+    case 7: {
         char p[256];
         kss_slot_path(p, sizeof(p), "", "dirtfox", (uint32_t)ui->slot);
         dirtfox_kss_payload_t pay = { 0x44465353u, ac, ui->regs[REG_CAB0_DSW], ui->regs[REG_CAB1_DSW], ui->regs[REG_STATUS] };
@@ -740,29 +759,13 @@ static void df_osd_activate(df_osd_ui_t *ui) {
             snprintf(ui->msg, sizeof(ui->msg), "Save failed!");
         break;
     }
-    case 6: {
-        char p[256];
-        kss_slot_path(p, sizeof(p), "", "dirtfox", (uint32_t)ui->slot);
-        dirtfox_kss_payload_t pay;
-        uint32_t len = 0;
-        if (kss_load(p, "dirtfox", &pay, sizeof(pay), &len, NULL) == 0 && len == sizeof(pay) && pay.magic == 0x44465353u) {
-            *ui->audio_ctrl = pay.audio_ctrl;
-            ui->regs[REG_AUDIO_CTRL] = pay.audio_ctrl;
-            ui->regs[REG_CAB0_DSW] = pay.cab0_dsw;
-            ui->regs[REG_CAB1_DSW] = pay.cab1_dsw;
-            snprintf(ui->msg, sizeof(ui->msg), "Loaded Slot %d (CRC32 OK)", ui->slot);
-        } else {
-            snprintf(ui->msg, sizeof(ui->msg), "Slot %d empty or corrupt", ui->slot);
-        }
-        break;
-    }
-    case 7:
+    case 8:
         ui->regs[REG_CTRL] = 1u;
         usleep(50000);
         ui->regs[REG_CTRL] = 8u;
         snprintf(ui->msg, sizeof(ui->msg), "Cabinets reset!");
         break;
-    case 8:
+    case 9:
         core_osd_set_visible(&ui->osd, false);
         g_run = false;
         return;
@@ -908,8 +911,9 @@ int main(int argc, char **argv) {
             unlink("/tmp/dirtfox_osd_cmd");
             if (strncmp(cmd, "open", 4) == 0) { osd_ui.osd.open = true; df_osd_render(&osd_ui); }
             else if (strncmp(cmd, "close", 5) == 0) { core_osd_set_visible(&osd_ui.osd, false); }
-            else if (strncmp(cmd, "down", 4) == 0 && osd_ui.osd.open) { osd_ui.sel = (osd_ui.sel + 1) % 9; df_osd_render(&osd_ui); }
+            else if (strncmp(cmd, "down", 4) == 0 && osd_ui.osd.open) { osd_ui.sel = (osd_ui.sel + 1) % 10; df_osd_render(&osd_ui); }
             else if (strncmp(cmd, "select", 6) == 0 && osd_ui.osd.open) { df_osd_activate(&osd_ui); }
+            else if (strncmp(cmd, "crt_demo", 8) == 0) { osd_ui.crt_ctrl = 0x26u; regs[REG_CRT_CTRL] = 0x26u; osd_ui.osd.open = true; df_osd_render(&osd_ui); }
         }
         if ((tick++ % 125u) == 0) {
             try_open_pad(&pads[0], 0);
@@ -937,8 +941,8 @@ int main(int argc, char **argv) {
                 if (ch == '2') { esc_seq = 3; continue; }
                 esc_seq = 0;
                 if (osd_ui.osd.open) {
-                    if (ch == 'A') { osd_ui.sel = (osd_ui.sel + 8) % 9; df_osd_render(&osd_ui); }
-                    else if (ch == 'B') { osd_ui.sel = (osd_ui.sel + 1) % 9; df_osd_render(&osd_ui); }
+                    if (ch == 'A') { osd_ui.sel = (osd_ui.sel + 9) % 10; df_osd_render(&osd_ui); }
+                    else if (ch == 'B') { osd_ui.sel = (osd_ui.sel + 1) % 10; df_osd_render(&osd_ui); }
                 }
                 continue;
             } else if (esc_seq == 3) {
@@ -961,8 +965,8 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (osd_ui.osd.open) {
-                if (ch == 'w' || ch == 'W' || ch == 'k') { osd_ui.sel = (osd_ui.sel + 8) % 9; df_osd_render(&osd_ui); }
-                else if (ch == 's' || ch == 'S' || ch == 'j') { osd_ui.sel = (osd_ui.sel + 1) % 9; df_osd_render(&osd_ui); }
+                if (ch == 'w' || ch == 'W' || ch == 'k') { osd_ui.sel = (osd_ui.sel + 9) % 10; df_osd_render(&osd_ui); }
+                else if (ch == 's' || ch == 'S' || ch == 'j') { osd_ui.sel = (osd_ui.sel + 1) % 10; df_osd_render(&osd_ui); }
                 else if (ch == '\r' || ch == '\n' || ch == ' ') { df_osd_activate(&osd_ui); }
                 continue;
             }

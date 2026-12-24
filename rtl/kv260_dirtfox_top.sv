@@ -189,6 +189,7 @@ module kv260_dirtfox_top #(
 	wire [9:0]  osd_wr_addr;
 	wire [15:0] osd_wr_data;
 	wire        osd_wr_en;
+	wire [7:0]  crt_ctrl;
 
 	kv260_ctrl_regs u_regs (
 		.clk(clk_sys), .rst(rst_sys),
@@ -218,7 +219,7 @@ module kv260_dirtfox_top #(
 		.audio_fifo_dout(audio_fifo_dout), .audio_fifo_count(audio_fifo_count),
 		.audio_fifo_empty(audio_fifo_empty), .audio_fifo_full(audio_fifo_full),
 		.audio_fifo_ovf(audio_fifo_ovf),
-		.osd_ctrl(osd_ctrl), .osd_wr_addr(osd_wr_addr), .osd_wr_data(osd_wr_data), .osd_wr_en(osd_wr_en)
+		.osd_ctrl(osd_ctrl), .osd_wr_addr(osd_wr_addr), .osd_wr_data(osd_wr_data), .osd_wr_en(osd_wr_en), .crt_ctrl(crt_ctrl)
 	);
 
 	kv260_dp_audio u_dp_audio (
@@ -498,7 +499,7 @@ module kv260_dirtfox_top #(
 		.dp_live_video_in_hsync(dp_live_video_in_hsync),
 		.dp_live_video_in_vsync(dp_live_video_in_vsync),
 		.dp_live_video_in_de(dp_live_video_in_de),
-		.osd_ctrl(osd_ctrl), .osd_wr_addr(osd_wr_addr), .osd_wr_data(osd_wr_data), .osd_wr_en(osd_wr_en)
+		.osd_ctrl(osd_ctrl), .osd_wr_addr(osd_wr_addr), .osd_wr_data(osd_wr_data), .osd_wr_en(osd_wr_en), .crt_ctrl(crt_ctrl)
 	);
 endmodule
 
