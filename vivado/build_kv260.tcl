@@ -21,7 +21,7 @@ set ns2_files [list \
   ns2_rtl/ns2_c139.sv ns2_rtl/ns2_key.sv ns2_rtl/ns2_video.sv ns2_rtl/ns2_c123.sv \
   ns2_rtl/ns2_roz.sv ns2_rtl/ns2_c45.sv ns2_rtl/ns2_c169.sv ns2_rtl/ns2_c355.sv \
   ns2_rtl/ns2_sprite_a.sv ns2_rtl/ns2_c65.sv ns2_rtl/ns2_c68.sv ns2_rtl/ns2_m740.sv \
-  ns2_rtl/ns2_sound.sv ns2_rtl/ns2_ym_fifo.sv ns2_rtl/ns2_c140.sv \
+  ns2_rtl/ns2_sound.sv ns2_rtl/ns2_ym_fifo.sv ns2_rtl/ns2_c140.sv ns2_rtl/ns2_fir4.sv \
   ns2_rtl/ns2_rom_cache.sv ns2_rtl/ns2_controls.sv ns2_rtl/ns2_wram_cache.sv \
   ns2_rtl/ns2_mem.sv ns2_rtl/ns2_bank_arb.sv ns2_rtl/ns2_tile_filter.sv \
   ns2_rtl/ns2_hd63705.v ns2_rtl/ns2_hd63705_ctrl.v ns2_rtl/ns2_hd63705_alu.v ns2_rtl/ns2_hd63705_regs.v \
@@ -39,6 +39,7 @@ set kv_files [list \
   rtl/kv260_video_out.sv \
   rtl/kv260_c139_fifo.sv \
   rtl/kv260_ctrl_regs.sv \
+  rtl/kv260_dp_audio.sv \
   rtl/kv260_dirtfox_top.sv \
   rtl/kv260_dirtfox_bd_mod.v ]
 
@@ -72,7 +73,8 @@ set_property -dict [list \
   CONFIG.PSU__SAXIGP4__DATA_WIDTH {64} \
   CONFIG.PSU__SAXIGP5__DATA_WIDTH {64} \
   CONFIG.PSU__DISPLAYPORT__PERIPHERAL__ENABLE {1} \
-  CONFIG.PSU__USE__VIDEO {1} ] $ps
+  CONFIG.PSU__USE__VIDEO {1} \
+  CONFIG.PSU__USE__AUDIO {1} ] $ps
 
 set df [create_bd_cell -type module -reference kv260_dirtfox_bd_mod dirtfox_0]
 set_property CONFIG.NUM_CABS $num_cabs $df
@@ -110,6 +112,10 @@ connect_bd_net [get_bd_pins dirtfox_0/dp_live_video_in_pixel1] [get_bd_pins zynq
 connect_bd_net [get_bd_pins dirtfox_0/dp_live_video_in_hsync]  [get_bd_pins zynq_ps/dp_live_video_in_hsync]
 connect_bd_net [get_bd_pins dirtfox_0/dp_live_video_in_vsync]  [get_bd_pins zynq_ps/dp_live_video_in_vsync]
 connect_bd_net [get_bd_pins dirtfox_0/dp_live_video_in_de]     [get_bd_pins zynq_ps/dp_live_video_in_de]
+
+# DisplayPort live audio from PL: 24.576 MHz (clk_sys/2), IEC60958 subframes, TID = channel
+connect_bd_net [get_bd_pins dirtfox_0/clk_aud_out]             [get_bd_pins zynq_ps/dp_s_axis_audio_clk]
+connect_bd_intf_net [get_bd_intf_pins dirtfox_0/dp_audio]      [get_bd_intf_pins zynq_ps/S_AXIS_AUDIO]
 
 # AXI4-Lite control slave (0x8000_0000) and AXI4 DDR4 masters via SmartConnect (2 clocks: pl_clk0 + clk_sys_out)
 set sc_ctrl [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:* sc_ctrl]

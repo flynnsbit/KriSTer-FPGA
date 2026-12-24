@@ -108,8 +108,23 @@ module kv260_dirtfox_bd_mod #(
 	output [35:0] dp_live_video_in_pixel1,
 	output        dp_live_video_in_hsync,
 	output        dp_live_video_in_vsync,
-	output        dp_live_video_in_de
+	output        dp_live_video_in_de,
+
+	(* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk_aud_out CLK" *)
+	(* X_INTERFACE_PARAMETER = "FREQ_HZ 24576271, ASSOCIATED_BUSIF dp_audio" *)
+	output        clk_aud_out,
+	(* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 dp_audio TDATA" *)
+	output [31:0] dp_s_axis_audio_tdata,
+	(* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 dp_audio TID" *)
+	output        dp_s_axis_audio_tid,
+	(* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 dp_audio TVALID" *)
+	output        dp_s_axis_audio_tvalid,
+	(* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 dp_audio TREADY" *)
+	(* X_INTERFACE_PARAMETER = "TDATA_NUM_BYTES 4, TID_WIDTH 1, FREQ_HZ 24576271" *)
+	input         dp_s_axis_audio_tready
 );
+	wire [7:0] dp_audio_tid_int;
+	assign dp_s_axis_audio_tid = dp_audio_tid_int[0];
 	kv260_dirtfox_top #(.NUM_CABS(NUM_CABS)) u_top (
 		.pl_clk0(pl_clk0), .pl_clk1(pl_clk1), .pl_resetn(pl_resetn),
 		.clk_sys_out(clk_sys_out), .rst_sys_n_out(rst_sys_n_out), .clk_dp_out(clk_dp_out),
@@ -180,6 +195,11 @@ module kv260_dirtfox_bd_mod #(
 		.dp_live_video_in_pixel1(dp_live_video_in_pixel1),
 		.dp_live_video_in_hsync(dp_live_video_in_hsync),
 		.dp_live_video_in_vsync(dp_live_video_in_vsync),
-		.dp_live_video_in_de(dp_live_video_in_de)
+		.dp_live_video_in_de(dp_live_video_in_de),
+		.clk_aud_out(clk_aud_out),
+		.dp_s_axis_audio_tdata(dp_s_axis_audio_tdata),
+		.dp_s_axis_audio_tid(dp_audio_tid_int),
+		.dp_s_axis_audio_tvalid(dp_s_axis_audio_tvalid),
+		.dp_s_axis_audio_tready(dp_s_axis_audio_tready)
 	);
 endmodule

@@ -108,7 +108,12 @@ module kv260_dirtfox_top #(
 	output            dp_live_video_in_de,
 	output            clk_sys_out,
 	output            rst_sys_n_out,
-	output            clk_dp_out
+	output            clk_dp_out,
+	output            clk_aud_out,
+	output     [31:0] dp_s_axis_audio_tdata,
+	output     [7:0]  dp_s_axis_audio_tid,
+	output            dp_s_axis_audio_tvalid,
+	input             dp_s_axis_audio_tready
 );
 	wire clk_sys, clk_dp, rst_sys, rst_dp, pll_locked;
 	kv260_clk_rst u_clk (
@@ -119,6 +124,18 @@ module kv260_dirtfox_top #(
 	assign clk_sys_out   = clk_sys;
 	assign rst_sys_n_out = ~rst_sys;
 	assign clk_dp_out    = clk_dp;
+
+	wire clk_aud;
+`ifdef VERILATOR
+	reg clk_aud_r = 1'b0;
+	always @(posedge clk_sys) clk_aud_r <= ~clk_aud_r;
+	assign clk_aud = clk_aud_r;
+`else
+	BUFGCE_DIV #(.BUFGCE_DIVIDE(2)) u_bufg_aud (
+		.I(clk_sys), .CE(1'b1), .CLR(1'b0), .O(clk_aud)
+	);
+`endif
+	assign clk_aud_out   = clk_aud;
 
 	wire        soft_reset, pause, dl_mode, c139_link_en;
 	wire [24:0] lite_dl_addr;
@@ -156,6 +173,18 @@ module kv260_dirtfox_top #(
 		.ovf(c139_rx_ovf), .udf()
 	);
 
+	wire        audio_mode, audio_mute, audio_test, audio_mute_cab0, audio_mute_cab1, audio_peak_clr;
+	wire [15:0] audio_peak_cab0, audio_peak_cab1, audio_frames;
+	wire [7:0]  audio_drops, audio_stalls;
+	wire        audio_fifo_clr, audio_fifo_pop, audio_fifo_empty, audio_fifo_full;
+	wire [31:0] audio_fifo_dout;
+	wire [11:0] audio_fifo_count;
+	wire [7:0]  audio_fifo_ovf;
+	wire signed [15:0] cab0_ym_l, cab0_ym_r, cab0_c140_l, cab0_c140_r;
+	wire               cab0_ym_sample, cab0_c140_sample;
+	wire signed [15:0] cab1_ym_l, cab1_ym_r, cab1_c140_l, cab1_c140_r;
+	wire               cab1_ym_sample, cab1_c140_sample;
+
 	kv260_ctrl_regs u_regs (
 		.clk(clk_sys), .rst(rst_sys),
 		.s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
@@ -174,7 +203,35 @@ module kv260_dirtfox_top #(
 		.c139_tx_dout(c139_tx_dout), .c139_tx_count(c139_tx_count), .c139_tx_empty(c139_tx_empty), .c139_tx_full(c139_tx_full),
 		.c139_rx_count(c139_rx_count), .c139_rx_empty(c139_rx_empty), .c139_rx_full(c139_rx_full),
 		.c139_tx_ovf(c139_tx_ovf), .c139_tx_udf(c139_tx_udf), .c139_rx_ovf(c139_rx_ovf),
-		.c139_tx_eof_pulse(c139_tx_eof_pulse)
+		.c139_tx_eof_pulse(c139_tx_eof_pulse),
+		.audio_mode(audio_mode), .audio_mute(audio_mute), .audio_test(audio_test),
+		.audio_mute_cab0(audio_mute_cab0), .audio_mute_cab1(audio_mute_cab1),
+		.audio_peak_clr(audio_peak_clr),
+		.audio_peak_cab0(audio_peak_cab0), .audio_peak_cab1(audio_peak_cab1),
+		.audio_frames(audio_frames), .audio_drops(audio_drops), .audio_stalls(audio_stalls),
+		.audio_fifo_clr(audio_fifo_clr), .audio_fifo_pop(audio_fifo_pop),
+		.audio_fifo_dout(audio_fifo_dout), .audio_fifo_count(audio_fifo_count),
+		.audio_fifo_empty(audio_fifo_empty), .audio_fifo_full(audio_fifo_full),
+		.audio_fifo_ovf(audio_fifo_ovf)
+	);
+
+	kv260_dp_audio u_dp_audio (
+		.clk_sys(clk_sys), .rst_sys(rst_sys), .clk_aud(clk_aud),
+		.cab0_ym_l(cab0_ym_l), .cab0_ym_r(cab0_ym_r), .cab0_ym_sample(cab0_ym_sample),
+		.cab0_c140_l(cab0_c140_l), .cab0_c140_r(cab0_c140_r), .cab0_c140_sample(cab0_c140_sample),
+		.cab1_ym_l(cab1_ym_l), .cab1_ym_r(cab1_ym_r), .cab1_ym_sample(cab1_ym_sample),
+		.cab1_c140_l(cab1_c140_l), .cab1_c140_r(cab1_c140_r), .cab1_c140_sample(cab1_c140_sample),
+		.cfg_g_c140(cfg[36]), .cfg_g_ym(cfg[37]),
+		.audio_mode(audio_mode), .audio_mute(audio_mute), .audio_test(audio_test),
+		.audio_mute_cab0(audio_mute_cab0), .audio_mute_cab1(audio_mute_cab1),
+		.dp_s_axis_audio_tdata(dp_s_axis_audio_tdata), .dp_s_axis_audio_tid(dp_s_axis_audio_tid),
+		.dp_s_axis_audio_tvalid(dp_s_axis_audio_tvalid), .dp_s_axis_audio_tready(dp_s_axis_audio_tready),
+		.peak_cab0(audio_peak_cab0), .peak_cab1(audio_peak_cab1), .peak_clr(audio_peak_clr),
+		.frames_cnt(audio_frames), .drop_cnt(audio_drops), .stall_cnt(audio_stalls),
+		.pcm_fifo_clr(audio_fifo_clr), .pcm_fifo_pop(audio_fifo_pop),
+		.pcm_fifo_dout(audio_fifo_dout), .pcm_fifo_count(audio_fifo_count),
+		.pcm_fifo_empty(audio_fifo_empty), .pcm_fifo_full(audio_fifo_full),
+		.pcm_fifo_ovf(audio_fifo_ovf)
 	);
 
 	// Streaming port wins while dl_en is high; otherwise AXI-Lite download.
@@ -309,6 +366,8 @@ module kv260_dirtfox_top #(
 		.red(cab0_r), .green(cab0_g), .blue(cab0_b),
 		.out_x(cab0_x), .out_y(cab0_y), .out_valid(cab0_valid), .vcnt(cab0_vcnt),
 		.frame_cnt(cab0_frame_cnt),
+		.ym_l(cab0_ym_l), .ym_r(cab0_ym_r), .ym_sample(cab0_ym_sample),
+		.c140_l(cab0_c140_l), .c140_r(cab0_c140_r), .c140_sample(cab0_c140_sample),
 		.m0_axi_awid(m0_axi_awid), .m0_axi_awaddr(m0_axi_awaddr), .m0_axi_awlen(m0_axi_awlen),
 		.m0_axi_awsize(m0_axi_awsize), .m0_axi_awburst(m0_axi_awburst), .m0_axi_awvalid(m0_axi_awvalid), .m0_axi_awready(m0_axi_awready),
 		.m0_axi_wdata(m0_axi_wdata), .m0_axi_wstrb(m0_axi_wstrb), .m0_axi_wlast(m0_axi_wlast), .m0_axi_wvalid(m0_axi_wvalid), .m0_axi_wready(m0_axi_wready),
@@ -360,6 +419,8 @@ module kv260_dirtfox_top #(
 			.red(cab1_r), .green(cab1_g), .blue(cab1_b),
 			.out_x(cab1_x), .out_y(cab1_y), .out_valid(cab1_valid), .vcnt(cab1_vcnt),
 			.frame_cnt(cab1_frame_cnt),
+			.ym_l(cab1_ym_l), .ym_r(cab1_ym_r), .ym_sample(cab1_ym_sample),
+			.c140_l(cab1_c140_l), .c140_r(cab1_c140_r), .c140_sample(cab1_c140_sample),
 			.m0_axi_awid(m4_axi_awid), .m0_axi_awaddr(m4_axi_awaddr), .m0_axi_awlen(m4_axi_awlen),
 			.m0_axi_awsize(m4_axi_awsize), .m0_axi_awburst(m4_axi_awburst), .m0_axi_awvalid(m4_axi_awvalid), .m0_axi_awready(m4_axi_awready),
 			.m0_axi_wdata(m4_axi_wdata), .m0_axi_wstrb(m4_axi_wstrb), .m0_axi_wlast(m4_axi_wlast), .m0_axi_wvalid(m4_axi_wvalid), .m0_axi_wready(m4_axi_wready),
@@ -391,6 +452,8 @@ module kv260_dirtfox_top #(
 		);
 	end else begin : g_cab1_tie
 		assign cab1_frame_cnt = 8'd0;
+		assign cab1_ym_l = 16'sd0; assign cab1_ym_r = 16'sd0; assign cab1_ym_sample = 1'b0;
+		assign cab1_c140_l = 16'sd0; assign cab1_c140_r = 16'sd0; assign cab1_c140_sample = 1'b0;
 		assign m4_axi_awid = 4'd0; assign m4_axi_awaddr = 32'd0; assign m4_axi_awlen = 8'd0;
 		assign m4_axi_awsize = 3'd0; assign m4_axi_awburst = 2'd0; assign m4_axi_awvalid = 1'b0;
 		assign m4_axi_wdata = 64'd0; assign m4_axi_wstrb = 8'd0; assign m4_axi_wlast = 1'b0; assign m4_axi_wvalid = 1'b0;
@@ -476,6 +539,10 @@ module kv260_dirtfox_cab #(
 	output            out_valid,
 	output     [8:0]  vcnt,
 	output reg [7:0]  frame_cnt,
+	output signed [15:0] ym_l, ym_r,
+	output               ym_sample,
+	output signed [15:0] c140_l, c140_r,
+	output               c140_sample,
 
 	output     [3:0]  m0_axi_awid,    output [31:0] m0_axi_awaddr, output [7:0] m0_axi_awlen,
 	output     [2:0]  m0_axi_awsize,  output [1:0]  m0_axi_awburst, output m0_axi_awvalid, input m0_axi_awready,
@@ -607,7 +674,7 @@ module kv260_dirtfox_cab #(
 		.spr_req(spr_req), .spr_addr(spr_addr), .spr_ack(spr_ack), .spr_valid(spr_valid), .spr_data(spr_data),
 		.c169_req(c169_req), .c169_addr(c169_addr), .c169_ack(c169_ack), .c169_valid(c169_valid), .c169_data(c169_data),
 		.c169m_req(c169m_req), .c169m_addr(c169m_addr), .c169m_ack(c169m_ack), .c169m_valid(c169m_valid), .c169m_data(c169m_data),
-		.ym_left(), .ym_right(), .ym_sample(), .c140_left(), .c140_right(), .c140_raw_l(), .c140_raw_r(), .c140_sample(),
+		.ym_left(ym_l), .ym_right(ym_r), .ym_sample(ym_sample), .c140_left(c140_l), .c140_right(c140_r), .c140_raw_l(), .c140_raw_r(), .c140_sample(c140_sample),
 		.m_as(), .s_as(), .m_addr(), .s_addr(), .m_rnw(), .s_rnw(), .m_wdata(), .s_wdata(), .m_ds(), .s_ds(),
 		.m_rdata(), .s_rdata(), .m_dtack(), .s_dtack(),
 		.mcu_addr(), .snd_addr(), .mcu_wr(), .snd_wr(), .mcu_dout(), .snd_dout(), .sound_run(), .sub_run(),

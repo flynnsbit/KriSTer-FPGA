@@ -28,6 +28,10 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <linux/joystick.h>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/ioctl.h>
+#include <sound/asound.h>
 
 /* PL AXI4-Lite control registers (M_AXI_HPM0_LPD) */
 #define CTRL_BASE_PHYS      0x80000000UL
@@ -75,6 +79,23 @@
 #define AV_BUF_SRST_REG            (0x124 / 4)
 #define AV_BUF_LIVE_VID_SF0        (0x218 / 4)
 #define AV_BUF_LIVE_VID_CONFIG     (0x224 / 4)
+
+/* ZynqMP DisplayPort TX + audio mixer (live audio from PL, 48 kHz stereo) */
+#define DP_PHYS                    0xFD4A0000UL
+#define DP_AUD_MIXER_PHYS          0xFD4AC000UL
+#define DP_MAIN_STREAM_MISC0       (0x1A4 / 4)
+#define DP_TX_AUDIO_CONTROL        (0x300 / 4)
+#define DP_TX_AUDIO_CHANNELS       (0x304 / 4)
+#define AUD_MIXER_VOLUME           (0x000 / 4)
+#define AUD_MIXER_META_DATA        (0x004 / 4)
+#define AUD_CH_STATUS0             (0x008 / 4)
+#define AUD_SOFT_RESET             (0xC00 / 4)
+#define AV_BUF_AUD1_MASK           0x30u   /* [5:4]: 0=PL live, 1=mem, 2=pattern, 3=disabled */
+#define REG_AUDIO_CTRL             (0x48 / 4)
+#define REG_AUDIO_PEAK             (0x4C / 4)
+#define REG_AUDIO_STATUS           (0x50 / 4)
+#define REG_AUDIO_FIFO_DATA        (0x54 / 4)
+#define REG_AUDIO_FIFO_STAT        (0x58 / 4)
 
 static volatile bool g_run = true;
 static FILE *g_log = NULL;
@@ -190,7 +211,7 @@ static int dp_enable_live_video(int memfd, dp_live_state_t *s) {
     s->avbuf[AV_BUF_CLK_SRC]  = 0x2u;
     s->avbuf[AV_BUF_LIVE_VID_CONFIG] = 0x1u;
     for (int i = 0; i < 3; i++) s->avbuf[AV_BUF_LIVE_VID_SF0 + i] = 0x10101u;
-    s->avbuf[AV_BUF_OUTPUT] = 0x30u;
+    s->avbuf[AV_BUF_OUTPUT] = 0x10u; /* VID1/2=PL live, AUD1=Memory (ALSA DPDMA) */
 
     s->blend[V_BLEND_OUTPUT_VID_FMT]   = 0x0u;
     s->blend[V_BLEND_LAYER0_CTRL]      = 0x2u;
@@ -240,6 +261,172 @@ static void dp_restore_fb(dp_live_state_t *s) {
     munmap((void *)s->avbuf, 0x1000);
     s->active = false;
     df_log("DP restored to fb0.\n");
+}
+
+/* Low-latency ALSA DPDMA playback thread draining the PL 2048-frame 48 kHz
+ * stereo S16_LE PCM FIFO (kv260_dp_audio: 0x54 DATA, 0x58 STATUS) directly to
+ * /dev/snd/pcmC0D0p (zynqmp_dp_audio). Uses raw Linux ALSA ioctls (zero libasound). */
+#define ALSA_PERIOD_FRAMES  256u
+#define ALSA_PERIODS        4u
+#define ALSA_BUFFER_FRAMES  (ALSA_PERIOD_FRAMES * ALSA_PERIODS)
+
+typedef struct {
+    volatile bool run;
+    bool started;
+    volatile uint32_t *regs;
+    uint32_t audio_ctrl_init;
+    pthread_t tid;
+    uint64_t frames_written;
+    uint32_t xruns;
+} alsa_audio_ctx_t;
+
+static void alsa_mask_set(struct snd_mask *m, unsigned int bit) {
+    m->bits[bit / 32] |= (1u << (bit % 32));
+}
+
+static void alsa_interval_set(struct snd_interval *i, unsigned int val) {
+    i->min = val; i->max = val; i->openmin = 0; i->openmax = 0; i->integer = 1; i->empty = 0;
+}
+
+static int alsa_open_pcm(void) {
+    int fd = open("/dev/snd/pcmC0D0p", O_RDWR);
+    if (fd < 0) {
+        df_log("WARNING: open /dev/snd/pcmC0D0p failed: %s\n", strerror(errno));
+        return -1;
+    }
+
+    struct snd_pcm_hw_params hp;
+    memset(&hp, 0, sizeof(hp));
+    for (int i = 0; i <= SNDRV_PCM_HW_PARAM_LAST_MASK - SNDRV_PCM_HW_PARAM_FIRST_MASK; i++)
+        memset(hp.masks[i].bits, 0xFF, sizeof(hp.masks[i].bits));
+    for (int i = 0; i <= SNDRV_PCM_HW_PARAM_LAST_INTERVAL - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL; i++) {
+        hp.intervals[i].min = 0;
+        hp.intervals[i].max = ~0u;
+    }
+    hp.rmask = ~0u;
+    hp.cmask = 0;
+
+    memset(&hp.masks[SNDRV_PCM_HW_PARAM_ACCESS - SNDRV_PCM_HW_PARAM_FIRST_MASK], 0, sizeof(struct snd_mask));
+    alsa_mask_set(&hp.masks[SNDRV_PCM_HW_PARAM_ACCESS - SNDRV_PCM_HW_PARAM_FIRST_MASK], SNDRV_PCM_ACCESS_RW_INTERLEAVED);
+
+    memset(&hp.masks[SNDRV_PCM_HW_PARAM_FORMAT - SNDRV_PCM_HW_PARAM_FIRST_MASK], 0, sizeof(struct snd_mask));
+    alsa_mask_set(&hp.masks[SNDRV_PCM_HW_PARAM_FORMAT - SNDRV_PCM_HW_PARAM_FIRST_MASK], SNDRV_PCM_FORMAT_S16_LE);
+
+    alsa_interval_set(&hp.intervals[SNDRV_PCM_HW_PARAM_CHANNELS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL], 2);
+    alsa_interval_set(&hp.intervals[SNDRV_PCM_HW_PARAM_RATE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL], 48000);
+    alsa_interval_set(&hp.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL], ALSA_PERIOD_FRAMES);
+    alsa_interval_set(&hp.intervals[SNDRV_PCM_HW_PARAM_PERIODS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL], ALSA_PERIODS);
+
+    if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hp) < 0) {
+        df_log("WARNING: ALSA HW_PARAMS failed: %s\n", strerror(errno));
+        close(fd);
+        return -1;
+    }
+
+    struct snd_pcm_sw_params sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.tstamp_mode = SNDRV_PCM_TSTAMP_NONE;
+    sp.period_step = 1;
+    sp.avail_min = ALSA_PERIOD_FRAMES;
+    sp.start_threshold = ALSA_PERIOD_FRAMES * 2u;
+    sp.stop_threshold = ALSA_BUFFER_FRAMES;
+    sp.silence_threshold = 0;
+    sp.silence_size = 0;
+    sp.boundary = ALSA_BUFFER_FRAMES * 1024u;
+    if (ioctl(fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sp) < 0) {
+        df_log("WARNING: ALSA SW_PARAMS failed: %s\n", strerror(errno));
+        close(fd);
+        return -1;
+    }
+    if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) {
+        df_log("WARNING: ALSA PREPARE failed: %s\n", strerror(errno));
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void *alsa_audio_thread(void *arg) {
+    alsa_audio_ctx_t *ctx = (alsa_audio_ctx_t *)arg;
+    struct sched_param sp_rt;
+    sp_rt.sched_priority = 20;
+    (void)pthread_setschedparam(pthread_self(), SCHED_RR, &sp_rt);
+
+    int fd = alsa_open_pcm();
+    if (fd < 0) return NULL;
+
+    /* Reset PL PCM FIFO cleanly so playback starts fresh with minimal latency */
+    ctx->regs[REG_AUDIO_CTRL] = ctx->audio_ctrl_init | (1u << 5);
+    df_log("ALSA pcmC0D0p streaming PL 48 kHz stereo PCM FIFO (%u-frame period, %u periods, ctrl=0x%x)\n",
+           ALSA_PERIOD_FRAMES, ALSA_PERIODS, ctx->audio_ctrl_init);
+
+    uint32_t buf[ALSA_PERIOD_FRAMES];
+    while (ctx->run) {
+        uint32_t st = ctx->regs[REG_AUDIO_FIFO_STAT];
+        uint32_t cnt = st & 0xFFFu;
+        if (cnt < ALSA_PERIOD_FRAMES) {
+            usleep(1000);
+            continue;
+        }
+        /* Gentle 1-frame slip if PL 48.0005 kHz drifts ahead of PS 48.0000 kHz */
+        if (cnt > 768u) {
+            (void)ctx->regs[REG_AUDIO_FIFO_DATA];
+        }
+        for (uint32_t i = 0; i < ALSA_PERIOD_FRAMES; i++) {
+            buf[i] = ctx->regs[REG_AUDIO_FIFO_DATA];
+        }
+
+        uint32_t off = 0;
+        while (off < ALSA_PERIOD_FRAMES && ctx->run) {
+            struct snd_xferi x;
+            x.result = 0;
+            x.buf = &buf[off];
+            x.frames = ALSA_PERIOD_FRAMES - off;
+            if (ioctl(fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) < 0) {
+                if (errno == EPIPE || errno == ESTRPIPE) {
+                    ctx->xruns++;
+                    ioctl(fd, SNDRV_PCM_IOCTL_PREPARE);
+                    continue;
+                }
+                if (errno == EINTR) continue;
+                df_log("WARNING: ALSA WRITEI_FRAMES error: %s\n", strerror(errno));
+                ctx->run = false;
+                break;
+            }
+            if (x.result > 0) {
+                off += (uint32_t)x.result;
+                ctx->frames_written += (uint64_t)x.result;
+            }
+        }
+    }
+
+    ioctl(fd, SNDRV_PCM_IOCTL_DROP);
+    close(fd);
+    return NULL;
+}
+
+static int alsa_audio_start(alsa_audio_ctx_t *ctx, volatile uint32_t *regs, uint32_t audio_ctrl_val) {
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->regs = regs;
+    ctx->audio_ctrl_init = audio_ctrl_val;
+    ctx->run = true;
+    if (pthread_create(&ctx->tid, NULL, alsa_audio_thread, ctx) != 0) {
+        df_log("WARNING: failed to start ALSA audio thread\n");
+        ctx->run = false;
+        return -1;
+    }
+    ctx->started = true;
+    return 0;
+}
+
+static void alsa_audio_stop(alsa_audio_ctx_t *ctx) {
+    if (!ctx->started) return;
+    ctx->run = false;
+    pthread_join(ctx->tid, NULL);
+    ctx->started = false;
+    uint32_t st = ctx->regs[REG_AUDIO_FIFO_STAT];
+    df_log("ALSA audio stopped: frames=%llu xruns=%u pl_fifo_ovf=%u\n",
+           (unsigned long long)ctx->frames_written, ctx->xruns, (st >> 16) & 0xFFu);
 }
 
 static int stream_rom(volatile uint32_t *regs, const char *rom_path) {
@@ -473,6 +660,8 @@ int main(int argc, char **argv) {
     const char *net_room = "dirtfox";
     bool net_hw_ring = false;
     bool force_reconfig_cab1 = false;
+    bool no_audio = false;
+    uint32_t audio_ctrl_val = 0; /* 0x48: [0]=blend, [1]=mute, [2]=test tones; default split L=Cab0/R=Cab1 */
 
     for (int i = 1; i < argc; i++) {
         if ((strcmp(argv[i], "--peer") == 0 || strcmp(argv[i], "--peers") == 0) && i + 1 < argc) {
@@ -485,6 +674,18 @@ int main(int argc, char **argv) {
             net_hw_ring = true;
         } else if (strcmp(argv[i], "--vring") == 0) {
             net_hw_ring = false;
+        } else if (strcmp(argv[i], "--no-audio") == 0) {
+            no_audio = true;
+        } else if (strcmp(argv[i], "--audio-blend") == 0) {
+            audio_ctrl_val |= 1u;
+        } else if (strcmp(argv[i], "--audio-mute") == 0) {
+            audio_ctrl_val |= 2u;
+        } else if (strcmp(argv[i], "--audio-test") == 0) {
+            audio_ctrl_val |= 4u;
+        } else if (strcmp(argv[i], "--mute-cab0") == 0) {
+            audio_ctrl_val |= 8u;
+        } else if (strcmp(argv[i], "--mute-cab1") == 0) {
+            audio_ctrl_val |= 16u;
         } else if (strcmp(argv[i], "--reconfig-cab1") == 0) {
             force_reconfig_cab1 = true;
         } else if (!rom_path && argv[i][0] != '-') {
@@ -492,7 +693,7 @@ int main(int argc, char **argv) {
         }
     }
     if (!rom_path) {
-        fprintf(stderr, "Usage: %s <dirtfox.bin> [--peer <ip:port>] [--listen-port 15101] [--vring|--ring] [--room dirtfox]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <dirtfox.bin> [--peer <ip:port>] [--listen-port 15101] [--vring|--ring] [--room dirtfox] [--no-audio] [--audio-blend] [--audio-mute] [--audio-test]\n", argv[0]);
         return 1;
     }
     signal(SIGINT, on_sig);
@@ -521,6 +722,8 @@ int main(int argc, char **argv) {
     }
 
     dp_live_state_t dp;
+    alsa_audio_ctx_t aud;
+    memset(&aud, 0, sizeof(aud));
     if (cold_fpga || force_reconfig_cab1) {
         auto_configure_cab1_car2(regs);
     } else {
@@ -533,6 +736,10 @@ int main(int argc, char **argv) {
 
     if (dp_enable_live_video(memfd, &dp) != 0) {
         df_log("WARNING: DP live video switch failed; continuing.\n");
+    }
+    if (!no_audio) {
+        regs[REG_AUDIO_CTRL] = audio_ctrl_val;
+        alsa_audio_start(&aud, regs, audio_ctrl_val);
     }
 
     struct termios saved_tio;
@@ -594,6 +801,7 @@ int main(int argc, char **argv) {
         waitpid(netd_pid, NULL, 0);
         df_log("Stopped dirtfox-kv260-netd (pid=%d)\n", (int)netd_pid);
     }
+    alsa_audio_stop(&aud);
     dp_restore_fb(&dp);
     restore_ps_axi_widths(memfd);
     munmap((void *)regs, CTRL_MAP_SIZE);

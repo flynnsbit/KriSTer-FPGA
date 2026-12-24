@@ -19,6 +19,13 @@
 //   0x3C C139_TX_POP   (WO): write any value to pop 1 entry from TX FIFO
 //   0x40 C139_RX_PUSH  (WO): write [7:0]=data, [8]=sof, [9]=eof to push 1 entry into RX FIFO
 //   0x44 C139_COUNTERS (RO/W1C): [7:0]=tx_ovf, [15:8]=tx_udf, [23:16]=rx_ovf, [31:24]=tx_frames
+//   0x48 AUDIO_CTRL    (RW): [0]=audio_mode (0=split L=Cab0 mono / R=Cab1 mono, 1=blended stereo),
+//                            [1]=mute all, [2]=test tones (L 1 kHz, R 500 Hz), [3]=mute Cab 0, [4]=mute Cab 1
+//   0x4C AUDIO_PEAK    (RO): [15:0]=Cab 0 mono peak |sample|, [31:16]=Cab 1 mono peak; clears on read
+//   0x50 AUDIO_STATUS  (RO): [15:0]=48 kHz frames sent to DP (wraps), [23:16]=dropped frames,
+//                            [31:24]=tready stall cycles (both saturate at 255)
+//   0x54 AUDIO_FIFO_DATA(RO): [15:0]=Left S16_LE, [31:16]=Right S16_LE (pops 1 frame on read)
+//   0x58 AUDIO_FIFO_STAT(RO): [11:0]=count (0..2048), [12]=empty, [13]=full, [23:16]=ovf_cnt
 module kv260_ctrl_regs (
 	input             clk,
 	input             rst,
@@ -78,7 +85,27 @@ module kv260_ctrl_regs (
 	input             c139_tx_ovf,
 	input             c139_tx_udf,
 	input             c139_rx_ovf,
-	input             c139_tx_eof_pulse
+	input             c139_tx_eof_pulse,
+
+	// DP live audio control / debug
+	output reg        audio_mode,
+	output reg        audio_mute,
+	output reg        audio_test,
+	output reg        audio_mute_cab0,
+	output reg        audio_mute_cab1,
+	output reg        audio_peak_clr,
+	input      [15:0] audio_peak_cab0,
+	input      [15:0] audio_peak_cab1,
+	input      [15:0] audio_frames,
+	input      [7:0]  audio_drops,
+	input      [7:0]  audio_stalls,
+	output reg        audio_fifo_clr,
+	output reg        audio_fifo_pop,
+	input      [31:0] audio_fifo_dout,
+	input      [11:0] audio_fifo_count,
+	input             audio_fifo_empty,
+	input             audio_fifo_full,
+	input      [7:0]  audio_fifo_ovf
 );
 	reg [7:0] awaddr_r;
 	reg       aw_hold, w_hold;
@@ -134,8 +161,19 @@ module kv260_ctrl_regs (
 			tx_udf_cnt       <= 8'd0;
 			rx_ovf_cnt       <= 8'd0;
 			tx_frames_cnt    <= 8'd0;
+			audio_mode       <= 1'b0;
+			audio_mute       <= 1'b0;
+			audio_test       <= 1'b0;
+			audio_mute_cab0  <= 1'b0;
+			audio_mute_cab1  <= 1'b0;
+			audio_peak_clr   <= 1'b0;
+			audio_fifo_clr   <= 1'b0;
+			audio_fifo_pop   <= 1'b0;
 		end else begin
 			dl_wr            <= 1'b0;
+			audio_peak_clr   <= 1'b0;
+			audio_fifo_clr   <= 1'b0;
+			audio_fifo_pop   <= 1'b0;
 			c139_tx_fifo_clr <= 1'b0;
 			c139_rx_fifo_clr <= 1'b0;
 			c139_tx_pop      <= 1'b0;
@@ -201,6 +239,14 @@ module kv260_ctrl_regs (
 						c139_rx_push <= 1'b1;
 						c139_rx_din  <= wr_data[9:0];
 					end
+					8'h48: begin
+						audio_mode <= wr_data[0];
+						audio_mute <= wr_data[1];
+						audio_test      <= wr_data[2];
+						audio_mute_cab0 <= wr_data[3];
+						audio_mute_cab1 <= wr_data[4];
+						audio_fifo_clr  <= wr_data[5];
+					end
 					8'h44: begin
 						if (wr_data[0]) begin
 							tx_ovf_cnt    <= 8'd0;
@@ -237,6 +283,17 @@ module kv260_ctrl_regs (
 					8'h3C: s_axi_rdata <= 32'd0;
 					8'h40: s_axi_rdata <= 32'd0;
 					8'h44: s_axi_rdata <= {tx_frames_cnt, rx_ovf_cnt, tx_udf_cnt, tx_ovf_cnt};
+					8'h48: s_axi_rdata <= {27'd0, audio_mute_cab1, audio_mute_cab0, audio_test, audio_mute, audio_mode};
+					8'h4C: begin
+						s_axi_rdata <= {audio_peak_cab1, audio_peak_cab0};
+						audio_peak_clr <= 1'b1;
+					end
+					8'h50: s_axi_rdata <= {audio_stalls, audio_drops, audio_frames};
+					8'h54: begin
+						s_axi_rdata    <= audio_fifo_empty ? 32'd0 : audio_fifo_dout;
+						audio_fifo_pop <= ~audio_fifo_empty;
+					end
+					8'h58: s_axi_rdata <= {8'd0, audio_fifo_ovf, 2'd0, audio_fifo_full, audio_fifo_empty, audio_fifo_count};
 					default: s_axi_rdata <= 32'd0;
 				endcase
 			end else if (s_axi_rvalid && s_axi_rready) begin
