@@ -1,45 +1,95 @@
-/*
- * test_input_map.c - Shift-left unit tests for MiSTer-style input_<vid>_<pid>.map.
- */
+#define _GNU_SOURCE
+#include <stdlib.h>
+#include "input_map.h"
 #include <assert.h>
 #include <linux/input.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
-#include "../src/input_map.h"
 
 int main(void) {
-    char p[256];
-    input_map_path(p, sizeof(p), "/tmp", 0x045e, 0x028e);
-    assert(strcmp(p, "/tmp/input_045e_028e.map") == 0);
+    char dir[] = "/tmp/test_imap_XXXXXX";
+    assert(mkdtemp(dir) != NULL);
 
-    input_map_t m;
-    input_map_defaults(&m, 0x045e, 0x028e, "Xbox 360 Controller");
-    m.codes[MAP_A] = BTN_EAST;
-    m.codes[MAP_MENU] = KEY_F12;
-    assert(input_map_save(&m, p) == 0);
+    /* 1. Save global map & per-core override, verify precedence */
+    input_map_t gmap, cmap, loaded;
+    input_map_defaults(&gmap, 0x045e, 0x028e, "Xbox 360 Pad");
+    gmap.codes[MAP_A] = BTN_EAST;
+    gmap.analog_deadzone = 20;
+    gmap.turbo_mask = INPUT_BIT(MAP_A);
+    gmap.turbo_hz = 10;
 
-    input_map_t m2;
-    input_map_defaults(&m2, 0, 0, "Empty");
-    assert(input_map_load(&m2, p) == 0);
-    assert(m2.vendor == 0x045e);
-    assert(m2.product == 0x028e);
-    assert(strcmp(m2.name, "Xbox 360 Controller") == 0);
-    assert(input_map_lookup(&m2, BTN_EAST) == MAP_A);
-    assert(input_map_lookup(&m2, KEY_F12) == MAP_MENU);
-    assert(input_map_lookup(&m2, 9999) == MAP_BTN_COUNT);
+    char gpath[256], cpath[256], used[256];
+    input_map_path(gpath, sizeof(gpath), dir, 0x045e, 0x028e);
+    assert(input_map_save(&gmap, gpath) == 0);
 
-    /* Test P1/P2 slot swap */
-    input_inventory_t inv;
-    memset(&inv, 0, sizeof(inv));
-    inv.count = 2;
-    inv.p1_idx = 0; inv.devs[0].slot = 1;
-    inv.p2_idx = 1; inv.devs[1].slot = 2;
-    input_inventory_swap_p1_p2(&inv);
-    assert(inv.p1_idx == 1 && inv.devs[1].slot == 1);
-    assert(inv.p2_idx == 0 && inv.devs[0].slot == 2);
+    /* Global loads when no per-core override exists */
+    int rc = input_map_load_for_core(&loaded, dir, "dirtfox", 0x045e, 0x028e, false, NULL, used, sizeof(used));
+    assert(rc == 2);
+    assert(loaded.codes[MAP_A] == BTN_EAST);
+    assert(loaded.analog_deadzone == 20);
+    assert(loaded.turbo_mask == INPUT_BIT(MAP_A));
+    assert(loaded.turbo_hz == 10);
 
-    unlink(p);
-    printf("PASS: test_input_map (VID/PID path, save/load, lookup, P1/P2 swap verified)\n");
+    /* Per-core override takes priority over global */
+    input_map_defaults(&cmap, 0x045e, 0x028e, "Xbox 360 DirtFox");
+    cmap.codes[MAP_A] = BTN_TR;
+    cmap.codes[MAP_COIN] = BTN_SELECT;
+    cmap.reset_combo = INPUT_BIT(MAP_START) | INPUT_BIT(MAP_SELECT);
+    input_map_core_path(cpath, sizeof(cpath), dir, "dirtfox", 0x045e, 0x028e);
+    assert(input_map_save(&cmap, cpath) == 0);
+
+    rc = input_map_load_for_core(&loaded, dir, "dirtfox", 0x045e, 0x028e, false, NULL, used, sizeof(used));
+    assert(rc == 1);
+    assert(loaded.codes[MAP_A] == BTN_TR);
+    assert(loaded.codes[MAP_COIN] == BTN_SELECT);
+    assert(input_map_lookup(&loaded, BTN_TR) == MAP_A);
+    assert(input_check_reset_combo(INPUT_BIT(MAP_START) | INPUT_BIT(MAP_SELECT), loaded.reset_combo));
+    assert(!input_check_reset_combo(INPUT_BIT(MAP_START), loaded.reset_combo));
+
+    /* 2. Keyboard defaults */
+    input_map_t kmap;
+    rc = input_map_load_for_core(&kmap, dir, "dirtfox", 0x1234, 0x5678, true, "USB Keyboard", used, sizeof(used));
+    assert(rc == 0);
+    assert(kmap.is_keyboard);
+    assert(input_map_lookup(&kmap, KEY_F12) == MAP_MENU);
+    assert(input_map_lookup(&kmap, KEY_5) == MAP_COIN);
+
+    /* 3. Analog normalization & deadzone */
+    loaded.analog_min = 0;
+    loaded.analog_max = 255;
+    loaded.analog_deadzone = 20;
+    assert(input_normalize_axis(&loaded, 128) == 0);
+    assert(input_normalize_axis(&loaded, 140) == 0); /* inside 20% deadzone */
+    assert(input_axis_to_dir(&loaded, 10) == -1);
+    assert(input_axis_to_dir(&loaded, 245) == 1);
+
+    /* 4. Turbo oscillation */
+    uint32_t m_on  = input_apply_turbo(INPUT_BIT(MAP_A) | INPUT_BIT(MAP_B), INPUT_BIT(MAP_A), 10, 0);
+    uint32_t m_off = input_apply_turbo(INPUT_BIT(MAP_A) | INPUT_BIT(MAP_B), INPUT_BIT(MAP_A), 10, 50);
+    assert((m_on & INPUT_BIT(MAP_A)) != 0 && (m_on & INPUT_BIT(MAP_B)) != 0);
+    assert((m_off & INPUT_BIT(MAP_A)) == 0 && (m_off & INPUT_BIT(MAP_B)) != 0);
+
+    /* 5. Hot-plug inotify watcher */
+    input_hotplug_t hp;
+    assert(input_hotplug_init(&hp, dir) == 0);
+    char evfile[300];
+    snprintf(evfile, sizeof(evfile), "%s/event99", dir);
+    FILE *f = fopen(evfile, "w");
+    assert(f != NULL);
+    fclose(f);
+    char toast[128] = {0};
+    assert(input_hotplug_poll(&hp, toast, sizeof(toast)) >= 1);
+    assert(strstr(toast, "event99") != NULL);
+    unlink(evfile);
+    assert(input_hotplug_poll(&hp, toast, sizeof(toast)) >= 1);
+    assert(strstr(toast, "removed") != NULL);
+    input_hotplug_close(&hp);
+
+    unlink(gpath);
+    unlink(cpath);
+    rmdir(dir);
+    printf("PASS: test_input_map (precedence, kbd, analog, turbo, reset_combo, hotplug)\n");
     return 0;
 }

@@ -46,4 +46,13 @@ CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d '{"script":"../../etc/p
 [ "$CODE" = "400" ] || { echo "FAIL security code=$CODE"; exit 1; }
 CODE2=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d '{"key":"a;id","value":"1"}' "http://127.0.0.1:$PORT/api/ini")
 [ "$CODE2" = "400" ] || { echo "FAIL security ini code=$CODE2"; exit 1; }
+# 8. Iteration 2 endpoints: /api/inputs, /api/direct_video, /api/upload
+curl -sf "http://127.0.0.1:$PORT/api/inputs" | grep -q '"devices":'
+curl -sf -X POST -d '{"direct_video":"1","direct_video_mode":"1920x240p60"}' "http://127.0.0.1:$PORT/api/direct_video" | grep -q '"edid_guard":"dry_run_safe"'
+curl -sf -X POST -d 'Infinite Time=0010A4:99' "http://127.0.0.1:$PORT/api/upload?dir=cheats&name=dirtfox.cht" | grep -q '"ok":true'
+grep -q "0010A4:99" "$TMP/root/media/fat/cheats/dirtfox.cht"
+CODE3=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d 'bad' "http://127.0.0.1:$PORT/api/upload?dir=cheats&name=../evil.cht")
+[ "$CODE3" = "400" ] || { echo "FAIL upload traversal code=$CODE3"; exit 1; }
+CODE4=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d 'bad' "http://127.0.0.1:$PORT/api/upload?dir=cheats&name=evil.exe")
+[ "$CODE4" = "400" ] || { echo "FAIL upload ext code=$CODE4"; exit 1; }
 echo "PASS: test_webui (HTML, /api/status, /api/cores, /api/ini, /api/screenshot.png, /api/scripts/run, traversal & injection rejected)"

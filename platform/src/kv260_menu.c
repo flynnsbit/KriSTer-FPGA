@@ -93,6 +93,14 @@ static hw_telemetry_t telem;
 static char telem_bar[128] = "";
 static char fav_ids[64][64];
 static int  fav_count = 0;
+static char recent_ids[32][64];
+static int  recent_count = 0;
+static const char *cat_filters[] = { "All", "Arcade", "Computer", "Console", "Utility", "Favorites", "Recents" };
+#define NCAT_FILTERS 7
+static int  cat_filter_idx = 0;
+static input_hotplug_t hotplug;
+static char toast_msg[160] = "";
+static time_t toast_until = 0;
 
 static void rpath(char *out, size_t n, const char *p);
 static void ensure_dir(const char *p);
@@ -126,6 +134,60 @@ save:;
     char p[512]; rpath(p, sizeof(p), "/media/fat/config/favorites.txt");
     FILE *f = fopen(p, "w");
     if (f) { for (int i = 0; i < fav_count; i++) fprintf(f, "%s\n", fav_ids[i]); fclose(f); }
+}
+static bool is_recent(const char *id) {
+    for (int i = 0; i < recent_count; i++) if (strcmp(recent_ids[i], id) == 0) return true;
+    return false;
+}
+static void load_recents(void) {
+    recent_count = 0;
+    char p[512]; rpath(p, sizeof(p), "/media/fat/config/recents.txt");
+    FILE *f = fopen(p, "r"); if (!f) return;
+    char line[96];
+    while (recent_count < 32 && fgets(line, sizeof(line), f)) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if (n > 0) snprintf(recent_ids[recent_count++], 64, "%s", line);
+    }
+    fclose(f);
+}
+static void record_recent(const char *id) {
+    if (!id || !id[0]) return;
+    int pos = -1;
+    for (int i = 0; i < recent_count; i++) if (strcmp(recent_ids[i], id) == 0) { pos = i; break; }
+    if (pos > 0) {
+        char tmp[64]; snprintf(tmp, sizeof(tmp), "%s", recent_ids[pos]);
+        for (int i = pos; i > 0; i--) memcpy(recent_ids[i], recent_ids[i - 1], 64);
+        memcpy(recent_ids[0], tmp, 64);
+    } else if (pos < 0) {
+        int lim = (recent_count < 32) ? recent_count : 31;
+        for (int i = lim; i > 0; i--) memcpy(recent_ids[i], recent_ids[i - 1], 64);
+        snprintf(recent_ids[0], 64, "%s", id);
+        if (recent_count < 32) recent_count++;
+    }
+    ensure_dir("/media/fat");
+    ensure_dir("/media/fat/config");
+    char p[512]; rpath(p, sizeof(p), "/media/fat/config/recents.txt");
+    FILE *f = fopen(p, "w");
+    if (f) { for (int i = 0; i < recent_count; i++) fprintf(f, "%s\n", recent_ids[i]); fclose(f); }
+}
+static int filtered_cores(int *out_idx, int max_out) {
+    int n = 0;
+    const char *flt = cat_filters[cat_filter_idx];
+    for (int i = 0; i < catalog.entry_count && n < max_out; i++) {
+        const core_menu_entry_t *e = &catalog.entries[i];
+        bool ok = false;
+        if (strcmp(flt, "All") == 0) ok = true;
+        else if (strcmp(flt, "Favorites") == 0) ok = is_favorite(e->id);
+        else if (strcmp(flt, "Recents") == 0) ok = is_recent(e->id);
+        else ok = (strcasecmp(e->category, flt) == 0);
+        if (ok) out_idx[n++] = i;
+    }
+    return n;
+}
+static void show_toast(const char *msg) {
+    snprintf(toast_msg, sizeof(toast_msg), "%s", msg);
+    toast_until = time(NULL) + 3;
 }
 static void take_screenshot(void) {
     ensure_dir("/media/fat/screenshots");
@@ -193,6 +255,10 @@ static const opt_item_t opt_items[] = {
     { "Global: Boot Timeout (sec)", "MiSTer",  "bootcore_timeout", NULL,          { "0", "3", "5", "10" },         4, "0" },
     { "Global: Menu Theme",         "MiSTer",  "menu_theme",       NULL,          { "mister", "amber", "classic" },3, "mister" },
     { "Global: Video Mode",         "MiSTer",  "video_mode",       NULL,          { "720p60", "1080p60", "1440p60", "4k30" }, 4, "1080p60" },
+    { "Global: Direct Video (CRT)", "MiSTer",  "direct_video",     NULL,          { "0", "1" },                    2, "0" },
+    { "Global: Direct Video Mode",  "MiSTer",  "direct_video_mode",NULL,          { "1920x240p60", "2560x240p60", "1440x480i60", "640x480p60" }, 4, "1920x240p60" },
+    { "Global: VScale Mode",        "MiSTer",  "vscale_mode",      NULL,          { "0", "1", "2", "3", "4", "5" }, 6, "0" },
+    { "Global: VGA Scaler",         "MiSTer",  "vga_scaler",       NULL,          { "0", "1" },                    2, "0" },
     { "Global: Aspect Ratio",       "MiSTer",  "aspect_ratio",     NULL,          { "auto", "4:3", "16:9", "integer" }, 4, "auto" },
     { "Global: Boot Debug (Logs)",  "MiSTer",  "boot_debug",       NULL,          { "0", "1" },                    2, "0" },
     { "Global: CRT Scanlines",      "MiSTer",  "scanlines",        NULL,          { "0", "25", "50", "75" },       4, "0" },
@@ -216,6 +282,7 @@ enum {
     SYS_SMB,
     SYS_LAN_STATUS,
     SYS_NVRAM_BACKUP,
+    SYS_SCREENSHOTS,
     SYS_RELOAD,
     SYS_REBOOT,
     SYS_POWEROFF,
@@ -231,6 +298,7 @@ static const struct { const char *name; const char *desc; const char *script; } 
     { "SMB / CIFS ROM Shares",  "Check or mount network ROM shares from smb.conf",       "network_smb.sh" },
     { "Dirt Fox LAN Link",      "Check 2P/3P netd daemon status and peer diagnostics",   "lan_link_status.sh" },
     { "NVRAM Backup / List",    "Snapshot /media/fat/config/nvram/ with timestamp",      "nvram_backup.sh" },
+    { "Screenshot Gallery",     "Browse /media/fat/screenshots/*.png captures",          NULL },
     { "Reload Menu & Cores",    "Rescan .kvcore manifests, MiSTer.ini, scripts, inputs", NULL },
     { "Reboot KV260",           "Cleanly restart the Kria KV260 Linux & FPGA",           NULL },
     { "Power Off KV260",        "Sync filesystems and halt the Kria KV260",              NULL },
@@ -283,6 +351,8 @@ static void scan_inputs_all(void) {
 
 static void reload_all(void) {
     load_config_all();
+    load_favorites();
+    load_recents();
     core_catalog_scan(&catalog, root_prefix, "/media/fat");
     scan_scripts();
     scan_inputs_all();
@@ -361,6 +431,19 @@ static int key_to_action(int c, int *esc_state) {
     case 's': case 'S': case 'j': return ACT_DOWN;
     case 'a': case 'A': case 'h': return ACT_LEFT;
     case 'd': case 'D': case 'l': return ACT_RIGHT;
+    case '[': cat_filter_idx = (cat_filter_idx + NCAT_FILTERS - 1) % NCAT_FILTERS; tab_sel[TAB_CORES] = 0; return ACT_NONE;
+    case ']': cat_filter_idx = (cat_filter_idx + 1) % NCAT_FILTERS; tab_sel[TAB_CORES] = 0; return ACT_NONE;
+    case 'f': case 'F':
+        if (cur_tab == TAB_CORES) {
+            int idx_map[CORE_MAX_ENTRIES]; int nvis = filtered_cores(idx_map, CORE_MAX_ENTRIES);
+            if (tab_sel[TAB_CORES] >= 0 && tab_sel[TAB_CORES] < nvis) {
+                const char *cid = catalog.entries[idx_map[tab_sel[TAB_CORES]]].id;
+                toggle_favorite(cid);
+                show_toast(is_favorite(cid) ? "Added to Favorites" : "Removed from Favorites");
+            }
+        }
+        return ACT_NONE;
+    case 'p': case 'P': take_screenshot(); show_toast("Screenshot saved!"); return ACT_NONE;
     case 'q': case 'Q': return ACT_QUIT;
     }
     return ACT_NONE;
@@ -402,6 +485,13 @@ static void draw_header(void) {
     hw_telemetry_format_bar(&telem, telem_bar, sizeof(telem_bar));
     fb_ui_draw_text(&fb, 48, 68, telem_bar[0] ? telem_bar : "AMD Kria ZynqMP FPGA Platform  |  /media/fat", 2, fb.theme.text_dim);
 
+    if (toast_msg[0] && time(NULL) <= toast_until) {
+        int tw = fb_ui_text_width(toast_msg, 2) + 32;
+        int tx0 = (int)fb.w - tw - 36;
+        fb_ui_fill_rect(&fb, tx0, 114, tw, 36, fb.theme.accent_bg);
+        fb_ui_draw_border(&fb, tx0, 114, tw, 36, 2, fb.theme.accent);
+        fb_ui_draw_text(&fb, tx0 + 16, 124, toast_msg, 2, fb.theme.text);
+    }
     /* Tab strip on right */
     int tx = 760;
     for (int t = 0; t < TAB_COUNT; t++) {
@@ -441,34 +531,49 @@ static void render_cores_tab(void) {
     fb_ui_fill_rect(&fb, bx, by, bw, bh, fb.theme.panel);
     fb_ui_draw_border(&fb, bx, by, bw, bh, 2, fb.theme.border);
 
-    if (catalog.entry_count == 0) {
-        fb_ui_draw_text(&fb, bx + 40, by + 48, "No .kvcore manifests found in /media/fat/cores/ or /media/fat/_*/", 2, fb.theme.warn);
-        fb_ui_draw_text(&fb, bx + 40, by + 88, "Run install_mister_layout.sh to populate default manifests.", 2, fb.theme.text_dim);
+    /* Category / Favorites / Recents filter bar */
+    int fx = bx + 20, fy = by + 14;
+    for (int f = 0; f < NCAT_FILTERS; f++) {
+        int fw = fb_ui_text_width(cat_filters[f], 2) + 28;
+        bool act = (f == cat_filter_idx);
+        fb_ui_fill_rect(&fb, fx, fy, fw, 36, act ? fb.theme.accent_bg : fb.theme.panel_alt);
+        fb_ui_draw_border(&fb, fx, fy, fw, 36, 2, act ? fb.theme.accent : fb.theme.border);
+        fb_ui_draw_text(&fb, fx + 14, fy + 10, cat_filters[f], 2, act ? fb.theme.text : fb.theme.text_dim);
+        fx += fw + 10;
+    }
+    const char *wp = mister_ini_get(&ini, "MiSTer", "wallpaper", "/media/fat/menu.png");
+    if (path_exists(wp)) {
+        fb_ui_draw_text(&fb, bx + bw - 240, fy + 10, "[Wallpaper Active]", 2, fb.theme.ok);
+    }
+
+    int idx_map[CORE_MAX_ENTRIES];
+    int nvis = filtered_cores(idx_map, CORE_MAX_ENTRIES);
+    if (nvis == 0) {
+        fb_ui_draw_text(&fb, bx + 40, by + 76, "No cores match this filter. Press [ or ] to switch folder/category.", 2, fb.theme.warn);
         return;
     }
 
-    int row_h = 84;
-    int max_vis = (bh - 32) / row_h;
+    int row_h = 80;
+    int max_vis = (bh - 76) / row_h;
     int sel = tab_sel[TAB_CORES];
-    int first = 0;
-    if (sel >= max_vis) first = sel - max_vis + 1;
+    if (sel >= nvis) sel = tab_sel[TAB_CORES] = nvis - 1;
+    int first = (sel >= max_vis) ? (sel - max_vis + 1) : 0;
 
-    for (int v = 0; v < max_vis && first + v < catalog.entry_count; v++) {
-        int i = first + v;
-        const core_menu_entry_t *ent = &catalog.entries[i];
-        int ry = by + 16 + v * row_h;
-        bool is_sel = (i == sel);
+    for (int v = 0; v < max_vis && first + v < nvis; v++) {
+        int ci = idx_map[first + v];
+        const core_menu_entry_t *ent = &catalog.entries[ci];
+        int ry = by + 64 + v * row_h;
+        bool is_sel = (first + v == sel);
 
         fb_ui_fill_rect(&fb, bx + 16, ry, bw - 32, row_h - 8, is_sel ? fb.theme.accent_bg : fb.theme.panel_alt);
         if (is_sel) fb_ui_draw_border(&fb, bx + 16, ry, bw - 32, row_h - 8, 2, fb.theme.accent);
 
-        /* Category badge */
-        char badge[40];
-        snprintf(badge, sizeof(badge), "[%s]", ent->category);
+        char badge[48];
+        snprintf(badge, sizeof(badge), "%s[%s]", is_favorite(ent->id) ? "* " : "", ent->category);
         fb_ui_draw_text(&fb, bx + 36, ry + 14, badge, 2, is_sel ? fb.theme.accent : fb.theme.text_dim);
 
-        fb_ui_draw_text_max(&fb, bx + 220, ry + 12, ent->name, 3, fb.theme.text, bw - 280);
-        fb_ui_draw_text_max(&fb, bx + 220, ry + 46, ent->description, 2, fb.theme.text_dim, bw - 280);
+        fb_ui_draw_text_max(&fb, bx + 230, ry + 10, ent->name, 3, fb.theme.text, bw - 290);
+        fb_ui_draw_text_max(&fb, bx + 230, ry + 44, ent->description, 2, fb.theme.text_dim, bw - 290);
     }
 }
 
@@ -537,22 +642,23 @@ static void render_controllers_tab(void) {
     fb_ui_draw_text(&fb, bx + 32, by + 18, "Connected USB & Bluetooth Input Devices (/media/fat/config/inputs/)", 2, fb.theme.accent);
 
     /* Action rows at top */
-    static const char *actions[4] = {
+    static const char *actions[5] = {
+        "Interactive Gamepad / Keyboard Remap Wizard (MiSTer .map)",
         "Launch Bluetooth Controller Pairing (bt_pair.sh)",
         "Swap Player 1 / Player 2 Controller Slots",
         "Save Default MiSTer .map for P1 Device",
         "Rescan USB & Bluetooth Controllers"
     };
     int sel = tab_sel[TAB_CONTROLLERS];
-    for (int i = 0; i < 4; i++) {
-        int ry = by + 58 + i * 56;
+    for (int i = 0; i < 5; i++) {
+        int ry = by + 52 + i * 50;
         bool is_sel = (i == sel);
         fb_ui_fill_rect(&fb, bx + 20, ry, bw - 40, 48, is_sel ? fb.theme.accent_bg : fb.theme.panel_alt);
         if (is_sel) fb_ui_draw_border(&fb, bx + 20, ry, bw - 40, 48, 2, fb.theme.accent);
         fb_ui_draw_text(&fb, bx + 40, ry + 15, actions[i], 2, fb.theme.text);
     }
 
-    int dy = by + 300;
+    int dy = by + 312;
     fb_ui_draw_text(&fb, bx + 32, dy, "Detected evdev Devices:", 2, fb.theme.accent);
     dy += 34;
 
@@ -602,7 +708,7 @@ static void render(void) {
     switch (cur_tab) {
     case TAB_CORES:
         render_cores_tab();
-        draw_footer("Up/Down: select core   Left/Right or Tab: switch tab   Enter/A: launch   Q: quit");
+        draw_footer("Up/Down: core   [/]: filter   F: favorite   P: screenshot   Tab: switch tab   Enter/A: launch");
         break;
     case TAB_OPTIONS:
         render_options_tab();
@@ -767,7 +873,8 @@ static int run_child(char *const argv[]) {
 
     pid_t pid = fork();
     if (pid == 0) {
-        restore_tty();
+        input_hotplug_close(&hotplug);
+    restore_tty();
         execv(argv[0], argv);
         perror(argv[0]);
         _exit(127);
@@ -810,6 +917,7 @@ static void launch_core_entry(int idx) {
     unblank_fb();
     kd_graphics(true);
     open_evdevs();
+    input_hotplug_init(&hotplug, "/dev/input");
 }
 
 /* ---------------- Actions ---------------- */
@@ -850,14 +958,97 @@ static void handle_option_cycle(int idx) {
     logmsg("option: [%s] %s=%s", o->section, o->key, next);
 }
 
+static void run_remap_wizard(void) {
+    uint16_t vid = 0x0000, pid = 0x0000;
+    bool is_kbd = true;
+    const char *dname = "Keyboard / Default";
+    if (inputs.p1_idx >= 0 && inputs.p1_idx < inputs.count) {
+        const input_device_info_t *d = &inputs.devs[inputs.p1_idx];
+        vid = d->vendor; pid = d->product; is_kbd = d->is_keyboard && !d->is_gamepad; dname = d->name;
+    }
+    input_map_t m;
+    if (is_kbd) input_map_keyboard_defaults(&m, vid, pid, dname);
+    else input_map_defaults(&m, vid, pid, dname);
+
+    for (int step = 0; step < MAP_BTN_COUNT; step++) {
+        if (fb.mem) {
+            int mx = 360, my = 260, mw = (int)fb.w - 720, mh = 420;
+            fb_ui_fill_rect(&fb, mx, my, mw, mh, fb.theme.panel);
+            fb_ui_draw_border(&fb, mx, my, mw, mh, 3, fb.theme.accent);
+            fb_ui_draw_text(&fb, mx + 40, my + 32, "MiSTer Interactive Input Remap Wizard", 3, fb.theme.accent);
+            char devline[160];
+            snprintf(devline, sizeof(devline), "Device: %s (%04x:%04x)", dname, (unsigned)vid, (unsigned)pid);
+            fb_ui_draw_text_max(&fb, mx + 40, my + 86, devline, 2, fb.theme.text_dim, mw - 80);
+            char prompt[160];
+            snprintf(prompt, sizeof(prompt), "Step %d/%d: Press button/key for  [ %s ]",
+                     step + 1, (int)MAP_BTN_COUNT, input_btn_name((input_logical_btn_t)step));
+            fb_ui_draw_text(&fb, mx + 40, my + 160, prompt, 3, fb.theme.text);
+            char curcode[96];
+            snprintf(curcode, sizeof(curcode), "Current evdev code: %d", m.codes[step]);
+            fb_ui_draw_text(&fb, mx + 40, my + 224, curcode, 2, fb.theme.ok);
+            fb_ui_draw_text(&fb, mx + 40, my + 310, "Space: Skip   Backspace: Clear   Esc: Cancel & Discard", 2, fb.theme.text_dim);
+            fb_ui_dump_frame(&fb);
+        }
+        if (once_mode || dryrun) break;
+        bool done = false, cancel = false;
+        while (!done) {
+            struct pollfd p[MAX_EVDEVS + 1];
+            int np = 0, kidx = -1;
+            if (keyfd >= 0) { p[np].fd = keyfd; p[np].events = POLLIN; kidx = np++; }
+            int eb = np;
+            for (int i = 0; i < nev; i++) { p[np].fd = evfd[i]; p[np].events = POLLIN; np++; }
+            if (poll(p, (nfds_t)np, 200) <= 0) continue;
+            if (kidx >= 0 && (p[kidx].revents & POLLIN)) {
+                unsigned char ch = 0;
+                if (read(keyfd, &ch, 1) == 1) {
+                    if (ch == 0x1b) { cancel = true; done = true; }
+                    else if (ch == ' ') { done = true; }
+                    else if (ch == 0x7f || ch == 0x08) { m.codes[step] = -1; done = true; }
+                }
+            }
+            for (int i = 0; i < nev && !done; i++) {
+                if (!(p[eb + i].revents & POLLIN)) continue;
+                struct input_event ev;
+                if (read(evfd[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
+                    if (ev.type == EV_KEY && ev.value == 1) {
+                        if (ev.code == KEY_ESC) { cancel = true; done = true; }
+                        else if (ev.code == KEY_SPACE) { done = true; }
+                        else if (ev.code == KEY_BACKSPACE) { m.codes[step] = -1; done = true; }
+                        else { m.codes[step] = (int)ev.code; done = true; }
+                    }
+                }
+            }
+        }
+        if (cancel) {
+            snprintf(status_msg, sizeof(status_msg), "Input remap cancelled");
+            return;
+        }
+    }
+    ensure_dir("/media/fat");
+    ensure_dir("/media/fat/config");
+    ensure_dir("/media/fat/config/inputs");
+    char mdir[600], mpath[700];
+    rpath(mdir, sizeof(mdir), "/media/fat/config/inputs");
+    input_map_path(mpath, sizeof(mpath), mdir, vid, pid);
+    if (input_map_save(&m, mpath) == 0) {
+        scan_inputs_all();
+        snprintf(status_msg, sizeof(status_msg), "Remap saved to input_%04x_%04x.map", (unsigned)vid, (unsigned)pid);
+        show_toast("Controller map saved!");
+    } else {
+        snprintf(status_msg, sizeof(status_msg), "Failed to save remapped profile");
+    }
+}
+
 static void handle_controller_action(int idx) {
     if (idx == 0) {
+        run_remap_wizard();
+    } else if (idx == 1) {
         run_script_console("bt_pair.sh");
         scan_inputs_all();
-    } else if (idx == 1) {
+    } else if (idx == 2) {
         input_inventory_swap_p1_p2(&inputs);
         snprintf(status_msg, sizeof(status_msg), "Swapped P1 / P2 controller slots");
-    } else if (idx == 2) {
+    } else if (idx == 3) {
         if (inputs.p1_idx >= 0 && inputs.p1_idx < inputs.count) {
             const input_device_info_t *d = &inputs.devs[inputs.p1_idx];
             input_map_t m;
@@ -877,7 +1068,7 @@ static void handle_controller_action(int idx) {
         } else {
             snprintf(status_msg, sizeof(status_msg), "No P1 controller detected");
         }
-    } else if (idx == 3) {
+    } else if (idx == 4) {
         open_evdevs();
         scan_inputs_all();
         snprintf(status_msg, sizeof(status_msg), "Rescanned inputs: %d device(s)", inputs.count);
@@ -922,6 +1113,31 @@ static void handle_system_action(int idx) {
         }
         return;
     }
+    if (idx == SYS_SCREENSHOTS) {
+        char lines[TERM_LINES][TERM_COLS];
+        int nl = 0;
+        char sdir[600]; rpath(sdir, sizeof(sdir), "/media/fat/screenshots");
+        DIR *d = opendir(sdir);
+        if (!d) {
+            term_push_line(lines, &nl, "No /media/fat/screenshots directory found yet. Press P in menu to capture one.");
+        } else {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL && nl < TERM_LINES) {
+                if (!strstr(de->d_name, ".png")) continue;
+                char fp[768]; snprintf(fp, sizeof(fp), "%s/%s", sdir, de->d_name);
+                struct stat st;
+                unsigned long kb = (stat(fp, &st) == 0) ? (unsigned long)(st.st_size / 1024) : 0;
+                char row[TERM_COLS];
+                snprintf(row, sizeof(row), "  %-48s  (%lu KB)", de->d_name, kb);
+                term_push_line(lines, &nl, row);
+            }
+            closedir(d);
+            if (nl == 0) term_push_line(lines, &nl, "(no .png screenshots captured yet)");
+        }
+        render_console("Screenshot Gallery (/media/fat/screenshots)", lines, nl, true, 0);
+        wait_any_key();
+        return;
+    }
     if (idx == SYS_RELOAD) {
         reload_all();
         snprintf(status_msg, sizeof(status_msg), "Reloaded manifests, MiSTer.ini, scripts & inputs");
@@ -942,10 +1158,10 @@ static void handle_system_action(int idx) {
 
 static int tab_item_count(int t) {
     switch (t) {
-    case TAB_CORES:       return catalog.entry_count;
+    case TAB_CORES: { int tmp[CORE_MAX_ENTRIES]; return filtered_cores(tmp, CORE_MAX_ENTRIES); }
     case TAB_OPTIONS:     return NOPTS;
     case TAB_SCRIPTS:     return nscripts;
-    case TAB_CONTROLLERS: return 4;
+    case TAB_CONTROLLERS: return 5;
     case TAB_SYSTEM:      return SYS_COUNT;
     default:              return 0;
     }
@@ -1093,7 +1309,13 @@ int main(void) {
                 tab_sel[cur_tab] = (tab_sel[cur_tab] + 1) % cnt;
             } else if (act == ACT_SELECT) {
                 if (cur_tab == TAB_CORES) {
-                    launch_core_entry(tab_sel[TAB_CORES]);
+                    int idx_map[CORE_MAX_ENTRIES];
+                    int nvis = filtered_cores(idx_map, CORE_MAX_ENTRIES);
+                    if (tab_sel[TAB_CORES] >= 0 && tab_sel[TAB_CORES] < nvis) {
+                        int real_idx = idx_map[tab_sel[TAB_CORES]];
+                        record_recent(catalog.entries[real_idx].id);
+                        launch_core_entry(real_idx);
+                    }
                     if (once_mode) running = false;
                 } else if (cur_tab == TAB_OPTIONS) {
                     handle_option_cycle(tab_sel[TAB_OPTIONS]);

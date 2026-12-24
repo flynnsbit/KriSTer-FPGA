@@ -106,3 +106,15 @@ Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped,
 - **Iteration 1 (Current):** Parity Matrix, `CONF_STR` parser, `MiSTer.ini` `[core]` + alt-INI, `hw_telemetry`, `kv260-menu` v2 (folders, Favorites, Recents, Remap Wizard, PNG screenshots, telemetry bar), `kv260-webui` (HTTP/REST SPA), and `rtl/kv260_crt_filter.sv` + Verilator + Vivado.
 - **Iteration 2:** Reusable `rtl/kv260_hps_io.sv` (live `CONF_STR` + 64-bit `status` + file mount in PL OSD), `.cht` cheat engine, PL gamma LUT + audio LPF, full M68K/M6809 savestate freeze + DDR4 rewind ring-buffer, Buildroot BT/CIFS/mDNS/Samba rootfs refresh.
 - **Iteration 3:** ZynqMP VCU H.264/H.265 zero-overhead recording/streaming, PMOD SNAC adapter support, multi-core arcade/console ports using the unified `kv260_sys` template.
+
+## Iteration 2 Completed (Input Mapping Parity, Direct Video CRT, hps_io, Cheats, Menu v3 & WebUI v2)
+- **Full MiSTer Input Mapping & Peripherals (`platform/src/input_map.c/.h`, `test_input_map`):** Interactive 14-button On-Screen Remap Wizard in `kv260-menu` Controllers tab (gamepad `EV_KEY`/`EV_ABS` + keyboard), MiSTer per-core override precedence (`<core>_input_<vid>_<pid>.map` -> `input_<vid>_<pid>.map` -> defaults), analog deadzone/min/max calibration & axis-to-dpad, per-button turbo (`turbo_mask` + `turbo_hz`), `kbd_as_joy`, configurable `reset_combo`, mouse/wheel state, and `inotify` USB hot-plug watcher + 3s `controller_info` OSD toast.
+- **MiSTer Direct Video 15 kHz CRT (`platform/kv260-video-mode.sh`, `docs/KV260_CRT_AND_PMOD.md`):** Added `direct_video`, `direct_video_mode` (`1920x240p60`, `2560x240p60`, `1440x480i60`, `640x480p60`), `vscale_mode`, and `vga_scaler` to `MiSTer.ini`, `kv260-menu` v3, and `kv260-webui` v2 with strict `--dry-run` + EDID safety guard; documented STDP4320 cloned DP/HDMI hardware limitation and single 12-pin PMOD J2 SNAC/UART pinout.
+- **Reusable PL `rtl/kv260_hps_io.sv` (`sim/tb_hps_io.sv/.cpp`):** AXI4-Lite MiSTer `hps_io` bridge (64-bit `status`, 4-player `joystick_0..3`, `ps2_key`, `ps2_mouse`, `ioctl_*` ROM/cheat streaming with auto-increment, `sd_lba`/`sd_rd`/`sd_wr`/`sd_ack`). Verilator `-Wall` 0 warnings, 5/5 PASS.
+- **Cheats Engine (`platform/src/cheats.c/.h`, `test_cheats`):** MiSTer `.cht` parser, toggle, `.cht.state` persistence, and 16-byte `kv260_hps_io` packet serializer.
+- **`kv260-menu` v3 & `kv260-webui` v2:** Category/Folder filter bar (`All`/`Arcade`/`Computer`/`Console`/`Utility`/`Favorites`/`Recents`), `recents.txt` auto-tracking, Remap Wizard modal, Screenshot Gallery, `/media/fat/menu.png` wallpaper hook, plus WebUI `GET /api/inputs`, `POST /api/direct_video`, and allowlisted `POST /api/upload`.
+
+## Iteration 3 Planned (KV260-Beyond Hardware Differentiators)
+1. Full M68K/M6809 PL savestate freeze/resume + DDR4 Ring-Buffer Rewind.
+2. ZynqMP VCU H.264/H.265 hardware gameplay recording & RTSP/RTMP streaming.
+3. LAN Lockstep auto-discovery (mDNS/UDP broadcast) for multi-KV260 arcade cabinets.
