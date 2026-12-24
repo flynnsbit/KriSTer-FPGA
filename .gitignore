@@ -68,3 +68,4 @@ z86/*.md
 linux/deploy-3p-lan.sh
 tools/fix_ai.py
 tools/patch_ai.py
+platform/build/

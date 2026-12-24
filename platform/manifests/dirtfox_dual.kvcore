@@ -1,0 +1,13 @@
+# KV260 Drop-In Core Manifest: Dirt Fox Dual Cabinet
+id=dirtfox
+name=Dirt Fox (Dual Cabinet)
+category=Arcade
+description=Namco System 2 Dual 1080p60 + Split L/R 48 kHz HDMI Audio
+bitstream=/lib/firmware/dirtfox-kv260/dirtfox-kv260.bit.bin
+dtbo=/lib/firmware/dirtfox-kv260/dirtfox-kv260.dtbo
+overlay=dirtfox-kv260
+launcher=/opt/dirtfox-kv260/dirtfox_kv260_loader
+rom=/opt/dirtfox-kv260/dirtfox.bin
+config_section=dirtfox
+nvram_dir=/media/fat/config/nvram/dirtfox
+enabled=1

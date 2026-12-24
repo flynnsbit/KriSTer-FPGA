@@ -1,0 +1,13 @@
+# KV260 Drop-In Core Manifest: z86_pc (486/Pentium PC)
+id=z86_pc
+name=z86_pc
+category=Computer
+description=IA-32 PC Core (eXoDOS / eXoWin3x / DOS VHDs)
+bitstream=/lib/firmware/z86-pc/z86_pc.bit.bin
+dtbo=/lib/firmware/z86-pc/z86_pc.dtbo
+launcher=/usr/local/bin/z86-kv260-launch
+vhd_dir=/root/z86-pc
+auto_vhd_scan=1
+config_section=z86_pc
+nvram_dir=/media/fat/config/nvram/z86_pc
+enabled=1
