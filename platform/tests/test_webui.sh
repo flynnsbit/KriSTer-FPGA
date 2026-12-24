@@ -4,14 +4,15 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/build-host"
 TMP="$(mktemp -d)"
 PID=""
-cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null || true; rm -rf "$TMP"; }
+cleanup() { if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi; rm -rf "$TMP"; }
 trap cleanup EXIT
 
-mkdir -p "$TMP/root/media/fat/cores" "$TMP/root/media/fat/Scripts" "$TMP/sys/sys/class/hwmon/hwmon1" "$TMP/sys/proc"
+mkdir -p "$TMP/root/media/fat/cores" "$TMP/root/media/fat/Scripts" "$TMP/root/run" "$TMP/sys/sys/class/hwmon/hwmon1" "$TMP/sys/proc"
 printf "[MiSTer]\nvideo_mode=1080p60\nboot_debug=0\nscanlines=50\nshadow_mask=grille\n" > "$TMP/root/media/fat/MiSTer.ini"
 printf "id=dirtfox_dual\nname=Dirt Fox Dual\ncategory=Arcade\nlauncher=/bin/true\n" > "$TMP/root/media/fat/cores/dirtfox_dual.kvcore"
 printf "#!/bin/sh\necho HELLO_FROM_SCRIPT\n" > "$TMP/root/media/fat/Scripts/hello.sh"
 chmod +x "$TMP/root/media/fat/Scripts/hello.sh"
+printf '{"proto":"kv260_mister_v1","udp_port":31390,"count":1,"peers":[{"host":"z86-kv260","ip":"10.0.0.10","core":"kv260-menu","cabs":2,"link_port":15101,"age_s":0,"self":true}]}\n' > "$TMP/root/run/kv260_lan_peers.json"
 printf "ina260\n" > "$TMP/sys/sys/class/hwmon/hwmon1/name"
 printf "4190000\n" > "$TMP/sys/sys/class/hwmon/hwmon1/power1_input"
 printf "5050\n" > "$TMP/sys/sys/class/hwmon/hwmon1/in1_input"
@@ -20,14 +21,14 @@ printf "0.55 0.40 0.30 1/50 10\n" > "$TMP/sys/proc/loadavg"
 printf "1234.0 4000.0\n" > "$TMP/sys/proc/uptime"
 printf "MemTotal: 4096000 kB\nMemAvailable: 3072000 kB\n" > "$TMP/sys/proc/meminfo"
 
-PORT=18095
+PORT=$((18100 + ($$ % 800)))
 "$BUILD/kv260-webui" --port "$PORT" --root "$TMP/root" --sysfs "$TMP/sys" >"$TMP/webui.log" 2>&1 &
 PID=$!
-sleep 0.5
+for _i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/" >/dev/null 2>&1 && break; sleep 0.2; done
 
 # 1. GET /
 curl -sf "http://127.0.0.1:$PORT/" | grep -q "KV260 MiSTer Platform"
-# 2. GET /api/status (verify INA260 power & INI keys)
+# 2. GET /api/status
 ST=$(curl -sf "http://127.0.0.1:$PORT/api/status")
 echo "$ST" | grep -q '"power_w":4.190'
 echo "$ST" | grep -q '"scanlines":"50"'
@@ -36,12 +37,12 @@ curl -sf "http://127.0.0.1:$PORT/api/cores" | grep -q '"id":"dirtfox_dual"'
 # 4. POST /api/ini + readback
 curl -sf -X POST -d '{"key":"video_mode","value":"4k30"}' "http://127.0.0.1:$PORT/api/ini" | grep -q '"ok":true'
 curl -sf "http://127.0.0.1:$PORT/api/ini" | grep -q '"video_mode":"4k30"'
-# 5. GET /api/screenshot.png (check PNG 8-byte magic header)
+# 5. GET /api/screenshot.png
 curl -sf "http://127.0.0.1:$PORT/api/screenshot.png" -o "$TMP/shot.png"
 python3 -c "import sys; d=open(sys.argv[1],'rb').read(); assert d[:8]==b'\x89PNG\r\n\x1a\n'" "$TMP/shot.png"
-# 6. POST /api/scripts/run (allowlisted script)
+# 6. POST /api/scripts/run
 curl -sf -X POST -d '{"script":"hello.sh"}' "http://127.0.0.1:$PORT/api/scripts/run" | grep -q "HELLO_FROM_SCRIPT"
-# 7. Security: reject path traversal & shell injection
+# 7. Security: reject traversal & injection
 CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d '{"script":"../../etc/passwd"}' "http://127.0.0.1:$PORT/api/scripts/run")
 [ "$CODE" = "400" ] || { echo "FAIL security code=$CODE"; exit 1; }
 CODE2=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d '{"key":"a;id","value":"1"}' "http://127.0.0.1:$PORT/api/ini")
@@ -55,4 +56,13 @@ CODE3=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d 'bad' "http://127.0.0.
 [ "$CODE3" = "400" ] || { echo "FAIL upload traversal code=$CODE3"; exit 1; }
 CODE4=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d 'bad' "http://127.0.0.1:$PORT/api/upload?dir=cheats&name=evil.exe")
 [ "$CODE4" = "400" ] || { echo "FAIL upload ext code=$CODE4"; exit 1; }
-echo "PASS: test_webui (HTML, /api/status, /api/cores, /api/ini, /api/screenshot.png, /api/scripts/run, traversal & injection rejected)"
+# 9. Iteration 3 endpoints: /api/stream (multipart PNG), /api/record/start|stop, /api/recordings, /api/peers
+curl -sf "http://127.0.0.1:$PORT/api/stream?max_frames=2" -o "$TMP/stream.bin"
+python3 -c "import sys; d=open(sys.argv[1],'rb').read(); assert d.count(b'--frame\r\n')==2 and d.count(b'\x89PNG\r\n\x1a\n')==2" "$TMP/stream.bin"
+curl -sf -X POST "http://127.0.0.1:$PORT/api/record/start" | grep -q '"recording":true'
+sleep 0.6
+curl -sf -X POST "http://127.0.0.1:$PORT/api/record/stop" | grep -q '"recording":false'
+RECS=$(curl -sf "http://127.0.0.1:$PORT/api/recordings")
+echo "$RECS" | grep -q '"recordings":\[{"session":"rec_'
+curl -sf "http://127.0.0.1:$PORT/api/peers" | grep -q '"host":"z86-kv260"'
+echo "PASS: test_webui v3 (all v1/v2 + /api/stream, /api/record/start|stop, /api/recordings, /api/peers)"

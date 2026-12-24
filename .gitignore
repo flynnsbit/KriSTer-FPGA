@@ -71,3 +71,4 @@ tools/patch_ai.py
 platform/build/
 platform/build-host/
 platform/build-arm64/
+platform/build-aarch64/

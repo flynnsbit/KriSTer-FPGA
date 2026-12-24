@@ -1,4 +1,4 @@
-/* kv260_webui.c - Zero-dep C HTTP/1.1 Companion Web Control Plane for KV260 MiSTer. */
+/* kv260_webui.c - Zero-dep C HTTP/1.1 Companion Web Control Plane (v3) for KV260 MiSTer. */
 #define _GNU_SOURCE
 #include "core_manifest.h"
 #include "hw_telemetry.h"
@@ -21,13 +21,31 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t g_run = 1;
-static char g_root[256] = "";
-static char g_sysfs[256] = "";
+static volatile sig_atomic_t g_rec_run = 1;
+static pid_t g_rec_pid = -1;
+static char  g_rec_session[64] = "";
+static char  g_root[256] = "";
+static char  g_sysfs[256] = "";
 
 static void on_sig(int s) { (void)s; g_run = 0; }
+static void on_rec_sig(int s) { (void)s; g_rec_run = 0; }
+
+static void on_sigchld(int s) {
+    (void)s;
+    int saved = errno;
+    pid_t p;
+    while ((p = waitpid(-1, NULL, WNOHANG)) > 0) {
+        if (p == g_rec_pid) {
+            g_rec_pid = -1;
+            g_rec_session[0] = '\0';
+        }
+    }
+    errno = saved;
+}
 
 static void rpath(char *out, size_t sz, const char *abs_p) {
     if (g_root[0]) snprintf(out, sz, "%s%s", g_root, abs_p);
@@ -68,19 +86,20 @@ static void json_escape(char *dst, size_t dsz, const char *src) {
         char c = src[i];
         if (c == '"' || c == '\\') { dst[j++] = '\\'; dst[j++] = c; }
         else if (c == '\n') { dst[j++] = '\\'; dst[j++] = 'n'; }
-        else if (c == '\r') { continue; }
-        else if ((unsigned char)c >= 32) { dst[j++] = c; }
+        else if (c == '\r') { dst[j++] = '\\'; dst[j++] = 'r'; }
+        else if ((unsigned char)c >= 0x20) { dst[j++] = c; }
     }
     dst[j] = '\0';
 }
 
-static void send_all(int fd, const void *buf, size_t len) {
+static bool send_all(int fd, const void *buf, size_t len) {
     const uint8_t *p = (const uint8_t *)buf;
     while (len > 0) {
         ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
-        if (n <= 0) break;
+        if (n <= 0) return false;
         p += n; len -= (size_t)n;
     }
+    return true;
 }
 
 static void send_resp(int fd, int code, const char *status, const char *ctype, const void *body, size_t blen) {
@@ -135,9 +154,153 @@ static void detect_active_core(char *out, size_t osz) {
     }
 }
 
-static const char *INDEX_HTML = "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>KV260 MiSTer Control Plane</title><style>body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0b1220;color:#e6f1ff;padding:16px}h1{color:#00e5ff;margin:0 0 12px;font-size:1.35rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;max-width:1100px;margin:auto}.card{background:#121c30;border:1px solid #1f3354;border-radius:10px;padding:14px}.card h2{margin:0 0 10px;font-size:1rem;color:#7dd3fc;border-bottom:1px solid #1f3354;padding-bottom:6px}.stat{display:flex;justify-content:space-between;padding:4px 0;font-size:.92rem}button{background:#0284c7;color:#fff;border:0;border-radius:6px;padding:7px 12px;cursor:pointer;font-weight:600;margin:3px}button.warn{background:#dc2626}select{background:#0b1220;color:#e6f1ff;border:1px solid #334155;border-radius:5px;padding:5px}img{width:100%;border-radius:6px;border:1px solid #1f3354;background:#000}pre{background:#070c16;padding:8px;border-radius:6px;overflow:auto;max-height:180px;font-size:.8rem;color:#a7f3d0}</style></head><body><div style='max-width:1100px;margin:auto'><h1>KV260 MiSTer Platform - Companion WebUI</h1><div class='grid'><div class='card'><h2>Live Hardware Telemetry</h2><div id='telemetry'>Loading...</div></div><div class='card'><h2>Cores &amp; Launch</h2><div id='cores'>Loading...</div><div style='margin-top:8px'><button class='warn' onclick='stopCore()'>Stop Core / Menu</button></div></div><div class='card'><h2>Live Screen Capture</h2><img id='shot' src='/api/screenshot.png' alt='KV260'><div style='margin-top:6px'><button onclick='refreshShot()'>Refresh Screenshot</button></div></div><div class='card'><h2>MiSTer.ini Quick Settings</h2><div id='ini'>Loading...</div></div><div class='card'><h2>Scripts Console</h2><div id='scripts'></div><pre id='sout'>Ready.</pre></div><div class='card'><h2>Connected Inputs</h2><div id='inputs'>Loading...</div></div><div class='card'><h2>Direct Video (15kHz CRT)</h2><div id='dv'><button onclick=setDV('0','1920x240p60')>HDMI 1080p (Off)</button><button onclick=setDV('1','1920x240p60')>240p Super-Res</button><button onclick=setDV('1','1440x480i60')>480i Interlaced</button></div><pre id='dvout'>EDID guard active.</pre></div></div></div><script>async function j(u,o){var r=await fetch(u,o);return r.json();}function refreshShot(){document.getElementById('shot').src='/api/screenshot.png?t='+Date.now();}async function loadStatus(){var s=await j('/api/status');var p=s.has_power?(s.power_w.toFixed(2)+' W ('+s.voltage_v.toFixed(2)+'V / '+s.current_a.toFixed(2)+'A)'):'N/A';var t=s.has_temp?(s.die_temp_c.toFixed(1)+' C'):'N/A';document.getElementById('telemetry').innerHTML='<div class=stat><span>Active</span><b>'+s.active_core+'</b></div>'+'<div class=stat><span>Board Power</span><b>'+p+'</b></div>'+'<div class=stat><span>Die Temp</span><b>'+t+'</b></div>'+'<div class=stat><span>RAM</span><b>'+s.mem_used_mb+' / '+s.mem_total_mb+' MB</b></div>'+'<div class=stat><span>CPU Load</span><b>'+s.load1.toFixed(2)+'</b></div>'+'<div class=stat><span>Video / Boot</span><b>'+s.video_mode+' / debug='+s.boot_debug+'</b></div>';}async function loadCores(){var c=await j('/api/cores');document.getElementById('cores').innerHTML=c.cores.map(function(x){return '<div class=stat><span>'+x.name+'</span><button onclick=launch(\\''+x.id+'\\')>Launch</button></div>';}).join('');}async function launch(id){await j('/api/launch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});loadStatus();setTimeout(refreshShot,2000);}async function stopCore(){await j('/api/stop',{method:'POST'});loadStatus();setTimeout(refreshShot,1500);}async function setIni(k,v){await j('/api/ini',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:k,value:v})});loadStatus();}async function loadIni(){var d=await j('/api/ini');var opts=[['video_mode',['720p60','1080p60','1440p60','4k30']],['boot_debug',['0','1']],['scanlines',['0','25','50','75']],['shadow_mask',['off','grille','slot','triad']]];document.getElementById('ini').innerHTML=opts.map(function(o){var k=o[0],vs=o[1];return '<div class=stat><span>'+k+'</span><select onchange=setIni(\\''+k+'\\',this.value)>'+vs.map(function(v){return '<option'+(d[k]==v?' selected':'')+'>'+v+'</option>';}).join('')+'</select></div>';}).join('');}async function loadScripts(){var s=await j('/api/scripts');document.getElementById('scripts').innerHTML=s.scripts.map(function(n){return '<button onclick=runScr(\\''+n+'\\')>'+n+'</button>';}).join('');}async function runScr(n){document.getElementById('sout').textContent='Running '+n+'...';var r=await j('/api/scripts/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script:n})});document.getElementById('sout').textContent=r.output||'(no output)';}async function loadInputs(){var d=await j('/api/inputs');document.getElementById('inputs').innerHTML=d.devices.length?d.devices.map(function(x){return '<div class=stat><span>'+x.name+'</span><b>P'+x.slot+' '+x.bus+'</b></div>';}).join(''):'No USB/BT controllers detected.';}async function setDV(en,m){var r=await j('/api/direct_video',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({direct_video:en,direct_video_mode:m})});document.getElementById('dvout').textContent=JSON.stringify(r);loadStatus();}loadStatus();loadCores();loadIni();loadScripts();loadInputs();setInterval(loadStatus,5000);</script></body></html>";
+static uint8_t *capture_frame_png(size_t *out_len, uint32_t seq) {
+    if (g_root[0]) {
+        uint8_t rgb[16 * 16 * 3];
+        uint8_t v = (uint8_t)(0x40u + ((seq * 13u) & 0x7Fu));
+        memset(rgb, v, sizeof(rgb));
+        return png_encode_rgb24(rgb, 16, 16, out_len);
+    }
+    return png_capture_fb0("/dev/fb0", out_len);
+}
 
-static void handle_client(int cfd) {
+static bool vcu_device_present(void) {
+    return (access("/dev/allegroIP", F_OK) == 0 || access("/dev/allegroDecodeIP", F_OK) == 0);
+}
+
+static void write_rec_manifest(const char *sdir, const char *session, const char *status,
+                               long started_epoch, int frames) {
+    char mp[640], tmp[680];
+    snprintf(mp, sizeof(mp), "%s/manifest.json", sdir);
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%d", mp, (int)getpid());
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    fprintf(f, "{\"session\":\"%s\",\"fps\":5,\"started_epoch\":%ld,\"status\":\"%s\",\"frames\":%d,\"vcu_hw\":%s}\n",
+            session, started_epoch, status, frames, vcu_device_present() ? "true" : "false");
+    fflush(f);
+    fclose(f);
+    rename(tmp, mp);
+}
+
+static int count_session_frames(const char *sdir, uint64_t *total_bytes) {
+    DIR *d = opendir(sdir);
+    if (!d) return 0;
+    int cnt = 0;
+    uint64_t bytes = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        size_t l = strlen(e->d_name);
+        if (l > 4 && strcmp(e->d_name + l - 4, ".png") == 0) {
+            cnt++;
+            if (total_bytes) {
+                char fp[768];
+                snprintf(fp, sizeof(fp), "%s/%s", sdir, e->d_name);
+                struct stat st;
+                if (stat(fp, &st) == 0) bytes += (uint64_t)st.st_size;
+            }
+        }
+    }
+    closedir(d);
+    if (total_bytes) *total_bytes = bytes;
+    return cnt;
+}
+
+static const char *INDEX_HTML =
+    "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>KV260 MiSTer Control Plane</title>"
+    "<style>body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0b1220;color:#e6f1ff;padding:16px}"
+    "h1{color:#00e5ff;margin:0 0 12px;font-size:1.35rem}"
+    ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;max-width:1100px;margin:auto}"
+    ".card{background:#121c30;border:1px solid #1f3354;border-radius:10px;padding:14px}"
+    ".card h2{margin:0 0 10px;font-size:1rem;color:#7dd3fc;border-bottom:1px solid #1f3354;padding-bottom:6px}"
+    ".stat{display:flex;justify-content:space-between;padding:4px 0;font-size:.92rem}"
+    "button{background:#0284c7;color:#fff;border:0;border-radius:6px;padding:7px 12px;cursor:pointer;font-weight:600;margin:3px}"
+    "button.warn{background:#dc2626}button.ok{background:#059669}"
+    "select{background:#0b1220;color:#e6f1ff;border:1px solid #334155;border-radius:5px;padding:5px}"
+    "img{width:100%;border-radius:6px;border:1px solid #1f3354;background:#000}"
+    "pre{background:#070c16;padding:8px;border-radius:6px;overflow:auto;max-height:180px;font-size:.8rem;color:#a7f3d0}</style></head>"
+    "<body><div style='max-width:1100px;margin:auto'><h1>KV260 MiSTer Platform - Companion WebUI</h1><div class='grid'>"
+    "<div class='card'><h2>Live Hardware Telemetry</h2><div id='telemetry'>Loading...</div></div>"
+    "<div class='card'><h2>Cores &amp; Launch</h2><div id='cores'>Loading...</div><div style='margin-top:8px'><button class='warn' onclick='stopCore()'>Stop Core / Menu</button></div></div>"
+    "<div class='card'><h2>Live View &amp; Record</h2><img id='shot' src='/api/screenshot.png' alt='KV260'>"
+    "<div style='margin-top:6px'><button onclick='refreshShot()'>Snapshot</button>"
+    "<button class='ok' id='sbtn' onclick='toggleStream()'>Start Live Stream</button>"
+    "<button class='warn' id='rbtn' onclick='toggleRec()'>Start Recording</button></div>"
+    "<div id='recs' style='margin-top:6px;font-size:.85rem'></div></div>"
+    "<div class='card'><h2>Multi-Cabinet LAN Peers</h2><div id='peers'>Loading...</div></div>"
+    "<div class='card'><h2>MiSTer.ini Quick Settings</h2><div id='ini'>Loading...</div></div>"
+    "<div class='card'><h2>Scripts Console</h2><div id='scripts'></div><pre id='sout'>Ready.</pre></div>"
+    "<div class='card'><h2>Connected Inputs</h2><div id='inputs'>Loading...</div></div>"
+    "<div class='card'><h2>Direct Video (15kHz CRT)</h2><div id='dv'><button onclick=setDV('0','1920x240p60')>HDMI 1080p (Off)</button>"
+    "<button onclick=setDV('1','1920x240p60')>240p Super-Res</button><button onclick=setDV('1','1440x480i60')>480i Interlaced</button></div>"
+    "<pre id='dvout'>EDID guard active.</pre></div>"
+    "</div></div><script>"
+    "var streaming=false,recording=false;"
+    "async function j(u,o){var r=await fetch(u,o);return r.json();}"
+    "function refreshShot(){streaming=false;document.getElementById('sbtn').textContent='Start Live Stream';document.getElementById('shot').src='/api/screenshot.png?t='+Date.now();}"
+    "function toggleStream(){streaming=!streaming;var b=document.getElementById('sbtn');var im=document.getElementById('shot');"
+    "if(streaming){b.textContent='Stop Live Stream';im.src='/api/stream?t='+Date.now();}else{b.textContent='Start Live Stream';im.src='/api/screenshot.png?t='+Date.now();}}"
+    "async function toggleRec(){var r=await j(recording?'/api/record/stop':'/api/record/start',{method:'POST'});loadRecs();}"
+    "async function loadRecs(){var d=await j('/api/recordings');recording=!!d.recording;"
+    "document.getElementById('rbtn').textContent=recording?'Stop Recording ('+d.active_session+')':'Start Recording';"
+    "var h=d.recordings.slice(0,5).map(function(x){return '<div class=stat><span>'+x.session+'</span><b>'+x.frames+' frames</b></div>';}).join('');"
+    "document.getElementById('recs').innerHTML=h||'No recordings yet.';}"
+    "async function loadPeers(){var d=await j('/api/peers');"
+    "document.getElementById('peers').innerHTML=d.peers&&d.peers.length?d.peers.map(function(p){"
+    "return '<div class=stat><span>'+p.host+(p.self?' (this KV260)':'')+' - '+p.core+'</span><b>'+p.ip+':'+p.link_port+' ('+p.cabs+'P)</b></div>';}).join(''):'No LAN peers discovered yet.';}"
+    "async function loadStatus(){var s=await j('/api/status');"
+    "var p=s.has_power?(s.power_w.toFixed(2)+' W ('+s.voltage_v.toFixed(2)+'V / '+s.current_a.toFixed(2)+'A)'):'N/A';"
+    "var t=s.has_temp?(s.die_temp_c.toFixed(1)+' C'):'N/A';"
+    "document.getElementById('telemetry').innerHTML='<div class=stat><span>Active</span><b>'+s.active_core+'</b></div>'"
+    "+'<div class=stat><span>Board Power</span><b>'+p+'</b></div>'"
+    "+'<div class=stat><span>Die Temp</span><b>'+t+'</b></div>'"
+    "+'<div class=stat><span>RAM</span><b>'+s.mem_used_mb+' / '+s.mem_total_mb+' MB</b></div>'"
+    "+'<div class=stat><span>CPU Load</span><b>'+s.load1.toFixed(2)+'</b></div>'"
+    "+'<div class=stat><span>Video / Boot</span><b>'+s.video_mode+' / debug='+s.boot_debug+'</b></div>';}"
+    "async function loadCores(){var c=await j('/api/cores');document.getElementById('cores').innerHTML=c.cores.map(function(x){return '<div class=stat><span>'+x.name+'</span><button onclick=launch(\''+x.id+'\')>Launch</button></div>';}).join('');}"
+    "async function launch(id){await j('/api/launch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});loadStatus();setTimeout(refreshShot,2000);}"
+    "async function stopCore(){await j('/api/stop',{method:'POST'});loadStatus();setTimeout(refreshShot,1500);}"
+    "async function setIni(k,v){await j('/api/ini',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:k,value:v})});loadStatus();}"
+    "async function loadIni(){var d=await j('/api/ini');var opts=[['video_mode',['720p60','1080p60','1440p60','4k30']],['boot_debug',['0','1']],['scanlines',['0','25','50','75']],['shadow_mask',['off','grille','slot','triad']]];"
+    "document.getElementById('ini').innerHTML=opts.map(function(o){var k=o[0],vs=o[1];return '<div class=stat><span>'+k+'</span><select onchange=setIni(\''+k+'\',this.value)>'+vs.map(function(v){return '<option'+(d[k]==v?' selected':'')+'>'+v+'</option>';}).join('')+'</select></div>';}).join('');}"
+    "async function loadScripts(){var s=await j('/api/scripts');document.getElementById('scripts').innerHTML=s.scripts.map(function(n){return '<button onclick=runScr(\''+n+'\')>'+n+'</button>';}).join('');}"
+    "async function runScr(n){document.getElementById('sout').textContent='Running '+n+'...';var r=await j('/api/scripts/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script:n})});document.getElementById('sout').textContent=r.output||'(no output)';}"
+    "async function loadInputs(){var d=await j('/api/inputs');document.getElementById('inputs').innerHTML=d.devices.length?d.devices.map(function(x){return '<div class=stat><span>'+x.name+'</span><b>P'+x.slot+' '+x.bus+'</b></div>';}).join(''):'No USB/BT controllers detected.';}"
+    "async function setDV(en,m){var r=await j('/api/direct_video',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({direct_video:en,direct_video_mode:m})});document.getElementById('dvout').textContent=JSON.stringify(r);loadStatus();}"
+    "loadStatus();loadCores();loadIni();loadScripts();loadInputs();loadRecs();loadPeers();"
+    "setInterval(function(){loadStatus();loadPeers();loadRecs();},5000);</script></body></html>";
+
+static void handle_stream_child(int cfd, const char *query) {
+    int max_frames = 0;
+    if (query && strstr(query, "max_frames=")) {
+        max_frames = atoi(strstr(query, "max_frames=") + 11);
+    }
+    const char *hdr =
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
+        "Cache-Control: no-store\r\n"
+        "Connection: close\r\n\r\n";
+    if (!send_all(cfd, hdr, strlen(hdr))) return;
+
+    uint32_t seq = 0;
+    while (g_run) {
+        size_t plen = 0;
+        uint8_t *png = capture_frame_png(&plen, seq++);
+        if (!png) { usleep(200000); continue; }
+        char part[160];
+        int pl = snprintf(part, sizeof(part),
+            "--frame\r\nContent-Type: image/png\r\nContent-Length: %zu\r\n\r\n", plen);
+        bool ok = send_all(cfd, part, (size_t)pl) &&
+                  send_all(cfd, png, plen) &&
+                  send_all(cfd, "\r\n", 2);
+        free(png);
+        if (!ok) break;
+        if (max_frames > 0 && (int)seq >= max_frames) break;
+        usleep(200000); /* ~5 fps */
+    }
+}
+
+static void handle_client(int cfd, int sfd) {
     char req[8192];
     ssize_t n = recv(cfd, req, sizeof(req) - 1, 0);
     if (n <= 0) return;
@@ -166,6 +329,144 @@ static void handle_client(int cfd) {
 
     if (strcmp(method, "GET") == 0 && strcmp(path, "/") == 0) {
         send_resp(cfd, 200, "OK", "text/html; charset=utf-8", INDEX_HTML, strlen(INDEX_HTML));
+        return;
+    }
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/stream") == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(sfd);
+            struct timeval tv = { 5, 0 };
+            setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            handle_stream_child(cfd, query);
+            close(cfd);
+            _exit(0);
+        }
+        return;
+    }
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/api/record/start") == 0) {
+        if (g_rec_pid > 0 && kill(g_rec_pid, 0) == 0) {
+            char out[256];
+            int ol = snprintf(out, sizeof(out), "{\"ok\":true,\"recording\":true,\"session\":\"%s\"}", g_rec_session);
+            send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
+            return;
+        }
+        char rec_root[512], sdir[640], sess[64];
+        rpath(rec_root, sizeof(rec_root), "/media/fat/recordings");
+        mkdir(rec_root, 0755);
+        time_t now = time(NULL);
+        struct tm tm_now;
+        localtime_r(&now, &tm_now);
+        snprintf(sess, sizeof(sess), "rec_%04d%02d%02d_%02d%02d%02d",
+                 tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday,
+                 tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec);
+        snprintf(sdir, sizeof(sdir), "%s/%s", rec_root, sess);
+        mkdir(sdir, 0755);
+        write_rec_manifest(sdir, sess, "recording", (long)now, 0);
+
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(sfd);
+            close(cfd);
+            g_rec_run = 1;
+            signal(SIGTERM, on_rec_sig);
+            signal(SIGINT, on_rec_sig);
+            int frame_idx = 0;
+            while (g_rec_run && frame_idx < 3600) {
+                size_t plen = 0;
+                uint8_t *png = capture_frame_png(&plen, (uint32_t)frame_idx);
+                if (png) {
+                    char fp[768];
+                    snprintf(fp, sizeof(fp), "%s/frame_%06d.png", sdir, ++frame_idx);
+                    FILE *f = fopen(fp, "wb");
+                    if (f) { fwrite(png, 1, plen, f); fclose(f); }
+                    free(png);
+                }
+                if ((frame_idx % 5) == 0) write_rec_manifest(sdir, sess, "recording", (long)now, frame_idx);
+                usleep(200000);
+            }
+            write_rec_manifest(sdir, sess, "stopped", (long)now, frame_idx);
+            _exit(0);
+        }
+        if (pid < 0) {
+            send_resp(cfd, 500, "Error", "application/json", "{\"error\":\"fork failed\"}", 23);
+            return;
+        }
+        g_rec_pid = pid;
+        snprintf(g_rec_session, sizeof(g_rec_session), "%s", sess);
+        char out[256];
+        int ol = snprintf(out, sizeof(out), "{\"ok\":true,\"recording\":true,\"session\":\"%s\"}", sess);
+        send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
+        return;
+    }
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/api/record/stop") == 0) {
+        char sess[64];
+        snprintf(sess, sizeof(sess), "%s", g_rec_session);
+        if (g_rec_pid > 0) {
+            pid_t p = g_rec_pid;
+            kill(p, SIGTERM);
+            for (int i = 0; i < 20 && g_rec_pid == p; i++) usleep(50000);
+            g_rec_pid = -1;
+            g_rec_session[0] = '\0';
+        }
+        int frames = 0;
+        if (sess[0]) {
+            char rec_root[512], sdir[640];
+            rpath(rec_root, sizeof(rec_root), "/media/fat/recordings");
+            snprintf(sdir, sizeof(sdir), "%s/%s", rec_root, sess);
+            frames = count_session_frames(sdir, NULL);
+        }
+        char out[256];
+        int ol = snprintf(out, sizeof(out), "{\"ok\":true,\"recording\":false,\"session\":\"%s\",\"frames\":%d}", sess, frames);
+        send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
+        return;
+    }
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/recordings") == 0) {
+        bool rec_active = (g_rec_pid > 0 && kill(g_rec_pid, 0) == 0);
+        char rec_root[512];
+        rpath(rec_root, sizeof(rec_root), "/media/fat/recordings");
+        char out[8192];
+        size_t pos = (size_t)snprintf(out, sizeof(out),
+            "{\"recording\":%s,\"active_session\":\"%s\",\"vcu_available\":%s,"
+            "\"vcu_note\":\"6.18.0-z86 kernel has CONFIG_MEDIA_SUPPORT=n (no /dev/allegro*); pure-C fb0 PNG stream & recorder active\","
+            "\"recordings\":[",
+            rec_active ? "true" : "false", rec_active ? g_rec_session : "",
+            vcu_device_present() ? "true" : "false");
+        DIR *d = opendir(rec_root);
+        int cnt = 0;
+        if (d) {
+            struct dirent *e;
+            while ((e = readdir(d)) != NULL && pos + 200 < sizeof(out)) {
+                if (strncmp(e->d_name, "rec_", 4) != 0 || !is_safe_ident(e->d_name)) continue;
+                char sdir[640];
+                snprintf(sdir, sizeof(sdir), "%s/%s", rec_root, e->d_name);
+                uint64_t bytes = 0;
+                int frames = count_session_frames(sdir, &bytes);
+                pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
+                    "%s{\"session\":\"%s\",\"frames\":%d,\"bytes\":%llu}",
+                    cnt++ ? "," : "", e->d_name, frames, (unsigned long long)bytes);
+            }
+            closedir(d);
+        }
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "]}");
+        send_resp(cfd, 200, "OK", "application/json", out, pos);
+        return;
+    }
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/peers") == 0) {
+        char ppath[512];
+        rpath(ppath, sizeof(ppath), "/run/kv260_lan_peers.json");
+        FILE *f = fopen(ppath, "rb");
+        if (f) {
+            char buf[8192];
+            size_t r = fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+            if (r > 0) {
+                buf[r] = '\0';
+                send_resp(cfd, 200, "OK", "application/json", buf, r);
+                return;
+            }
+        }
+        const char *empty = "{\"proto\":\"kv260_mister_v1\",\"udp_port\":31390,\"count\":0,\"peers\":[]}";
+        send_resp(cfd, 200, "OK", "application/json", empty, strlen(empty));
         return;
     }
     if (strcmp(method, "GET") == 0 && strcmp(path, "/api/status") == 0) {
@@ -248,13 +549,7 @@ static void handle_client(int cfd) {
     }
     if (strcmp(method, "GET") == 0 && strcmp(path, "/api/screenshot.png") == 0) {
         size_t plen = 0;
-        uint8_t *png = NULL;
-        if (g_root[0]) {
-            uint8_t rgb[16 * 16 * 3]; memset(rgb, 0x40, sizeof(rgb));
-            png = png_encode_rgb24(rgb, 16, 16, &plen);
-        } else {
-            png = png_capture_fb0("/dev/fb0", &plen);
-        }
+        uint8_t *png = capture_frame_png(&plen, 0);
         if (!png) {
             send_resp(cfd, 503, "Unavailable", "application/json", "{\"error\":\"fb0 unavailable\"}", 27);
             return;
@@ -333,7 +628,10 @@ static void handle_client(int cfd) {
         }
         if (!g_root[0]) {
             pid_t pid = fork();
-            if (pid == 0) { char *a[] = { "/usr/local/bin/kv260-core-run", (char *)found->manifest_path, NULL }; execv(a[0], a); _exit(127); }
+            if (pid == 0) {
+                char *a[] = { "/usr/local/bin/kv260-core-run", (char *)found->manifest_path, NULL };
+                execv(a[0], a); _exit(127);
+            }
         }
         send_resp(cfd, 200, "OK", "application/json", "{\"ok\":true,\"launched\":true}", 27);
         return;
@@ -371,25 +669,24 @@ static void handle_client(int cfd) {
             send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid direct_video param\"}", 37);
             return;
         }
-        char ip[512]; rpath(ip, sizeof(ip), "/media/fat/MiSTer.ini");
-        mister_ini_t ini; mister_ini_init(&ini); mister_ini_load(&ini, ip);
-        if (en[0]) mister_ini_set(&ini, "MiSTer", "direct_video", en);
-        if (mode[0]) mister_ini_set(&ini, "MiSTer", "direct_video_mode", mode);
-        mister_ini_save(&ini, ip);
+        mister_ini_t dv_ini; mister_ini_init(&dv_ini); mister_ini_load(&dv_ini, ini_path);
+        if (en[0]) mister_ini_set(&dv_ini, "MiSTer", "direct_video", en);
+        if (mode[0]) mister_ini_set(&dv_ini, "MiSTer", "direct_video_mode", mode);
+        mister_ini_save(&dv_ini, ini_path);
         char out[256];
         int ol = snprintf(out, sizeof(out),
             "{\"ok\":true,\"direct_video\":\"%s\",\"direct_video_mode\":\"%s\",\"edid_guard\":\"dry_run_safe\"}",
-            mister_ini_get(&ini, "MiSTer", "direct_video", "0"),
-            mister_ini_get(&ini, "MiSTer", "direct_video_mode", "1920x240p60"));
+            mister_ini_get(&dv_ini, "MiSTer", "direct_video", "0"),
+            mister_ini_get(&dv_ini, "MiSTer", "direct_video_mode", "1920x240p60"));
         send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
         return;
     }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/api/upload") == 0) {
-        const char *q = query[0] ? query : NULL;
+        const char *qs = query[0] ? query : NULL;
         char dir[32] = "", name[128] = "";
-        if (q) {
-            const char *dp = strstr(q, "dir=");
-            const char *np = strstr(q, "name=");
+        if (qs) {
+            const char *dp = strstr(qs, "dir=");
+            const char *np = strstr(qs, "name=");
             if (dp) {
                 dp += 4; size_t i = 0;
                 while (dp[i] && dp[i] != '&' && i + 1 < sizeof(dir)) { dir[i] = dp[i]; i++; }
@@ -448,7 +745,19 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc) snprintf(g_root, sizeof(g_root), "%s", argv[++i]);
         else if (strcmp(argv[i], "--sysfs") == 0 && i + 1 < argc) snprintf(g_sysfs, sizeof(g_sysfs), "%s", argv[++i]);
     }
-    signal(SIGINT, on_sig); signal(SIGTERM, on_sig); signal(SIGPIPE, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
+    struct sigaction sa_term;
+    memset(&sa_term, 0, sizeof(sa_term));
+    sa_term.sa_handler = on_sig;
+    sa_term.sa_flags = 0; /* no SA_RESTART so accept() wakes immediately on SIGTERM/SIGINT */
+    sigaction(SIGINT, &sa_term, NULL);
+    sigaction(SIGTERM, &sa_term, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_sigchld;
+    sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+    sigaction(SIGCHLD, &sa, NULL);
+
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) { perror("socket"); return 1; }
     int opt = 1; setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
@@ -456,7 +765,7 @@ int main(int argc, char **argv) {
     addr.sin_family = AF_INET; addr.sin_port = htons((uint16_t)port); addr.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { perror("bind"); close(sfd); return 1; }
     if (listen(sfd, 16) != 0) { perror("listen"); close(sfd); return 1; }
-    printf("kv260-webui listening on port %d\n", port); fflush(stdout);
+    printf("kv260-webui v3 listening on port %d\n", port); fflush(stdout);
     while (g_run) {
         struct sockaddr_in ca; socklen_t cl = sizeof(ca);
         int cfd = accept(sfd, (struct sockaddr *)&ca, &cl);
@@ -464,7 +773,9 @@ int main(int argc, char **argv) {
         struct timeval tv = { 3, 0 };
         setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        handle_client(cfd); close(cfd);
+        handle_client(cfd, sfd);
+        close(cfd);
     }
+    if (g_rec_pid > 0) kill(g_rec_pid, SIGTERM);
     close(sfd); return 0;
 }

@@ -1,7 +1,7 @@
 # KV260 MiSTer Platform Makefile
 CC_HOST    ?= gcc
 CC_AARCH64 ?= aarch64-linux-gnu-gcc
-CFLAGS     ?= -O2 -Wall -Wextra -Werror -Wno-format-truncation -std=gnu11
+CFLAGS     ?= -O2 -Wall -Wextra -Werror -Wno-format-truncation -std=gnu11 -Isrc
 LDFLAGS_M  ?= -lm
 
 BUILD_DIR  := build-host
@@ -16,7 +16,7 @@ all: host aarch64
 $(BUILD_DIR) $(AARCH_DIR):
 	mkdir -p $@
 
-host: $(BUILD_DIR) $(BUILD_DIR)/kv260-menu $(BUILD_DIR)/kv260-tone $(BUILD_DIR)/kv260-webui
+host: $(BUILD_DIR) $(BUILD_DIR)/kv260-menu $(BUILD_DIR)/kv260-tone $(BUILD_DIR)/kv260-webui $(BUILD_DIR)/kv260-lanlink
 
 $(BUILD_DIR)/kv260-menu: src/kv260_menu.c $(MENU_SRCS) | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ src/kv260_menu.c $(MENU_SRCS)
@@ -27,7 +27,10 @@ $(BUILD_DIR)/kv260-tone: src/kv260_tone.c | $(BUILD_DIR)
 $(BUILD_DIR)/kv260-webui: src/kv260_webui.c $(WEBUI_SRCS) | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ src/kv260_webui.c $(WEBUI_SRCS)
 
-aarch64: $(AARCH_DIR) $(AARCH_DIR)/kv260-menu $(AARCH_DIR)/kv260-tone $(AARCH_DIR)/kv260-webui
+$(BUILD_DIR)/kv260-lanlink: src/kv260_lanlink.c src/lanlink.c | $(BUILD_DIR)
+	$(CC_HOST) $(CFLAGS) -o $@ src/kv260_lanlink.c src/lanlink.c
+
+aarch64: $(AARCH_DIR) $(AARCH_DIR)/kv260-menu $(AARCH_DIR)/kv260-tone $(AARCH_DIR)/kv260-webui $(AARCH_DIR)/kv260-lanlink
 
 $(AARCH_DIR)/kv260-menu: src/kv260_menu.c $(MENU_SRCS) | $(AARCH_DIR)
 	$(CC_AARCH64) $(CFLAGS) -static -o $@ src/kv260_menu.c $(MENU_SRCS)
@@ -37,6 +40,9 @@ $(AARCH_DIR)/kv260-tone: src/kv260_tone.c | $(AARCH_DIR)
 
 $(AARCH_DIR)/kv260-webui: src/kv260_webui.c $(WEBUI_SRCS) | $(AARCH_DIR)
 	$(CC_AARCH64) $(CFLAGS) -static -o $@ src/kv260_webui.c $(WEBUI_SRCS)
+
+$(AARCH_DIR)/kv260-lanlink: src/kv260_lanlink.c src/lanlink.c | $(AARCH_DIR)
+	$(CC_AARCH64) $(CFLAGS) -static -o $@ src/kv260_lanlink.c src/lanlink.c
 
 $(BUILD_DIR)/test_mister_ini: tests/test_mister_ini.c src/mister_ini.c | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ tests/test_mister_ini.c src/mister_ini.c
@@ -59,7 +65,13 @@ $(BUILD_DIR)/test_hw_telemetry: tests/test_hw_telemetry.c src/hw_telemetry.c | $
 $(BUILD_DIR)/test_savestate: tests/test_savestate.c src/savestate.c | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ tests/test_savestate.c src/savestate.c
 
-test: host $(BUILD_DIR)/test_mister_ini $(BUILD_DIR)/test_core_manifest $(BUILD_DIR)/test_input_map $(BUILD_DIR)/test_cheats $(BUILD_DIR)/test_conf_str $(BUILD_DIR)/test_hw_telemetry $(BUILD_DIR)/test_savestate
+$(BUILD_DIR)/test_rewind_ring: tests/test_rewind_ring.c src/rewind_ring.c | $(BUILD_DIR)
+	$(CC_HOST) $(CFLAGS) -o $@ tests/test_rewind_ring.c src/rewind_ring.c
+
+$(BUILD_DIR)/test_lanlink: tests/test_lanlink.c src/lanlink.c | $(BUILD_DIR)
+	$(CC_HOST) $(CFLAGS) -o $@ tests/test_lanlink.c src/lanlink.c
+
+test: host $(BUILD_DIR)/test_mister_ini $(BUILD_DIR)/test_core_manifest $(BUILD_DIR)/test_input_map $(BUILD_DIR)/test_cheats $(BUILD_DIR)/test_conf_str $(BUILD_DIR)/test_hw_telemetry $(BUILD_DIR)/test_savestate $(BUILD_DIR)/test_rewind_ring $(BUILD_DIR)/test_lanlink
 	./$(BUILD_DIR)/test_mister_ini
 	./$(BUILD_DIR)/test_core_manifest
 	./$(BUILD_DIR)/test_input_map
@@ -67,6 +79,8 @@ test: host $(BUILD_DIR)/test_mister_ini $(BUILD_DIR)/test_core_manifest $(BUILD_
 	./$(BUILD_DIR)/test_conf_str
 	./$(BUILD_DIR)/test_hw_telemetry
 	./$(BUILD_DIR)/test_savestate
+	./$(BUILD_DIR)/test_rewind_ring
+	./$(BUILD_DIR)/test_lanlink
 	sh ./tests/test_webui.sh
 
 clean:

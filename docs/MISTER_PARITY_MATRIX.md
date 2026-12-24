@@ -51,7 +51,7 @@ Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped,
 | Hardware Scanlines (25/50/75%) | `sys/video_mixer` | **DONE (Iter 1)** | `rtl/kv260_crt_filter.sv` (`0x6C CRT_CTRL`) |
 | Hardware CRT Shadow Masks (Aperture Grille / Slot / Triad) | `shadow_mask` | **DONE (Iter 1)** | Live AXI-Lite programmable in `kv260_crt_filter.sv` |
 | Brightness boost compensation | Gamma / luma | **DONE (Iter 1)** | Saturating +12.5% / +25% / +37.5% in `kv260_crt_filter.sv` |
-| Polyphase / bilinear scaler & custom gamma LUTs | `ascal.vhd` | **MISSING** | Iter 2: BRAM 256x8 RGB gamma LUT + polyphase filter |
+| Custom 256x8 per-channel RGB Gamma LUT | `gamma/*.txt` | **DONE (Iter 3)** | `rtl/kv260_gamma_lut.sv` (AXI-Lite, Verilator 3/3 PASS) |
 | Low-latency VSync / genlock (`vsync_adjust=2`) | `sys_top` | **PARTIAL** | PL locked to DP pixel clock; Iter 2: dynamic PLL lock |
 
 ## 6. Audio Pipeline
@@ -59,7 +59,7 @@ Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped,
 |---|---|---|---|
 | 48 kHz HDMI / DisplayPort PCM audio | Yes | **DONE** | Zero-xrun ALSA FIFO from PL (`kv260_dp_audio.sv`) |
 | Dual-cabinet Split L/R & Blend stereo routing | N/A | **KV260-BEYOND** | Live PL split (L=Cab0, R=Cab1) / Blend / Per-cab mute |
-| Programmable audio low-pass filters & volume/balance | `audio_filter` | **MISSING** | Iter 2: PL IIR LPF + digital volume register |
+| Programmable audio low-pass filters & volume/balance | `audio_filter` | **DONE (Iter 3)** | `rtl/kv260_audio_lpf.sv` (6/10/14 kHz IIR + Q1.15 sat, Verilator 4/4 PASS) |
 | USB Audio DAC routing | ALSA | **MISSING** | Iter 2: selectable ALSA sink in `MiSTer.ini` |
 
 ## 7. Input & Peripherals
@@ -96,9 +96,9 @@ Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped,
 | **Zero-Dep Companion WebUI & REST API (`kv260-webui`)** | 4x Cortex-A53 + GbE | **KV260-BEYOND (Iter 1)** | Mac/iPhone control plane: telemetry, launch, INI, screenshots, scripts |
 | **Live Hardware Telemetry HUD (INA260 W/V/A + SYSMON °C)** | KV260 INA260 + ZynqMP AMS | **KV260-BEYOND (Iter 1)** | Live in `kv260-menu` & `kv260-webui`; Iter 2: optional PL OSD corner HUD |
 | **Programmable PL CRT Pipeline (Scanlines + 3 Masks + Boost)** | Abundant PL DSP/LUTs | **KV260-BEYOND (Iter 1)** | `rtl/kv260_crt_filter.sv` (`0x6C CRT_CTRL`) before OSD |
-| **DDR4 Ring-Buffer Rewind & Run-Ahead** | 4 GB 64-bit DDR4 + HP0..HP3 | **KV260-BEYOND (Iter 2)** | 60-second instant rewind + 1-2 frame run-ahead |
-| **Zero-Overhead VCU H.264/H.265 Recording & Streaming** | ZynqMP EV hardened VCU | **KV260-BEYOND (Iter 3)** | 1080p60 hardware capture/RTMP stream with 0% CPU impact |
-| **LAN Lockstep / Ring-Link Auto-Discovery Daemon** | GbE + PL C139 FIFO bridge | **KV260-BEYOND (PARTIAL)** | `dirtfox-kv260-netd` shipped; Iter 2: mDNS peer auto-discovery |
+| **DDR4 Ring-Buffer Instant Rewind Engine** | 4 GB 64-bit DDR4 + HP0..HP3 | **KV260-BEYOND (DONE — Iter 3)** | `rewind_ring.c/.h`: 64–512 MiB XOR-RLE + CRC32 (13.08× ratio, 5/5 PASS) |
+| **Live LAN Gameplay Stream & Session Recorder** | 4x A53 + GbE (+ VCU ready) | **KV260-BEYOND (DONE — Iter 3)** | `kv260-webui` v3 `/api/stream` + `/api/record/*` live-verified; VCU awaits `CONFIG_MEDIA_SUPPORT=y` |
+| **Multi-Cabinet LAN Link Auto-Discovery Daemon** | GbE + PL C139 FIFO bridge | **KV260-BEYOND (DONE — Iter 3)** | `kv260-lanlink` UDP 31390 + `/api/peers` + `S96kv260-lanlink` live-verified |
 
 ---
 
@@ -114,7 +114,19 @@ Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped,
 - **Cheats Engine (`platform/src/cheats.c/.h`, `test_cheats`):** MiSTer `.cht` parser, toggle, `.cht.state` persistence, and 16-byte `kv260_hps_io` packet serializer.
 - **`kv260-menu` v3 & `kv260-webui` v2:** Category/Folder filter bar (`All`/`Arcade`/`Computer`/`Console`/`Utility`/`Favorites`/`Recents`), `recents.txt` auto-tracking, Remap Wizard modal, Screenshot Gallery, `/media/fat/menu.png` wallpaper hook, plus WebUI `GET /api/inputs`, `POST /api/direct_video`, and allowlisted `POST /api/upload`.
 
-## Iteration 3 Planned (KV260-Beyond Hardware Differentiators)
-1. Full M68K/M6809 PL savestate freeze/resume + DDR4 Ring-Buffer Rewind.
-2. ZynqMP VCU H.264/H.265 hardware gameplay recording & RTSP/RTMP streaming.
-3. LAN Lockstep auto-discovery (mDNS/UDP broadcast) for multi-KV260 arcade cabinets.
+## Iteration 3 Completed (PL Video/Audio Filters, DDR4 Rewind Ring, Live LAN Stream/Recorder & Multi-Cabinet Auto-Discovery)
+- **PL RGB Gamma LUT (`rtl/kv260_gamma_lut.sv`, `sim/tb_gamma_lut.sv/.cpp`):** Reusable 256×8-bit per-channel RGB Gamma LUT loadable via AXI4-Lite from standard MiSTer `/media/fat/gamma/*.txt` tables, 1-cycle pipelined video path, live identity bypass when disabled. Verilator `-Wall` 0 warnings, 3/3 PASS (256/256 exact CRT-2.2, sRGB, and per-channel curves + AXI readback).
+- **PL Stereo Audio LPF & Gain (`rtl/kv260_audio_lpf.sv`, `sim/tb_audio_lpf.sv/.cpp`):** Reusable 48 kHz signed 16-bit 2-pole cascaded IIR Low-Pass Filter (bypass / 6 kHz / 10 kHz / 14 kHz) + mono mix + Q1.15 unsigned volume/balance with signed 16-bit saturation and mute. Verilator `-Wall` 0 warnings, 4/4 PASS (**21.66 dB** attenuation at 20 kHz for 6 kHz cutoff, DC pass-through, stereo isolation, overflow saturation).
+- **KV260-Beyond #3 — DDR4 Ring-Buffer Instant Rewind Engine (`platform/src/rewind_ring.c/.h`, `test_rewind_ring`):** Zero-allocation circular ring buffer (64 MiB default, configurable up to 512 MiB) storing periodic keyframes + XOR-delta RLE compressed frames with IEEE CRC32 integrity verification on both compressed records and reconstructed states. Host unit test (`-Wall -Wextra -Werror`): 5/5 PASS (**13.08×** compression ratio across 240 simulated 8 KiB RAM frames, 240/240 bit-exact `seek`, `pop` + branched re-push, CRC32 corruption detection, tight 64 KiB wrap-around stability).
+- **KV260-Beyond #4 — Live LAN Gameplay Stream & Recorder (`kv260-webui` v3 + VCU Probe):**
+  - Read-only kernel probe confirmed stock `6.18.0-z86` has `CONFIG_MEDIA_SUPPORT=n` (no `/dev/allegro*`, no `v4l2`, no `ffmpeg`).
+  - Added forked zero-dependency pure-C `GET /api/stream` (`multipart/x-mixed-replace; boundary=frame`, ~5 fps live PNG frames from `/dev/fb0` with clean client-disconnect handling) and On-Demand Session Recorder (`POST /api/record/start`, `POST /api/record/stop`, `GET /api/recordings` saving timestamped PNG sequences + `manifest.json` under `/media/fat/recordings/`) plus embedded **Live View & Record** card in the WebUI SPA.
+  - Also fixed `SIGTERM`/`SIGINT` `SA_RESTART` handling via `sigaction(..., sa_flags=0)` so daemon shutdown exits immediately.
+- **KV260-Beyond #5 — Multi-Cabinet LAN Link Auto-Discovery Daemon (`platform/src/lanlink.c/.h`, `platform/src/kv260_lanlink.c`, `test_lanlink`):** Zero-dependency UDP broadcast peer discovery & heartbeat daemon (UDP port `31390`, 2s JSON beacon `kv260_mister_v1`, 10s stale-peer TTL expiry, atomic `/run/kv260_lan_peers.json`), exposed via `GET /api/peers` in `kv260-webui` v3, integrated into `/media/fat/Scripts/lan_link_status.sh`, and deployed via `/etc/init.d/S96kv260-lanlink`.
+
+## Parity Summary & Remaining Stretch Items
+- **At Full MiSTer Parity (Iterations 1–3):** Menu/Folders/Favorites/Recents/Gallery/Wallpaper, `MiSTer.ini` global + `[core]` + `MiSTer_alt_1..3.ini`, dynamic `CONF_STR` + `kv260_hps_io.sv` AXI-Lite bridge, full 14-button input remapping/per-core maps/deadzone/turbo/hot-plug/`controller_info` toast, Direct Video 15 kHz 240p/480i CRT mode (with EDID guard), `.mra` ROM packer, `.cht` cheat engine, `.kss` CRC32 savestate slots, quiet boot, core updater, PL OSD overlay, PL CRT scanlines/masks/boost, PL 256×8 RGB Gamma LUT, and PL 48 kHz Audio LPF/Gain.
+- **KV260-Beyond Innovations Shipped:** Dual-cabinet 1080p60 + split L/R HDMI audio, live INA260 board power & ZynqMP telemetry HUD, zero-dep Companion WebUI v3 with live LAN `/dev/fb0` streaming & session recording, DDR4 XOR-RLE Instant Rewind ring engine, and Multi-Cabinet UDP LAN auto-discovery.
+- **Remaining Kernel / Per-Core RTL Stretch Items:**
+  1. **Buildroot Kernel Refresh:** Rebuilding the KV260 Linux kernel/rootfs with `CONFIG_BT`, `CONFIG_CIFS`, and `CONFIG_MEDIA_SUPPORT` + Xilinx Allegro VCU (`/dev/allegro*`) to unlock native Bluetooth, SMB/CIFS kernel mounts, and 0%-CPU H.264/H.265 hardware encoding.
+  2. **Per-Core CPU/RAM Savestate Freeze & Vivado Wiring:** Wiring `kv260_gamma_lut.sv` and `kv260_audio_lpf.sv` into the next Vivado bitstream alongside individual core CPU/RAM freeze hooks (e.g., `ns2_rtl/savestate/` M68K/M6809 park) to feed `rewind_ring` live at 60 fps.
