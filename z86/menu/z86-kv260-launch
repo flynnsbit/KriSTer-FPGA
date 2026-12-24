@@ -1,0 +1,41 @@
+#!/bin/sh
+# z86-kv260-launch: wrapper used by kv260-menu (and usable by hand) to start z86_pc on the KV260.
+#  1. Restores the PS AXI port widths that dirtfox_kv260_loader narrows for Dirt Fox and does not
+#     restore on exit (LPD_SLCR.AFI_FS 0xFF419000 = 0x200; AFIFM2..5 RDCTRL/WRCTRL = 0x3b0, 128-bit).
+#     With the Dirt Fox values (0x000 / 0x3b1) the z86 CPU never leaves reset (pc=f000:fff0).
+#  2. Works around z86-drm hard-coding /dev/dri/card0: after the z86 overlay re-probes the DP
+#     subsystem it can come back as /dev/dri/card1, so keep a card0 -> cardN symlink while z86 runs.
+# Usage: z86-kv260-launch [z86-run args...]   e.g. z86-kv260-launch /root/z86-pc/DOS_Pack.vhd --ram-mb 64
+
+restore_axi() {
+    devmem 0xFF419000 32 0x200 2>/dev/null
+    for a in 0xFD380000 0xFD380014 0xFD390000 0xFD390014 0xFD3A0000 0xFD3A0014 0xFD3B0000 0xFD3B0014; do
+        devmem $a 32 0x3b0 2>/dev/null
+    done
+}
+
+fix_card0() {
+    if [ -L /dev/dri/card0 ] && [ ! -e /dev/dri/card0 ]; then rm -f /dev/dri/card0; fi
+    if [ ! -e /dev/dri/card0 ]; then
+        for c in /dev/dri/card1 /dev/dri/card2 /dev/dri/card3; do
+            if [ -e "$c" ]; then ln -s "$(basename $c)" /dev/dri/card0; break; fi
+        done
+    fi
+}
+
+case "$1" in
+    --status|--list-clocks|--stop|--unload) exec /usr/bin/z86-run "$@" ;;
+esac
+
+restore_axi
+fix_card0
+
+( while :; do fix_card0; usleep 50000 2>/dev/null || sleep 1; done ) &
+watcher=$!
+
+/usr/bin/z86-run "$@"
+rc=$?
+kill $watcher 2>/dev/null
+wait $watcher 2>/dev/null
+if [ -L /dev/dri/card0 ] && [ ! -e /dev/dri/card0 ]; then rm -f /dev/dri/card0; fi
+exit $rc
