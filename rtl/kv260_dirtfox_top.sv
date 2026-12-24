@@ -185,6 +185,11 @@ module kv260_dirtfox_top #(
 	wire signed [15:0] cab1_ym_l, cab1_ym_r, cab1_c140_l, cab1_c140_r;
 	wire               cab1_ym_sample, cab1_c140_sample;
 
+	wire [31:0] osd_ctrl;
+	wire [9:0]  osd_wr_addr;
+	wire [15:0] osd_wr_data;
+	wire        osd_wr_en;
+
 	kv260_ctrl_regs u_regs (
 		.clk(clk_sys), .rst(rst_sys),
 		.s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
@@ -212,7 +217,8 @@ module kv260_dirtfox_top #(
 		.audio_fifo_clr(audio_fifo_clr), .audio_fifo_pop(audio_fifo_pop),
 		.audio_fifo_dout(audio_fifo_dout), .audio_fifo_count(audio_fifo_count),
 		.audio_fifo_empty(audio_fifo_empty), .audio_fifo_full(audio_fifo_full),
-		.audio_fifo_ovf(audio_fifo_ovf)
+		.audio_fifo_ovf(audio_fifo_ovf),
+		.osd_ctrl(osd_ctrl), .osd_wr_addr(osd_wr_addr), .osd_wr_data(osd_wr_data), .osd_wr_en(osd_wr_en)
 	);
 
 	kv260_dp_audio u_dp_audio (
@@ -491,7 +497,8 @@ module kv260_dirtfox_top #(
 		.dp_live_video_in_pixel1(dp_live_video_in_pixel1),
 		.dp_live_video_in_hsync(dp_live_video_in_hsync),
 		.dp_live_video_in_vsync(dp_live_video_in_vsync),
-		.dp_live_video_in_de(dp_live_video_in_de)
+		.dp_live_video_in_de(dp_live_video_in_de),
+		.osd_ctrl(osd_ctrl), .osd_wr_addr(osd_wr_addr), .osd_wr_data(osd_wr_data), .osd_wr_en(osd_wr_en)
 	);
 endmodule
 

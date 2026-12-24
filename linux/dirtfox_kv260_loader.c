@@ -32,6 +32,8 @@
 #include <sched.h>
 #include <sys/ioctl.h>
 #include <sound/asound.h>
+#include "../platform/src/core_osd.h"
+#include "../platform/src/savestate.h"
 
 /* PL AXI4-Lite control registers (M_AXI_HPM0_LPD) */
 #define CTRL_BASE_PHYS      0x80000000UL
@@ -653,6 +655,121 @@ static pid_t start_netd(const char *peers, const char *listen_port, const char *
     return pid;
 }
 
+static volatile sig_atomic_t g_osd_toggle_sig = 0;
+static void on_usr1(int sig) { (void)sig; g_osd_toggle_sig = 1; }
+
+typedef struct {
+    uint32_t magic;
+    uint32_t audio_ctrl;
+    uint32_t cab0_dsw;
+    uint32_t cab1_dsw;
+    uint32_t status_snap;
+} dirtfox_kss_payload_t;
+
+typedef struct {
+    core_osd_t osd;
+    int sel;
+    int slot;
+    uint32_t *audio_ctrl;
+    volatile uint32_t *regs;
+    char msg[40];
+} df_osd_ui_t;
+
+static void df_osd_render(df_osd_ui_t *ui) {
+    core_osd_clear(&ui->osd);
+    core_osd_puts(&ui->osd, 0, 2, "KV260 MiSTer  -  DIRT FOX DUAL OSD", OSD_ATTR_CYAN);
+    core_osd_puts(&ui->osd, 1, 2, "------------------------------------", OSD_ATTR_DIM);
+
+    uint32_t ac = *ui->audio_ctrl;
+    const char *amode = (ac & 2u) ? "Mute All" : (ac & 1u) ? "Blended Stereo" : "Split (L=C0 R=C1)";
+    kss_slot_info_t slots[KSS_MAX_SLOTS];
+    kss_list_slots("", "dirtfox", slots);
+
+    core_osd_printf(&ui->osd, 3, 2, OSD_ATTR_WHITE, "Audio Mode   : %-19s", amode);
+    core_osd_printf(&ui->osd, 4, 2, OSD_ATTR_WHITE, "Cab 0 (Left) : %-19s", (ac & 8u)  ? "Muted" : "On");
+    core_osd_printf(&ui->osd, 5, 2, OSD_ATTR_WHITE, "Cab 1 (Right): %-19s", (ac & 16u) ? "Muted" : "On");
+    core_osd_printf(&ui->osd, 6, 2, OSD_ATTR_WHITE, "Test Tones   : %-19s", (ac & 4u)  ? "On (1kHz/500Hz)" : "Off");
+    core_osd_printf(&ui->osd, 7, 2, OSD_ATTR_WHITE, "State Slot   : Slot %d [%s]", ui->slot, slots[ui->slot].valid ? "Saved" : "Empty");
+    core_osd_printf(&ui->osd, 8, 2, OSD_ATTR_GREEN, "Save State   -> Slot %d (.kss)", ui->slot);
+    core_osd_printf(&ui->osd, 9, 2, OSD_ATTR_GREEN, "Load State   <- Slot %d (.kss)", ui->slot);
+    core_osd_puts  (&ui->osd,10, 2, "Reset Both Cabinets", OSD_ATTR_AMBER);
+    core_osd_puts  (&ui->osd,11, 2, "Return to MiSTer Menu", OSD_ATTR_AMBER);
+
+    if (ui->msg[0]) core_osd_puts(&ui->osd, 13, 2, ui->msg, OSD_ATTR_GREEN);
+    core_osd_puts(&ui->osd, 14, 2, "Up/Dn: Move  Enter: Toggle/Run", OSD_ATTR_DIM);
+    core_osd_puts(&ui->osd, 15, 2, "F12 / Guide / Esc: Close OSD", OSD_ATTR_DIM);
+
+    core_osd_set_highlight(&ui->osd, 3 + ui->sel, true);
+    core_osd_flush(&ui->osd);
+}
+
+static void df_osd_activate(df_osd_ui_t *ui) {
+    uint32_t ac = *ui->audio_ctrl;
+    ui->msg[0] = '\0';
+    switch (ui->sel) {
+    case 0:
+        if (ac & 2u)      ac = (ac & ~3u);
+        else if (ac & 1u) ac = (ac & ~3u) | 2u;
+        else              ac = (ac & ~3u) | 1u;
+        *ui->audio_ctrl = ac;
+        ui->regs[REG_AUDIO_CTRL] = ac;
+        snprintf(ui->msg, sizeof(ui->msg), "Audio mode updated");
+        break;
+    case 1:
+        ac ^= 8u; *ui->audio_ctrl = ac; ui->regs[REG_AUDIO_CTRL] = ac;
+        snprintf(ui->msg, sizeof(ui->msg), "Cab 0 audio: %s", (ac & 8u) ? "Muted" : "On");
+        break;
+    case 2:
+        ac ^= 16u; *ui->audio_ctrl = ac; ui->regs[REG_AUDIO_CTRL] = ac;
+        snprintf(ui->msg, sizeof(ui->msg), "Cab 1 audio: %s", (ac & 16u) ? "Muted" : "On");
+        break;
+    case 3:
+        ac ^= 4u; *ui->audio_ctrl = ac; ui->regs[REG_AUDIO_CTRL] = ac;
+        snprintf(ui->msg, sizeof(ui->msg), "Test tones: %s", (ac & 4u) ? "ON" : "OFF");
+        break;
+    case 4:
+        ui->slot = (ui->slot + 1) % KSS_MAX_SLOTS;
+        break;
+    case 5: {
+        char p[256];
+        kss_slot_path(p, sizeof(p), "", "dirtfox", (uint32_t)ui->slot);
+        dirtfox_kss_payload_t pay = { 0x44465353u, ac, ui->regs[REG_CAB0_DSW], ui->regs[REG_CAB1_DSW], ui->regs[REG_STATUS] };
+        if (kss_save(p, "dirtfox", (uint32_t)ui->slot, &pay, sizeof(pay)) == 0)
+            snprintf(ui->msg, sizeof(ui->msg), "Saved Slot %d (CRC32 OK)", ui->slot);
+        else
+            snprintf(ui->msg, sizeof(ui->msg), "Save failed!");
+        break;
+    }
+    case 6: {
+        char p[256];
+        kss_slot_path(p, sizeof(p), "", "dirtfox", (uint32_t)ui->slot);
+        dirtfox_kss_payload_t pay;
+        uint32_t len = 0;
+        if (kss_load(p, "dirtfox", &pay, sizeof(pay), &len, NULL) == 0 && len == sizeof(pay) && pay.magic == 0x44465353u) {
+            *ui->audio_ctrl = pay.audio_ctrl;
+            ui->regs[REG_AUDIO_CTRL] = pay.audio_ctrl;
+            ui->regs[REG_CAB0_DSW] = pay.cab0_dsw;
+            ui->regs[REG_CAB1_DSW] = pay.cab1_dsw;
+            snprintf(ui->msg, sizeof(ui->msg), "Loaded Slot %d (CRC32 OK)", ui->slot);
+        } else {
+            snprintf(ui->msg, sizeof(ui->msg), "Slot %d empty or corrupt", ui->slot);
+        }
+        break;
+    }
+    case 7:
+        ui->regs[REG_CTRL] = 1u;
+        usleep(50000);
+        ui->regs[REG_CTRL] = 8u;
+        snprintf(ui->msg, sizeof(ui->msg), "Cabinets reset!");
+        break;
+    case 8:
+        core_osd_set_visible(&ui->osd, false);
+        g_run = false;
+        return;
+    }
+    df_osd_render(ui);
+}
+
 int main(int argc, char **argv) {
     const char *rom_path = NULL;
     const char *net_peers = NULL;
@@ -698,6 +815,7 @@ int main(int argc, char **argv) {
     }
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
+    signal(SIGUSR1, on_usr1);
     g_log = fopen("/tmp/dirtfox.log", "w");
 
     int memfd = open("/dev/mem", O_RDWR | O_SYNC);
@@ -764,10 +882,35 @@ int main(int argc, char **argv) {
     df_log("Controller bridge running (js0=%d, js1=%d; hot-plug enabled). Press Esc or Ctrl+C to exit.\n",
            pads[0].fd, pads[1].fd);
 
+    df_osd_ui_t osd_ui;
+    memset(&osd_ui, 0, sizeof(osd_ui));
+    core_osd_init(&osd_ui.osd, regs);
+    osd_ui.audio_ctrl = &audio_ctrl_val;
+    osd_ui.regs = regs;
+
     unsigned tick = 0;
     uint32_t kb_btn[2] = {0, 0};
     unsigned kb_ttl[2] = {0, 0};
+    int esc_seq = 0;
+    bool prev_combo = false;
     while (g_run) {
+        if (g_osd_toggle_sig) {
+            g_osd_toggle_sig = 0;
+            osd_ui.osd.open = !osd_ui.osd.open;
+            if (osd_ui.osd.open) df_osd_render(&osd_ui);
+            else core_osd_set_visible(&osd_ui.osd, false);
+        }
+        /* Optional IPC command file /tmp/dirtfox_osd_cmd for automated testing */
+        if ((tick % 16u) == 0 && access("/tmp/dirtfox_osd_cmd", R_OK) == 0) {
+            FILE *cf = fopen("/tmp/dirtfox_osd_cmd", "r");
+            char cmd[32] = "";
+            if (cf) { if (fgets(cmd, sizeof(cmd), cf)) {} fclose(cf); }
+            unlink("/tmp/dirtfox_osd_cmd");
+            if (strncmp(cmd, "open", 4) == 0) { osd_ui.osd.open = true; df_osd_render(&osd_ui); }
+            else if (strncmp(cmd, "close", 5) == 0) { core_osd_set_visible(&osd_ui.osd, false); }
+            else if (strncmp(cmd, "down", 4) == 0 && osd_ui.osd.open) { osd_ui.sel = (osd_ui.sel + 1) % 9; df_osd_render(&osd_ui); }
+            else if (strncmp(cmd, "select", 6) == 0 && osd_ui.osd.open) { df_osd_activate(&osd_ui); }
+        }
         if ((tick++ % 125u) == 0) {
             try_open_pad(&pads[0], 0);
             try_open_pad(&pads[1], 1);
@@ -775,12 +918,64 @@ int main(int argc, char **argv) {
         poll_pad(&pads[0], 0);
         poll_pad(&pads[1], 1);
         unsigned char ch = 0;
+        /* Gamepad SELECT+START combo toggles OSD */
+        bool combo = ((pads[0].btn & ((1u << 7) | (1u << 8))) == ((1u << 7) | (1u << 8)));
+        if (combo && !prev_combo) {
+            osd_ui.osd.open = !osd_ui.osd.open;
+            if (osd_ui.osd.open) df_osd_render(&osd_ui);
+            else core_osd_set_visible(&osd_ui.osd, false);
+        }
+        prev_combo = combo;
+
         while (read(STDIN_FILENO, &ch, 1) == 1) {
-            if (ch == 0x1b || ch == 'q' || ch == 'Q') { g_run = false; break; }
+            if (esc_seq == 1) {
+                if (ch == '[') { esc_seq = 2; continue; }
+                esc_seq = 0;
+                if (osd_ui.osd.open) { core_osd_set_visible(&osd_ui.osd, false); continue; }
+                g_run = false; break;
+            } else if (esc_seq == 2) {
+                if (ch == '2') { esc_seq = 3; continue; }
+                esc_seq = 0;
+                if (osd_ui.osd.open) {
+                    if (ch == 'A') { osd_ui.sel = (osd_ui.sel + 8) % 9; df_osd_render(&osd_ui); }
+                    else if (ch == 'B') { osd_ui.sel = (osd_ui.sel + 1) % 9; df_osd_render(&osd_ui); }
+                }
+                continue;
+            } else if (esc_seq == 3) {
+                if (ch == '4') { esc_seq = 4; continue; }
+                esc_seq = 0; continue;
+            } else if (esc_seq == 4) {
+                esc_seq = 0;
+                if (ch == '~') { /* F12 */
+                    osd_ui.osd.open = !osd_ui.osd.open;
+                    if (osd_ui.osd.open) df_osd_render(&osd_ui);
+                    else core_osd_set_visible(&osd_ui.osd, false);
+                }
+                continue;
+            }
+            if (ch == 0x1b) { esc_seq = 1; continue; }
+            if (ch == 'o' || ch == 'O') {
+                osd_ui.osd.open = !osd_ui.osd.open;
+                if (osd_ui.osd.open) df_osd_render(&osd_ui);
+                else core_osd_set_visible(&osd_ui.osd, false);
+                continue;
+            }
+            if (osd_ui.osd.open) {
+                if (ch == 'w' || ch == 'W' || ch == 'k') { osd_ui.sel = (osd_ui.sel + 8) % 9; df_osd_render(&osd_ui); }
+                else if (ch == 's' || ch == 'S' || ch == 'j') { osd_ui.sel = (osd_ui.sel + 1) % 9; df_osd_render(&osd_ui); }
+                else if (ch == '\r' || ch == '\n' || ch == ' ') { df_osd_activate(&osd_ui); }
+                continue;
+            }
+            if (ch == 'q' || ch == 'Q') { g_run = false; break; }
             if (ch == '5') { kb_btn[0] |= (1u << 8); kb_ttl[0] = 15; }
             if (ch == '1') { kb_btn[0] |= (1u << 7); kb_ttl[0] = 15; }
             if (ch == '6') { kb_btn[1] |= (1u << 8); kb_ttl[1] = 15; }
             if (ch == '2') { kb_btn[1] |= (1u << 7); kb_ttl[1] = 15; }
+        }
+        if (esc_seq == 1) {
+            esc_seq = 0;
+            if (osd_ui.osd.open) core_osd_set_visible(&osd_ui.osd, false);
+            else { g_run = false; break; }
         }
         for (int c = 0; c < 2; c++) {
             if (kb_ttl[c] > 0) {
@@ -801,6 +996,7 @@ int main(int argc, char **argv) {
         waitpid(netd_pid, NULL, 0);
         df_log("Stopped dirtfox-kv260-netd (pid=%d)\n", (int)netd_pid);
     }
+    core_osd_set_visible(&osd_ui.osd, false);
     alsa_audio_stop(&aud);
     dp_restore_fb(&dp);
     restore_ps_axi_widths(memfd);

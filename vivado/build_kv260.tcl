@@ -36,6 +36,7 @@ foreach pat [list ns2_rtl/*.vh ns2_rtl/*.svh ns2_rtl/third_party/fx68k/*.vh ns2_
 set kv_files [list \
   rtl/kv260_clk_rst.sv \
   rtl/ns2_axi_ddr4_mem.sv \
+  rtl/kv260_osd_overlay.sv \
   rtl/kv260_video_out.sv \
   rtl/kv260_c139_fifo.sv \
   rtl/kv260_ctrl_regs.sv \

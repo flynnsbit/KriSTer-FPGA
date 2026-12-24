@@ -85,3 +85,29 @@ For disk-based computer cores (`z86_pc`), setting `vhd_dir=/root/z86-pc` and `au
 
 ### 2.5 Shift-Left Verification Strategy
 Every C module (`mister_ini`, `core_manifest`, `input_map`, `fb_ui`, `kv260_menu`) and shell tool (`kv260-core-run.sh`, `install_mister_layout.sh`, and all 6 `Scripts/*.sh`) is compiled and tested natively on the x86_64 host first using `platform/Makefile` (`make test`), including headless offscreen 1920x1080 framebuffer rendering checks, before cross-compiling (`aarch64-linux-gnu-gcc -static`) and deploying to the KV260.
+
+## Phase 2 & Phase 3 — Completed Features
+
+### Phase 2A — Reusable In-Core PL AXI-Lite OSD Overlay
+- **RTL:** `rtl/kv260_osd_overlay.sv` (40x16 character-cell BRAM + built-in 8x8 font ROM scaled 3x centered over 1080p60 live PL video, cyan MiSTer border, alpha-dimmed backdrop, highlight bar, bit-exact passthrough when disabled).
+- **AXI-Lite registers (`rtl/kv260_ctrl_regs.sv`):**
+  - `0x60 OSD_CTRL`: `[0]=enable`, `[4:1]=highlight_row`, `[5]=highlight_en`, `[7:6]=alpha`
+  - `0x64 OSD_ADDR`: `[9:0]=row*40+col`
+  - `0x68 OSD_DATA`: `[7:0]=ASCII`, `[15:8]=attr` (auto-increments `OSD_ADDR` on write)
+- **Verification:** `sim/tb_osd_overlay.sv` + `.cpp` (5/5 Verilator tests PASS) + Vivado 2024.1 `vivado_build_c2_osd`.
+- **In-Core C Driver & Loader (`platform/src/core_osd.c/.h`, `linux/dirtfox_kv260_loader.c`):**
+  - Toggle live without interrupting gameplay via `F12`, `o`, gamepad `SELECT+START`, `SIGUSR1`, or `/tmp/dirtfox_osd_cmd`.
+  - Live controls: Audio Mode (`Split` / `Blend` / `Mute`), Cab 0/1 Mute, Audio Test Tones, Savestate Slot `0..3`, Save/Load State, Reset Cabinets, Return to MiSTer Menu.
+
+### Phase 2B — Video Modes (`video_mode`) & Quiet Boot (`boot_debug`)
+- **Resolution options (`video_mode`):** `720p60`, `1080p60`, `1440p60`, `4k30` (3840x2160p30 — KV260 DP 2-lane HBR2 / STDP4320 HDMI 1.4 limit) + `aspect_ratio` (`auto`/`4:3`/`16:9`/`integer`) in `MiSTer.ini` and `kv260-menu` Core Options & System tabs.
+- **EDID helper (`platform/kv260-video-mode.sh`):** Queries `/sys/class/drm/card*-*/modes` and falls back safely to `1080p60` when a requested mode is not advertised by the connected display. PL FPGA cores scan out native 1080p60 (3x integer scale for 288x224 arcade).
+- **Quiet boot (`boot_debug=0` default):** `platform/kv260-boot-config.sh` + `platform/src/kv260_mkimage.c` atomically regenerate `/dev/mmcblk1p1/boot.scr` & `boot.scr.uimg` (preserving `boot.scr.orig` backups, serial `console=${z86_console}`, `cma=800M`, and `uio_pdrv_genirq.of_id=generic-uio`) and suppress `/etc/init.d/rcS` noise on `tty1` (logging to `/var/log/kv260-boot.log`). Toggleable in `kv260-menu` System & Core Options tabs.
+
+### Phase 2C — `.mra` ROM Packer & Bluetooth / CIFS Rootfs Status
+- **`.mra` Auto-Packer (`platform/src/kv260_mra.c`):** Zero-dependency C CLI (`kv260-mra`) supporting `<part>`, `crc`, `repeat`, `offset`, `length`, `pattern`, and `<interleave output="16|32">` from loose folders or `.zip` archives with IEEE CRC32 verification.
+- **Bluetooth & CIFS Status (`platform/buildroot/kv260_mister_bt_cifs.fragment`):** Inspected `/proc/config.gz` on the current KV260 `6.18.0-z86` kernel; `CONFIG_BT`, `CONFIG_BT_HCIBTUSB`, and `CONFIG_CIFS` are currently unset in the stock SD image. Provided the tested kernel/Buildroot config fragment and build instructions in `platform/buildroot/` for enabling `btusb`/BlueZ and `mount.cifs` on the next rootfs refresh.
+
+### Phase 3 — Savestates Manager & Core Updater
+- **Savestates (`platform/src/savestate.c/.h`):** Versioned `.kss` binary container (`/media/fat/savestates/<core>/slot<0..3>.kss`) with `"KSS1"` magic, core ID check, timestamp, IEEE CRC32 integrity verification, and atomic `.tmp` + `rename`. Wired into `dirtfox_kv260_loader` OSD Slots 0–3 for Dirt Fox core/audio/DSW state snapshots (full M68K/M6809 CPU/RAM freeze hooks in `ns2_rtl/savestate/` remain a future PL extension).
+- **Core Updater (`/media/fat/Scripts/update_cores.sh`):** MiSTer `update_all`-style updater supporting `--dry-run`, `--check`, `--apply`, SHA256 verification, atomic backups, and rollback, configured via `/media/fat/config/updater.conf`.

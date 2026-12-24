@@ -180,6 +180,11 @@ module kv260_video_out #(
 	output reg        vid_vsync,
 	output reg        vid_de,
 
+	input      [7:0]  osd_ctrl,
+	input             osd_wr_en,
+	input      [9:0]  osd_wr_addr,
+	input      [15:0] osd_wr_data,
+
 	output     [35:0] dp_live_video_in_pixel1,
 	output            dp_live_video_in_hsync,
 	output            dp_live_video_in_vsync,
@@ -391,6 +396,20 @@ module kv260_video_out #(
 	wire [23:0] pix0 = rd_sel0_d[1] ? fb0_dout[47:24] : fb0_dout[23:0];
 	wire [23:0] pix1 = rd_sel1_d[1] ? fb1_dout[47:24] : fb1_dout[23:0];
 
+	wire [7:0] base_r = cab0_hit_d[1] ? pix0[23:16] : (cab1_hit_d[1] ? pix1[23:16] : 8'd0);
+	wire [7:0] base_g = cab0_hit_d[1] ? pix0[15:8]  : (cab1_hit_d[1] ? pix1[15:8]  : 8'd0);
+	wire [7:0] base_b = cab0_hit_d[1] ? pix0[7:0]   : (cab1_hit_d[1] ? pix1[7:0]   : 8'd0);
+
+	wire [7:0] osd_r, osd_g, osd_b;
+	kv260_osd_overlay u_osd (
+		.clk_sys(clk_sys), .rst_sys(rst_sys),
+		.osd_wr_en(osd_wr_en), .osd_wr_addr(osd_wr_addr), .osd_wr_data(osd_wr_data), .osd_ctrl(osd_ctrl),
+		.clk_dp(clk_dp), .rst_dp(rst_dp),
+		.hcnt(hcnt), .vcnt(vcnt), .h_last(h_last), .v_last(v_last),
+		.in_r(base_r), .in_g(base_g), .in_b(base_b),
+		.out_r(osd_r), .out_g(osd_g), .out_b(osd_b)
+	);
+
 	always @(posedge clk_dp) begin
 		if (rst_dp) begin
 			vid_r     <= 8'd0;
@@ -403,19 +422,9 @@ module kv260_video_out #(
 			vid_hsync <= hs_d[1];
 			vid_vsync <= vs_d[1];
 			vid_de    <= de_d[1];
-			if (cab0_hit_d[1]) begin
-				vid_r <= pix0[23:16];
-				vid_g <= pix0[15:8];
-				vid_b <= pix0[7:0];
-			end else if (cab1_hit_d[1]) begin
-				vid_r <= pix1[23:16];
-				vid_g <= pix1[15:8];
-				vid_b <= pix1[7:0];
-			end else begin
-				vid_r <= 8'd0;
-				vid_g <= 8'd0;
-				vid_b <= 8'd0;
-			end
+			vid_r     <= osd_r;
+			vid_g     <= osd_g;
+			vid_b     <= osd_b;
 		end
 	end
 

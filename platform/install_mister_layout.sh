@@ -30,6 +30,8 @@ bootcore_timeout=0
 menu_theme=mister
 audio_mode=split
 video_mode=1080p60
+aspect_ratio=auto
+boot_debug=0
 smb_enabled=0
 
 [dirtfox]
@@ -58,6 +60,16 @@ SMB_MOUNT="/media/fat/games/network"
 SMB_USER="guest"
 SMB_PASS=""
 SMB_VERS="3.0"
+EOF
+fi
+
+# Updater config template
+if [ ! -f "${FAT}/config/updater.conf.example" ]; then
+    cat > "${FAT}/config/updater.conf.example" <<'EOF'
+# Copy to /media/fat/config/updater.conf to customize the core updater source.
+REPO_OWNER="flynnsbit"
+REPO_NAME="dirtfox-kv260"
+REPO_BRANCH="main"
 EOF
 fi
 

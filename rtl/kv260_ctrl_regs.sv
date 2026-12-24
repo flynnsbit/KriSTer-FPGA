@@ -26,6 +26,9 @@
 //                            [31:24]=tready stall cycles (both saturate at 255)
 //   0x54 AUDIO_FIFO_DATA(RO): [15:0]=Left S16_LE, [31:16]=Right S16_LE (pops 1 frame on read)
 //   0x58 AUDIO_FIFO_STAT(RO): [11:0]=count (0..2048), [12]=empty, [13]=full, [23:16]=ovf_cnt
+//   0x60 OSD_CTRL      (RW): [0]=en, [4:1]=hi_row, [5]=hi_en, [7:6]=alpha_mode
+//   0x64 OSD_ADDR      (RW): [9:0]=cell_addr (0..639; auto-increments on OSD_DATA write)
+//   0x68 OSD_DATA      (WO): [7:0]=ASCII char, [15:8]=attr (writes cell & increments OSD_ADDR)
 module kv260_ctrl_regs (
 	input             clk,
 	input             rst,
@@ -105,7 +108,13 @@ module kv260_ctrl_regs (
 	input      [11:0] audio_fifo_count,
 	input             audio_fifo_empty,
 	input             audio_fifo_full,
-	input      [7:0]  audio_fifo_ovf
+	input      [7:0]  audio_fifo_ovf,
+
+	// PL OSD overlay interface
+	output reg [7:0]  osd_ctrl,
+	output reg        osd_wr_en,
+	output reg [9:0]  osd_wr_addr,
+	output reg [15:0] osd_wr_data
 );
 	reg [7:0] awaddr_r;
 	reg       aw_hold, w_hold;
@@ -169,11 +178,19 @@ module kv260_ctrl_regs (
 			audio_peak_clr   <= 1'b0;
 			audio_fifo_clr   <= 1'b0;
 			audio_fifo_pop   <= 1'b0;
+			osd_ctrl         <= 8'd0;
+			osd_wr_en        <= 1'b0;
+			osd_wr_addr      <= 10'd0;
+			osd_wr_data      <= 16'd0;
 		end else begin
 			dl_wr            <= 1'b0;
 			audio_peak_clr   <= 1'b0;
 			audio_fifo_clr   <= 1'b0;
 			audio_fifo_pop   <= 1'b0;
+			osd_wr_en        <= 1'b0;
+			if (osd_wr_en) begin
+				osd_wr_addr <= (osd_wr_addr == 10'd639) ? 10'd0 : (osd_wr_addr + 10'd1);
+			end
 			c139_tx_fifo_clr <= 1'b0;
 			c139_rx_fifo_clr <= 1'b0;
 			c139_tx_pop      <= 1'b0;
@@ -255,6 +272,12 @@ module kv260_ctrl_regs (
 							tx_frames_cnt <= 8'd0;
 						end
 					end
+					8'h60: osd_ctrl <= wr_data[7:0];
+					8'h64: osd_wr_addr <= (wr_data[9:0] > 10'd639) ? 10'd0 : wr_data[9:0];
+					8'h68: begin
+						osd_wr_data <= wr_data[15:0];
+						osd_wr_en   <= 1'b1;
+					end
 					default: ;
 				endcase
 			end else if (s_axi_bvalid && s_axi_bready) begin
@@ -294,6 +317,9 @@ module kv260_ctrl_regs (
 						audio_fifo_pop <= ~audio_fifo_empty;
 					end
 					8'h58: s_axi_rdata <= {8'd0, audio_fifo_ovf, 2'd0, audio_fifo_full, audio_fifo_empty, audio_fifo_count};
+					8'h60: s_axi_rdata <= {24'd0, osd_ctrl};
+					8'h64: s_axi_rdata <= {22'd0, osd_wr_addr};
+					8'h68: s_axi_rdata <= {16'd0, osd_wr_data};
 					default: s_axi_rdata <= 32'd0;
 				endcase
 			end else if (s_axi_rvalid && s_axi_rready) begin

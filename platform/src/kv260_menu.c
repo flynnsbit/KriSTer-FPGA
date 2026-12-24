@@ -143,6 +143,9 @@ static const opt_item_t opt_items[] = {
     { "Global: Auto-Boot Core",     "MiSTer",  "bootcore",         NULL,          { "none", "dirtfox", "z86_pc" }, 3, "none" },
     { "Global: Boot Timeout (sec)", "MiSTer",  "bootcore_timeout", NULL,          { "0", "3", "5", "10" },         4, "0" },
     { "Global: Menu Theme",         "MiSTer",  "menu_theme",       NULL,          { "mister", "amber", "classic" },3, "mister" },
+    { "Global: Video Mode",         "MiSTer",  "video_mode",       NULL,          { "720p60", "1080p60", "1440p60", "4k30" }, 4, "1080p60" },
+    { "Global: Aspect Ratio",       "MiSTer",  "aspect_ratio",     NULL,          { "auto", "4:3", "16:9", "integer" }, 4, "auto" },
+    { "Global: Boot Debug (Logs)",  "MiSTer",  "boot_debug",       NULL,          { "0", "1" },                    2, "0" },
     { "Global: Default Audio Mode", "MiSTer",  "audio_mode",       NULL,          { "split", "blend", "mute" },    3, "split" },
     { "Global: SMB Auto-Mount",     "MiSTer",  "smb_enabled",      NULL,          { "0", "1" },                    2, "0" },
     { "Dirt Fox: HDMI Audio Mode",  "dirtfox", "audio_mode",       "dirtfox.cfg", { "split", "blend", "mute", "mute_cab0", "mute_cab1" }, 5, "split" },
@@ -155,6 +158,9 @@ static const opt_item_t opt_items[] = {
 /* ---------------- System Menu Items ---------------- */
 enum {
     SYS_INFO = 0,
+    SYS_BOOT_DEBUG,
+    SYS_VIDEO_MODE,
+    SYS_UPDATE_CORES,
     SYS_AUDIO_TEST,
     SYS_SMB,
     SYS_LAN_STATUS,
@@ -167,6 +173,9 @@ enum {
 
 static const struct { const char *name; const char *desc; const char *script; } sys_items[SYS_COUNT] = {
     { "System Information",     "ZynqMP board, CPU/RAM/disk, FPGA, power, USB & inputs", "system_info.sh" },
+    { "Toggle Boot Debug Logs", "Hide/show Linux boot messages on HDMI (boot_debug)",    NULL },
+    { "Display Video Modes",    "Check EDID modes (720p60/1080p60/1440p60/4k30)",        NULL },
+    { "Update Cores (Check)",   "Check GitHub manifest for core & platform updates",     "update_cores.sh" },
     { "HDMI Audio L/R Test",    "48 kHz DisplayPort Left (1 kHz) / Right (500 Hz) test", "audio_test.sh" },
     { "SMB / CIFS ROM Shares",  "Check or mount network ROM shares from smb.conf",       "network_smb.sh" },
     { "Dirt Fox LAN Link",      "Check 2P/3P netd daemon status and peer diagnostics",   "lan_link_status.sh" },
@@ -417,10 +426,13 @@ static void render_options_tab(void) {
 
     fb_ui_draw_text(&fb, bx + 32, by + 18, "Persistent Settings (/media/fat/MiSTer.ini & /media/fat/config/<core>.cfg)", 2, fb.theme.accent);
 
-    int row_h = 68;
+    int row_h = 56;
+    int max_vis = (bh - 70) / row_h;
     int sel = tab_sel[TAB_OPTIONS];
-    for (int i = 0; i < NOPTS; i++) {
-        int ry = by + 58 + i * row_h;
+    int first = (sel >= max_vis) ? (sel - max_vis + 1) : 0;
+    for (int v = 0; v < max_vis && first + v < NOPTS; v++) {
+        int i = first + v;
+        int ry = by + 54 + v * row_h;
         bool is_sel = (i == sel);
         fb_ui_fill_rect(&fb, bx + 20, ry, bw - 40, row_h - 8, is_sel ? fb.theme.accent_bg : fb.theme.panel_alt);
         if (is_sel) fb_ui_draw_border(&fb, bx + 20, ry, bw - 40, row_h - 8, 2, fb.theme.accent);
@@ -516,10 +528,13 @@ static void render_system_tab(void) {
     fb_ui_fill_rect(&fb, bx, by, bw, bh, fb.theme.panel);
     fb_ui_draw_border(&fb, bx, by, bw, bh, 2, fb.theme.border);
 
-    int row_h = 78;
+    int row_h = 72;
+    int max_vis = (bh - 32) / row_h;
     int sel = tab_sel[TAB_SYSTEM];
-    for (int i = 0; i < SYS_COUNT; i++) {
-        int ry = by + 18 + i * row_h;
+    int first = (sel >= max_vis) ? (sel - max_vis + 1) : 0;
+    for (int v = 0; v < max_vis && first + v < SYS_COUNT; v++) {
+        int i = first + v;
+        int ry = by + 16 + v * row_h;
         bool is_sel = (i == sel);
         fb_ui_fill_rect(&fb, bx + 20, ry, bw - 40, row_h - 8, is_sel ? fb.theme.accent_bg : fb.theme.panel_alt);
         if (is_sel) fb_ui_draw_border(&fb, bx + 20, ry, bw - 40, row_h - 8, 2, fb.theme.accent);
@@ -771,6 +786,13 @@ static void handle_option_cycle(int idx) {
     if (strcmp(o->key, "menu_theme") == 0) {
         fb_ui_set_theme(&fb, next);
     }
+    if (!dryrun && (strcmp(o->key, "boot_debug") == 0 || strcmp(o->key, "video_mode") == 0) &&
+        path_exists("/usr/local/bin/kv260-boot-config")) {
+        char bc[600];
+        rpath(bc, sizeof(bc), "/usr/local/bin/kv260-boot-config");
+        char *a[] = { bc, "--apply", NULL };
+        run_child(a);
+    }
     snprintf(status_msg, sizeof(status_msg), "Saved [%s] %s = %s", o->section, o->key, next);
     logmsg("option: [%s] %s=%s", o->section, o->key, next);
 }
@@ -813,6 +835,38 @@ static void handle_system_action(int idx) {
     if (idx < 0 || idx >= SYS_COUNT) return;
     if (sys_items[idx].script) {
         run_script_console(sys_items[idx].script);
+        return;
+    }
+    if (idx == SYS_BOOT_DEBUG) {
+        const char *cur = mister_ini_get(&ini, "MiSTer", "boot_debug", "0");
+        const char *nxt = (strcmp(cur, "1") == 0) ? "0" : "1";
+        mister_ini_set(&ini, "MiSTer", "boot_debug", nxt);
+        ensure_dir("/media/fat");
+        char ini_path[600];
+        rpath(ini_path, sizeof(ini_path), "/media/fat/MiSTer.ini");
+        mister_ini_save(&ini, ini_path);
+        if (!dryrun && path_exists("/usr/local/bin/kv260-boot-config")) {
+            char bc[600];
+            rpath(bc, sizeof(bc), "/usr/local/bin/kv260-boot-config");
+            char *a[] = { bc, "--apply", NULL };
+            run_child(a);
+        }
+        snprintf(status_msg, sizeof(status_msg), "Boot Debug set to %s (%s on next reboot)",
+                 nxt, strcmp(nxt, "1") == 0 ? "VERBOSE HDMI" : "QUIET HDMI");
+        return;
+    }
+    if (idx == SYS_VIDEO_MODE) {
+        if (path_exists("/usr/local/bin/kv260-video-mode")) {
+            char vm[600];
+            rpath(vm, sizeof(vm), "/usr/local/bin/kv260-video-mode");
+            char *a[] = { vm, "--status", NULL };
+            if (!dryrun) run_child(a);
+            snprintf(status_msg, sizeof(status_msg), "Video mode: %s (edit in Core Options)",
+                     mister_ini_get(&ini, "MiSTer", "video_mode", "1080p60"));
+        } else {
+            snprintf(status_msg, sizeof(status_msg), "Video mode: %s",
+                     mister_ini_get(&ini, "MiSTer", "video_mode", "1080p60"));
+        }
         return;
     }
     if (idx == SYS_RELOAD) {
