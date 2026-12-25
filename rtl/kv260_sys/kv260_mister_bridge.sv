@@ -217,18 +217,35 @@ module hps_io #(
 	end
 
 	// 4-phase toggle/ack CDC for ioctl_wr (safe across ANY core clk_sys vs 50 MHz AXI clk).
-	// ioctl_addr / ioctl_dout / ioctl_index stay 100% static while (ioctl_wr_tog != ioctl_wr_ack).
-	(* ASYNC_REG = "TRUE" *) reg tog_s0, tog_s1;
-	reg tog_s2;
-	reg ioctl_wr_r;
+	// 3-state FSM ensures tog_s2 (ioctl_wr_ack) ONLY toggles AFTER core ioctl_wait has
+	// asserted and deasserted for this write — eliminating any CDC race window where
+	// ioctl_busy clears before ioctl_wait propagates back to kv260_hps_io!
+	(* ASYNC_REG = "TRUE" *) reg tog_s0 = 1'b0, tog_s1 = 1'b0;
+	reg        tog_s2 = 1'b0;
+	reg        ioctl_wr_r = 1'b0;
+	reg [1:0]  ioctl_st = 2'd0;
 	always @(posedge clk_sys) begin
 		tog_s0     <= kv260_hps_in.ioctl_wr_tog;
 		tog_s1     <= tog_s0;
 		ioctl_wr_r <= 1'b0;
-		if ((tog_s1 != tog_s2) && !ioctl_wait) begin
-			ioctl_wr_r <= 1'b1;
-			tog_s2     <= tog_s1;
-		end
+		case (ioctl_st)
+			2'd0: begin // IDLE: wait for new toggle and core ready
+				if ((tog_s1 != tog_s2) && !ioctl_wait) begin
+					ioctl_wr_r <= 1'b1;
+					ioctl_st   <= 2'd1;
+				end
+			end
+			2'd1: begin // PULSE: core samples ioctl_wr==1 on this edge and asserts ioctl_wait if needed
+				ioctl_st <= 2'd2;
+			end
+			2'd2: begin // WAIT: hold ioctl_wr_ack (ioctl_busy=1) until core clears ioctl_wait
+				if (!ioctl_wait) begin
+					tog_s2   <= tog_s1;
+					ioctl_st <= 2'd0;
+				end
+			end
+			default: ioctl_st <= 2'd0;
+		endcase
 	end
 	wire ioctl_wr_pulse = ioctl_wr_r;
 

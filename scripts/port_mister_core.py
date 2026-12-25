@@ -1384,6 +1384,22 @@ def patch_upstream_vhd(vtxt):
             blk = vnew[mc_start:]
             vnew = blk + "\n" + vnew[:sv_idx] + vnew[sv_idx:mc_start]
             changed = True
+    # ao486/uart (gh_fifo_async_sr.vhd): replace non-locally-static aggregate
+    #   sig <= (queue_depth => '1', (queue_depth-1) => '1', others => '0');
+    # with VHDL-93/2008-clean sequential assignments.
+    if "(queue_depth => '1', (queue_depth-1) => '1', others => '0')" in vnew:
+        vnew = re.sub(
+            r"(\b\w+\b)\s*<=\s*\(queue_depth\s*=>\s*'1'\s*,\s*\(queue_depth-1\)\s*=>\s*'1'\s*,\s*others\s*=>\s*'0'\)\s*;",
+            lambda m: f"{m.group(1)} <= (others => '0'); {m.group(1)}(queue_depth downto queue_depth-1) <= \"11\";",
+            vnew,
+        )
+        vnew = re.sub(
+            r"\bxor\s+(n_add_(?:WR|RD))\(queue_depth\s+downto\s+1\)",
+            r"xor ('0' & \1(queue_depth downto 1))",
+            vnew,
+        )
+        changed = True
+
     # MiSTer bram.vhd/dpram.vhd (nes, genesis, snes, etc.): reorder forward-referenced spram_sz/dpram_dif before spram/dpram
     for _caller, _callee in (("spram", "spram_sz"), ("DualPortRAM", "dpram_dif"), ("dpram", "dpram_dif")):
         if re.search(rf"\bentity\s+work\.{_callee}\b", vnew, re.I):

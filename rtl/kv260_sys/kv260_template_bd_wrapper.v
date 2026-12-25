@@ -21,7 +21,7 @@ module kv260_template_bd_wrapper #(
 	(* X_INTERFACE_PARAMETER = "FREQ_HZ 148500000" *)
 	output wire        clk_dp_out,
 	(* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk_ddram_out CLK" *)
-	(* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF m_axi_ddram" *)
+	(* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF m_axi_ddram, FREQ_HZ 100000000" *)
 	output wire        clk_ddram_out,
 
 	// AXI4-Lite Slave (16 KB window @ 0x8000_0000)

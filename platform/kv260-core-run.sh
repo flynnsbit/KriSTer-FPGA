@@ -95,10 +95,27 @@ resolve_opt() {
     printf '%s' "$v"
 }
 
+configure_ps_axi_64bit() {
+    [ "$DRYRUN" = "1" ] && return 0
+    command -v devmem >/dev/null 2>&1 || return 0
+    # Pause HP0..HP3 before changing PS-PL AXI widths to avoid wedging AFIFM AW/W FIFOs
+    for a in 0xFD380000 0xFD380014 0xFD390000 0xFD390014 0xFD3A0000 0xFD3A0014 0xFD3B0000 0xFD3B0014; do
+        devmem "$a" 32 0x3b8 2>/dev/null || true
+    done
+    # M_AXI_HPM0_LPD = 32-bit (LPD_SLCR.AFI_FS = 0x0), S_AXI_HP0..3 = 64-bit (AFIFM2..5 = 0x3b1)
+    devmem 0xFF419000 32 0x0 2>/dev/null || true
+    for a in 0xFD380000 0xFD380014 0xFD390000 0xFD390014 0xFD3A0000 0xFD3A0014 0xFD3B0000 0xFD3B0014; do
+        devmem "$a" 32 0x3b1 2>/dev/null || true
+    done
+}
+
 restore_ps_axi() {
     [ "$DRYRUN" = "1" ] && return 0
     command -v devmem >/dev/null 2>&1 || return 0
-    # Restore KV260 PS AXI port widths (LPD_SLCR.AFI_FS + AFIFM2..5 = 128-bit)
+    # Pause HP0..HP3 before restoring default KV260 PS AXI port widths (128-bit)
+    for a in 0xFD380000 0xFD380014 0xFD390000 0xFD390014 0xFD3A0000 0xFD3A0014 0xFD3B0000 0xFD3B0014; do
+        devmem "$a" 32 0x3b9 2>/dev/null || true
+    done
     devmem 0xFF419000 32 0x200 2>/dev/null || true
     for a in 0xFD380000 0xFD380014 0xFD390000 0xFD390014 0xFD3A0000 0xFD3A0014 0xFD3B0000 0xFD3B0014; do
         devmem "$a" 32 0x3b0 2>/dev/null || true
@@ -270,6 +287,7 @@ run_core() {
             return $?
             ;;
         *)
+            configure_ps_axi_64bit
             [ -n "$CORE_OVERLAY" ] && apply_overlay "$CORE_OVERLAY" "$CORE_DTBO"
             start_hps_daemon_bg
             set -- "$CORE_LAUNCHER"

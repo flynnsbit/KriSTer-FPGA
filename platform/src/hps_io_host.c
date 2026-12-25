@@ -79,12 +79,21 @@ int hps_io_ioctl_stream_buf_ex(hps_io_host_t *h, uint8_t index, const uint8_t *d
 
     reg_wr(h, HPS_REG_IOCTL_ADDR, 0u);
     reg_wr(h, HPS_REG_IOCTL_CTRL, ctrl_dl);
+    /* Allow ioctl_download 2-FF CDC to settle in core clk_sys before first write */
+    (void)reg_rd(h, HPS_REG_IOCTL_CTRL);
+    (void)reg_rd(h, HPS_REG_IOCTL_CTRL);
 
     if (!wide) {
         for (size_t i = 0; i < len; i++) {
             int rc = ioctl_wait_ready(h, ctrl_idle);
             if (rc != 0) return rc;
             reg_wr(h, HPS_REG_IOCTL_DATA, (uint32_t)data[i]);
+            /* Settle reads so core ioctl_wait propagates back across 2-FF CDC */
+            (void)reg_rd(h, HPS_REG_IOCTL_WAIT);
+            (void)reg_rd(h, HPS_REG_IOCTL_WAIT);
+            (void)reg_rd(h, HPS_REG_IOCTL_WAIT);
+            rc = ioctl_wait_ready(h, ctrl_idle);
+            if (rc != 0) return rc;
         }
     } else {
         for (size_t i = 0; i < len; i += 2) {
@@ -93,6 +102,12 @@ int hps_io_ioctl_stream_buf_ex(hps_io_host_t *h, uint8_t index, const uint8_t *d
             uint16_t word = (uint16_t)data[i];
             if (i + 1 < len) word |= (uint16_t)((uint16_t)data[i + 1] << 8);
             reg_wr(h, HPS_REG_IOCTL_DATA, (uint32_t)word);
+            /* Settle reads so core ioctl_wait propagates back across 2-FF CDC */
+            (void)reg_rd(h, HPS_REG_IOCTL_WAIT);
+            (void)reg_rd(h, HPS_REG_IOCTL_WAIT);
+            (void)reg_rd(h, HPS_REG_IOCTL_WAIT);
+            rc = ioctl_wait_ready(h, ctrl_idle);
+            if (rc != 0) return rc;
         }
     }
 

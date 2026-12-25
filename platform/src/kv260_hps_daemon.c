@@ -166,6 +166,61 @@ static int daemon_mmio_open(daemon_mmio_t *m, bool dry_run, uint32_t base_addr,
     return 0;
 }
 
+
+/* Ensure ZynqMP PS S_AXI_HP0_FPD (AFIFM2) & S_AXI_HP1_FPD (AFIFM3) match our
+ * Vivado BD 64-bit AXI4 masters (FABRIC_WIDTH=1, 0x3b1). KV260 boots with
+ * 128-bit (0x3b0), which drops writes to odd 64-bit lanes if left unchanged.
+ * Always hold core reset + assert AFIFM PAUSE (bit 3) before changing width! */
+#define KV260_AFIFM2_PHYS  0xFD380000UL
+#define KV260_AFIFM3_PHYS  0xFD390000UL
+#define KV260_AFIFM_RDCTRL (0x00u / 4u)
+#define KV260_AFIFM_WRCTRL (0x14u / 4u)
+
+static void ps_ensure_hp_64bit(int mem_fd, daemon_mmio_t *mmio, bool verbose) {
+    if (mem_fd < 0 || !mmio || mmio->dry_run) return;
+    const off_t bases[2] = { (off_t)KV260_AFIFM2_PHYS, (off_t)KV260_AFIFM3_PHYS };
+    volatile uint32_t *maps[2] = { NULL, NULL };
+    bool need_fix = false;
+    for (int i = 0; i < 2; i++) {
+        void *v = mmap(NULL, 0x1000u, PROT_READ | PROT_WRITE, MAP_SHARED, mem_fd, bases[i]);
+        if (v == MAP_FAILED) continue;
+        maps[i] = (volatile uint32_t *)v;
+        uint32_t rd = maps[i][KV260_AFIFM_RDCTRL];
+        uint32_t wr = maps[i][KV260_AFIFM_WRCTRL];
+        if ((rd & 3u) != 1u || (wr & 3u) != 1u) need_fix = true;
+    }
+    if (need_fix) {
+        uint32_t st_saved = mmio_read32(mmio, HPS_REG_STATUS_LO);
+        mmio_write32(mmio, HPS_REG_STATUS_LO, st_saved | 1u);
+        usleep(2000);
+        for (int i = 0; i < 2; i++) {
+            if (!maps[i]) continue;
+            uint32_t rd = maps[i][KV260_AFIFM_RDCTRL];
+            uint32_t wr = maps[i][KV260_AFIFM_WRCTRL];
+            maps[i][KV260_AFIFM_RDCTRL] = rd | (1u << 3);
+            maps[i][KV260_AFIFM_WRCTRL] = wr | (1u << 3);
+        }
+        usleep(2000);
+        for (int i = 0; i < 2; i++) {
+            if (!maps[i]) continue;
+            uint32_t rd = maps[i][KV260_AFIFM_RDCTRL];
+            uint32_t wr = maps[i][KV260_AFIFM_WRCTRL];
+            uint32_t nrd = (rd & ~0xBu) | 1u;
+            uint32_t nwr = (wr & ~0xBu) | 1u;
+            maps[i][KV260_AFIFM_RDCTRL] = nrd;
+            maps[i][KV260_AFIFM_WRCTRL] = nwr;
+            if (verbose) {
+                printf("kv260-hps-daemon: AFIFM%d (HP%d) 64-bit: RD=0x%08X->0x%08X WR=0x%08X->0x%08X\n",
+                       i + 2, i, rd, maps[i][KV260_AFIFM_RDCTRL], wr, maps[i][KV260_AFIFM_WRCTRL]);
+            }
+        }
+        mmio_write32(mmio, HPS_REG_STATUS_LO, st_saved);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (maps[i]) munmap((void *)maps[i], 0x1000u);
+    }
+}
+
 static void daemon_mmio_close(daemon_mmio_t *m) {
     if (!m->dry_run && m->mmio) {
         munmap((void *)m->mmio, KV260_MMIO_SIZE);
@@ -1169,6 +1224,9 @@ int main(int argc, char **argv) {
     hps_io_host_t host;
     hps_io_reg_ops_t ops = { mmio_read32, mmio_write32, &mmio };
     hps_io_host_init(&host, ops);
+
+    /* Ensure ZynqMP PS HP0/HP1 fabric width matches 64-bit BD masters */
+    ps_ensure_hp_64bit(mmio.mem_fd, &mmio, verbose);
 
     /* Optional ASCAL filter_mode configuration (ASCAL_CTRL[5:4]) */
     if (filter_mode >= 0) {
