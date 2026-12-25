@@ -221,6 +221,8 @@ module altdpram #(
 	parameter string ram_block_type            = "MLAB",
 	parameter string intended_device_family    = "Cyclone V",
 	parameter string lpm_type                  = "altdpram",
+	parameter string read_during_write_mode_mixed_ports = "DONT_CARE",
+	parameter string use_eab                   = "ON",
 	parameter string lpm_hint                  = "UNUSED"
 ) (
 	input  wire                     inclock,
@@ -660,6 +662,9 @@ endmodule
 // =============================================================================
 module altddio_out #(
 	parameter int    width                  = 1,
+	parameter string extend_oe_disable      = "OFF",
+	parameter string invert_output          = "OFF",
+	parameter string oe_reg                 = "UNREGISTERED",
 	parameter string power_up_high          = "OFF",
 	parameter string intended_device_family = "Cyclone V",
 	parameter string lpm_type               = "altddio_out",

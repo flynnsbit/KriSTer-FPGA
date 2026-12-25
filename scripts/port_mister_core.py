@@ -242,6 +242,23 @@ def find_emu_file(files, repo_dir):
             return p
     raise FileNotFoundError(f"Could not find module emu in {repo_dir}")
 
+
+def convert_altsyncram_defparam(txt):
+    # Convert "altsyncram <inst> (...); defparam <inst>.p = v, ...;" -> "altsyncram #(.p(v), ...) <inst> (...);"
+    def_re = re.compile(r"\bdefparam\s+([A-Za-z_][A-Za-z0-9_]*)\s*\.([\s\S]*?);", re.M)
+    for m in list(def_re.finditer(txt)):
+        inst = m.group(1)
+        body = m.group(1) + "." + m.group(2)
+        pairs = re.findall(rf"\b{re.escape(inst)}\.([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^,;]+)", body)
+        if not pairs:
+            continue
+        param_str = "#(\n" + ",\n".join(f"\t.{k}({v.strip()})" for k, v in pairs) + "\n) "
+        inst_re = re.compile(rf"(\b[A-Za-z_][A-Za-z0-9_]*\s+)({re.escape(inst)}\s*\()")
+        if inst_re.search(txt):
+            txt = inst_re.sub(lambda im: im.group(1) + param_str + im.group(2), txt, count=1)
+            txt = txt.replace(m.group(0), "// [kv260] defparam converted to #() above", 1)
+    return txt
+
 def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
     bt = "`"
     txt = open(emu_path, "r", errors="ignore").read()
@@ -253,6 +270,11 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
         if os.path.exists(vh_path):
             txt = txt[:inc_m.start()] + open(vh_path, "r", errors="ignore").read() + txt[inc_m.end():]
     txt = txt.replace(bt + 'include "build_id.v"', bt + 'define BUILD_DATE "261225"')
+    txt = convert_altsyncram_defparam(txt)
+    # nes: inject import regs_savestates in emu BEFORE mod_m search so offsets stay valid
+    if ("SSREG_INDEX_" in txt and "package regs_savestates" not in txt
+            and "import regs_savestates" not in txt):
+        txt = re.sub(r"^(\s*module\s+emu\b)", r"import regs_savestates::*;\n\1", txt, count=1, flags=re.M)
     mod_m = re.search(r"(module\s+emu\s*\()([^;]+)(\);)", txt, re.S)
     if not mod_m:
         raise RuntimeError(f"Could not parse module emu header in {emu_path}")
@@ -277,6 +299,14 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
     patched = txt[:mod_m.start(2)] + injected + txt[mod_m.end(2):]
     hps_inst_re = re.compile(r"(\bhps_io\b\s*(?:#\s*\([^;]*?\))?\s+[A-Za-z_][A-Za-z0-9_]*\s*\()", re.S)
     patched, n_sub = hps_inst_re.subn(r"\1\n\t.kv260_hps_in(kv260_hps_in),\n\t.kv260_hps_out(kv260_hps_out),\n", patched, count=1)
+    # spaceinvaders: arcade_video/screen_rotate .* requires rotate_ccw/no_rotate/flip nets declared in emu scope
+    if ("arcade_video" in patched or "screen_rotate" in patched) and ".*" in patched:
+        _decls = []
+        for _sig in ("rotate_ccw", "no_rotate", "flip"):
+            if not re.search(rf"\b(?:wire|reg|logic|input|output)\b[^;\n]*\b{_sig}\b", patched):
+                _decls.append(f"wire {_sig} = 1'b0;")
+        if _decls:
+            patched = re.sub(r"((?:arcade_video|screen_rotate)\b)", "\n".join(_decls) + "\n\1", patched, count=1)
     # Hoist Quartus-style late localparam/reg declarations & promote procedurally-assigned wires to logic
     body_start = mod_m.end(3) + (len(injected) - len(port_body))
     em_end = re.search(r"\bendmodule\b", patched[body_start:])
@@ -298,9 +328,15 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
     reg_decl_re = re.compile(r"^\s*(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?)*)\s*;\s*(?://.*)?$")
     wire_decl_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)(\s*;\s*(?://.*)?)$")
     blk_depth = 0
+    ifdef_depth = 0
     wire_promoted = False
     for ln in body.splitlines():
         nc = re.sub(r"//.*", "", ln)
+        s_nc = nc.strip()
+        if re.match(r"^`(?:ifdef|ifndef)\b", s_nc):
+            ifdef_depth += 1
+        elif re.match(r"^`endif\b", s_nc):
+            ifdef_depth = max(0, ifdef_depth - 1)
         n_beg = len(re.findall(r"\bbegin\b", nc))
         n_end = len(re.findall(r"\bend\b", nc))
         wm = wire_decl_re.match(ln)
@@ -309,7 +345,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
             if any(w in proc_assigned for w in wnames):
                 ln = wm.group(1) + "logic" + wm.group(2) + wm.group(3) + wm.group(4)
                 wire_promoted = True
-        if lp_re.match(ln):
+        if lp_re.match(ln) and ifdef_depth == 0:
             hoisted_lp.append(ln.strip())
             continue
         rm = reg_decl_re.match(ln) if blk_depth == 0 else None
@@ -455,6 +491,7 @@ foreach f [get_files -filter {{FILE_TYPE == Verilog && NAME !~ *bd_wrapper.v}}] 
   }}
 }}
 catch {{ set_property library altera_mf [get_files *altera_mf_components.vhd] }}
+catch {{ set_property is_global_include true [get_files *unit_typedefs.svh] }}
 set_property include_dirs [list {inc_tcl}] [current_fileset]
 {macro_tcl}
 add_files -fileset constrs_1 -norecurse "{dirtfox_dir}/vivado/kv260_template.xdc"
@@ -523,6 +560,9 @@ add_files -fileset constrs_1 -norecurse $xdc_clk
 launch_runs synth_1 -jobs {jobs}
 wait_on_run synth_1
 if {{ [get_property PROGRESS [get_runs synth_1]] != "100%" }} {{ error "synth_1 failed for {core_id}" }}
+set tmpl_dcp_src "$build_dir/$proj_name.runs/{proj_name}_bd_template_0_0_synth_1/{proj_name}_bd_template_0_0.dcp"
+set tmpl_dcp_dst "$build_dir/$proj_name.gen/sources_1/bd/{proj_name}_bd/ip/{proj_name}_bd_template_0_0/{proj_name}_bd_template_0_0.dcp"
+if {{ [file exists $tmpl_dcp_src] && ![file exists $tmpl_dcp_dst] }} {{ file copy -force $tmpl_dcp_src $tmpl_dcp_dst }}
 set_property STEPS.WRITE_BITSTREAM.ARGS.BIN_FILE true [get_runs impl_1]
 launch_runs impl_1 -to_step write_bitstream -jobs {jobs}
 wait_on_run impl_1
@@ -533,6 +573,35 @@ report_timing_summary -file $build_dir/timing_summary.rpt
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 puts "KV260_BUILD_OK {core_id} WNS=${{wns}}"
 """
+    # Extract file-scope typedef enum blocks preceding 'module' into global include (fixes atari7800 detect2600/cart2600)
+    unit_typedefs = []
+    td_re = re.compile(r"(typedef\s+enum\b[\s\S]*?\}\s*[A-Za-z_][A-Za-z0-9_]*\s*;)", re.M)
+    new_rtl_files = []
+    for kind, fp in rtl_files:
+        if fp.endswith(".sv"):
+            with open(fp, "r", errors="ignore") as f:
+                svt = f.read()
+            mod_pos = svt.find("module ")
+            if mod_pos > 0:
+                head = svt[:mod_pos]
+                tds = list(td_re.finditer(head))
+                if tds:
+                    for td in tds:
+                        unit_typedefs.append(td.group(1))
+                    new_head = td_re.sub("// [kv260] moved to unit_typedefs.svh", head)
+                    pf = os.path.join(out_src_dir, f"td_{os.path.basename(fp)}")
+                    with open(pf, "w") as f:
+                        f.write(new_head + svt[mod_pos:])
+                    new_rtl_files.append((kind, pf))
+                    continue
+        new_rtl_files.append((kind, fp))
+    rtl_files = new_rtl_files
+    if unit_typedefs:
+        td_path = os.path.join(out_src_dir, "unit_typedefs.svh")
+        with open(td_path, "w") as f:
+            f.write("// Auto-extracted $unit typedefs for Vivado SV\n" + "\n".join(unit_typedefs) + "\n")
+        rtl_files = [("SV", td_path)] + rtl_files
+
     tcl_path = os.path.join(out_src_dir, f"build_{core_id}_kv260.tcl")
     open(tcl_path, "w").write(tcl)
     return tcl_path
@@ -568,6 +637,23 @@ def patch_upstream_sv(vtxt, is_v):
     if is_v and re.search(r"\.do\s*\(", vnew):
         vnew = re.sub(r"\.do(\s*\()", r".\\do \1", vnew)
         changed = True
+    # centipede: Verilog-2001 unnamed begin block with local reg/integer decl -> name the block
+    if is_v and re.search(r"\bdo\b", re.sub(r"//.*", "", vnew)):
+        _blk_n = [0]
+        def _name_blk(m):
+            _blk_n[0] += 1
+            return f"{m.group(1)}begin : kv_blk_{_blk_n[0]}\n{m.group(2)}"
+        vnew2 = re.sub(r"^([ \t]*)begin[ \t]*\n([ \t]*(?:reg|integer)\b)", _name_blk, vnew, flags=re.M)
+        if vnew2 != vnew:
+            vnew = vnew2
+            changed = True
+    # dkong_top.v: nonexistent empty port .I_DB(/*W_2N_DO*/), on dkong_obj
+    if ".p2_low_imp_o()," in vnew:
+        vnew = vnew.replace(".p2_low_imp_o(),", "// .p2_low_imp_o(),")
+        changed = True
+    if ".I_DB(/*W_2N_DO*/)," in vnew:
+        vnew = vnew.replace(".I_DB(/*W_2N_DO*/),", "// .I_DB(/*W_2N_DO*/),")
+        changed = True
     # dkong: wrap real cast in $rtoi(...)
     rtoi_re = re.compile(r"(\([^)\n]+\)'\()([^)\n]*FRACTION[^)\n]*)(\))")
     if rtoi_re.search(vnew) and "$rtoi(" not in vnew:
@@ -599,6 +685,11 @@ def patch_upstream_sv(vtxt, is_v):
                 continue
             for am in re.finditer(r"(?:^|[;:])\s*(?:else\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]+\]\s*)?(?:<=|=(?!=))", s):
                 proc_assigned.add(am.group(1))
+            for cm in re.finditer(r"\{([^}]+)\}\s*(?:<=|=(?!=))", s):
+                for tok in cm.group(1).split(","):
+                    tm = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]+\])?\s*$", tok)
+                    if tm:
+                        proc_assigned.add(tm.group(1))
         if proc_assigned:
             out_re = re.compile(r"^(\s*output\s+)(?!reg\b|logic\b|wire\b|signed\s+reg\b|signed\s+logic\b)((?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*)(\s*(?:,|\)|;)?\s*(?://.*)?)$")
             wire_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)(\s*;\s*(?://.*)?)$")
@@ -647,8 +738,23 @@ def patch_upstream_vhd(vtxt):
         if 0 <= sv_idx < mc_idx:
             # Find library header just before entity MC_STARS (if any) or move from entity MC_STARS to EOF
             blk = vnew[mc_idx:]
-            vnew = vnew[:sv_idx] + blk + "\n" + vnew[sv_idx:mc_idx]
+            ieee_hdr = "library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\nuse ieee.std_logic_unsigned.all;\n"
+            vnew = vnew[:sv_idx] + blk + "\n" + ieee_hdr + vnew[sv_idx:mc_idx]
             changed = True
+    # sms/msx VM2413 controller.vhd: integer subtype 'range -> 'low to 'high
+    if "ch_type'range" in vnew:
+        vnew = vnew.replace("ch_type'range", "ch_type'low to ch_type'high")
+        changed = True
+    # gameboy gbc_snd.vhd: signal'high on integer signal -> 100
+    if "dac_decay_timer'high" in vnew:
+        vnew = vnew.replace("dac_decay_timer'high", "100")
+        changed = True
+    # gba: library MEM / entity MEM.SyncRam* -> work
+    if re.search(r"\b(?:library|entity)\s+mem\b", vnew, re.I):
+        vnew = re.sub(r"^(\s*library\s+mem\s*;)", r"-- \1", vnew, flags=re.M | re.I)
+        vnew = re.sub(r"^(\s*use\s+mem\.)", r"-- \1", vnew, flags=re.M | re.I)
+        vnew = re.sub(r"\bentity\s+mem\.", "entity work.", vnew, flags=re.I)
+        changed = True
     return vnew, changed
 
 def main():
