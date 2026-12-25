@@ -30,7 +30,7 @@ set rtl_files [list \
   rtl/kv260_sys/kv260_arcade_video.sv \
   rtl/examples/mister_template_emu.sv \
   rtl/kv260_sys/kv260_sys_top.sv \
-  rtl/kv260_sys/mister_template_bd_top.sv \
+  rtl/kv260_sys/kv260_template_bd_top.sv \
   rtl/kv260_sys/kv260_template_bd_wrapper.v \
 ]
 
