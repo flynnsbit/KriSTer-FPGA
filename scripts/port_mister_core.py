@@ -276,9 +276,9 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
     hps_inst_re = re.compile(r"(\bhps_io\b\s*(?:#\s*\([^;]*?\))?\s+[A-Za-z_][A-Za-z0-9_]*\s*\()", re.S)
     patched, n_sub = hps_inst_re.subn(r"\1\n\t.kv260_hps_in(kv260_hps_in),\n\t.kv260_hps_out(kv260_hps_out),\n", patched, count=1)
     # Hoist Quartus-style late localparam/reg declarations & promote procedurally-assigned wires to logic
-    em_end = re.search(r"\bendmodule\b", patched)
     body_start = mod_m.end(3) + (len(injected) - len(port_body))
-    body_end = em_end.start() if em_end else len(patched)
+    em_end = re.search(r"\bendmodule\b", patched[body_start:])
+    body_end = (body_start + em_end.start()) if em_end else len(patched)
     body = patched[body_start:body_end]
     # Find identifiers procedurally assigned inside module emu (not via continuous assign)
     proc_assigned = set()
