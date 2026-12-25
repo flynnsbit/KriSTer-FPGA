@@ -173,3 +173,30 @@ Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped,
   - Loaded `mister_template_kv260.bit.bin` (7,797,692 B) via `fpgautil` in 158 ms
   - `GAMMA_STATUS (0x8000100C)` = `0x47414D00` (`"GAM"`), `ASCAL_MEAS (0x80002014)` = `0x000E0100` (**256×224**), `EMU_DIAG (0x80002018)` = `0xA55A5A0F` (**HP1 SDRAM L1 cache + HP0 DDRAM AXI4 + HPS_IO v2 status/joy0/RTC ALL PASS**), `AXI_ERR (0x8000201C)` = `0x00000001` (**0 AXI errors, SDRAM flush_done = 1**)
   - **Live 1080p60 HDMI Captures:** Normal 4:3 pillarboxed 256×224 (1440×1080) + 50% CRT scanlines AND live hardware **TATE 90° CW** rotation (810×1080 3:4 vertical pillarbox) visually verified; INA260 telemetry healthy (5.05 V, 0.74 A, 3.73 W); `dmesg` clean & `fb0` cleanly restored.
+
+## Sprint 5A: URAM288 BRAM Liberation & Live `kv260-hps-daemon` (2026-12-25)
+
+- **URAM288 Architecture Upgrade (Liberated 122 `RAMB36E2` Blocks!):**
+  - `rtl/kv260_ascal.sv`: Added 64-deep gray-coded LUTRAM async pixel FIFO (`clk_video` → `clk_out`) + single-clock 72-bit Simple Dual-Port `URAM288` double-buffered framebuffer packing 3×24-bit RGB pixels per 72-bit word with native 9-bit byte write-enables (`FB_RAM_STYLE = "ultra"`), keeping exact 6-cycle readout latency (**13× `URAM288`** for 320×240, **0 `RAMB36E2`**).
+  - `rtl/kv260_sdram_bridge.sv`: Added `DATA_RAM_STYLE = "ultra"` with unified 64-bit NO_CHANGE byte-write-enable array (**2× `URAM288`** for 64 KB L1 cache, **0 `RAMB36E2`**).
+- **BEFORE vs AFTER Placed & Routed Vivado 2024.1 Utilization (`xck26-sfvc784-2LV-c`):**
+  | Metric | Sprint 4E (BRAM) | Sprint 5A (URAM288) | Delta |
+  |---|---|---|---|
+  | **`RAMB36E2`** | 122 / 144 (84.72%) | **0 / 144 (0.00%)** | **−122 RAMB36E2 (−100%!)** |
+  | **Block RAM Tiles** | 124 / 144 (86.11%) | **2 / 144 (1.39%)** | **−122 tiles (98.4% freed)** |
+  | **`RAMB18E2`** | 4 / 288 (1.39%) | **4 / 288 (1.39%)** | 0 |
+  | **`URAM288`** | 0 / 64 (0.00%) | **15 / 64 (23.44%)** | **+15 URAM288 (13 ascal + 2 sdram)** |
+  | **CLB LUTs** | 7,419 (6.33%) | **7,235 (6.18%)** | **−184 LUTs** |
+  | **CLB Registers** | 7,317 (3.12%) | **7,495 (3.20%)** | +178 FFs |
+  | **DSP48E2** | 12 (0.96%) | **12 (0.96%)** | 0 |
+  | **OOC Synth WNS** | +2.370 ns (TNS 0) | **+2.026 ns (TNS 0.000 ns)** | Closed |
+  | **Full SoC P&R WNS** | +0.881 ns (TNS 0) | **+1.445 ns (TNS 0.000 ns)** | **+0.564 ns faster!** |
+  | **Full SoC P&R WHS / WPWS** | +0.011 / +0.345 ns | **+0.012 / +0.345 ns** | 0 / 31,506 failing |
+- **Standalone Linux HPS Daemon (`platform/src/kv260_hps_daemon.c`):**
+  - Integrates `hps_io_host.c`, `cdrom_cue.c`, `input_map.c`, and `mister_ini.c` into one static `aarch64` service (`kv260-hps-daemon`).
+  - Safe MMIO guard: checks `/sys/class/fpga_manager/fpga0/state == "operating"` and `GAMMA_STATUS (0x8000100C) == 0x47414Dxx` before touching any registers.
+  - Provides 1 Hz live Linux RTC/Timestamp injection, 120 Hz `/dev/input/event*` gamepad/keyboard/mouse polling (`joy0..3`, dual-analog, `ps2_key`, `ps2_mouse`, reset combo), `boot.rom`/`boot0..3.rom` auto-loader, 4-slot `.vhd`/`.img`/`.dsk` + `.cue` CD-ROM/CDDA service, atomic SRAM autosave, and `--dry-run`/`--once` modes.
+- **Verification:**
+  - **7/7 Verilator `-Wall` suites** passing with **0 warnings** (`tb_sdram_bridge` 6/6, `tb_ascal` 3/3, `tb_hps_io` 13/13, `tb_ddram_axi` 6/6, `tb_audio_lpf` 4/4, `tb_crt_filter` 6/6, `tb_sys_top` 3/3).
+  - **13/13 Host C tests** (`-Wall -Wextra -Werror`) + `kv260-hps-daemon --dry-run --once` + static `aarch64` cross-compile (832 KB ELF64) passing.
+  - **Live KV260 Silicon Proof:** Deployed URAM288 `mister_template_kv260.bit.bin` + `linux/mister_template.dtsi` (`.dtbo`) + `/usr/local/bin/kv260-hps-daemon`; verified `GAMMA_STATUS=0x47414D00`, `ASCAL_MEAS=0x000E0100` (256×224), `EMU_DIAG=0xA55A000B` (HP1 URAM288 SDRAM L1 + HP0 DDRAM AXI4 + live RTC PASS), `AXI_ERR=0x00000001` (URAM288 SDRAM flush_done=1, 0 AXI errors), `ini=1`, `inputs=2`, clean `dmesg`, and `fb0`/`kv260-menu` restored.

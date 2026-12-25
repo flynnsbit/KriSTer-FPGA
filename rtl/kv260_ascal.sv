@@ -4,16 +4,22 @@
 //
 // Features:
 //   - Dual-clock CDC: core video domain (clk_video, ce_pixel) -> display domain (clk_out)
+//     via a 64-deep gray-coded LUTRAM async FIFO so the framebuffer runs single-clock.
+//   - Single-clock URAM288 double-buffered framebuffer (3x24-bit RGB packed per 72-bit word
+//     with native 9-bit byte write-enables -> ~13x URAM288 for 320x240, freeing >100 RAMB36E2!).
 //   - Auto-measures active source resolution (src_w x src_h) every frame
 //   - Supports arbitrary MiSTer resolutions (256x224, 320x240, 288x224, 384x224, 640x480, ...)
 //   - Dynamic VIDEO_ARX / VIDEO_ARY aspect-ratio pillarbox & letterbox centering
 //   - Hardware TATE rotation: rotate[1:0] = 00 normal, 01 90 deg CW, 10 180 deg, 11 270 deg CCW
-//   - Internal double-buffered BRAM/URAM framebuffer + external DDR4 triple-buffer pointer hooks
-//   - Synthesizable 32-cycle iterative divider for viewport & 16.16 scale factors (no slow combinational '/')
+//   - External DDR4 triple-buffer pointer hooks
+//   - Synthesizable 32-cycle iterative divider for viewport & 16.16 scale factors
 
 module kv260_ascal #(
-	parameter int FB_W = 320,
-	parameter int FB_H = 240
+	parameter int    FB_W         = 320,
+	parameter int    FB_H         = 240,
+	/* verilator lint_off UNUSEDPARAM */
+	parameter FB_RAM_STYLE = "ultra"
+	/* verilator lint_on UNUSEDPARAM */
 ) (
 	// Core video input domain
 	input  wire        clk_video,
@@ -64,27 +70,58 @@ module kv260_ascal #(
 	output reg  [23:0] ddr_wr_rgb
 );
 
-	localparam int FB_DEPTH = FB_W * FB_H;
-	localparam int FB_AW    = $clog2(FB_DEPTH);
-	localparam [11:0] FB_W_U12 = FB_W[11:0];
-	localparam [11:0] FB_H_U12 = FB_H[11:0];
+	// Pack 3 x 24-bit RGB pixels into each 72-bit URAM288 word (native 9-byte BWE)
+	localparam int ROW_WORDS  = (FB_W + 2) / 3;
+	localparam int BANK_WORDS = ROW_WORDS * FB_H;
+	localparam int URAM_DEPTH = 2 * BANK_WORDS;
+	localparam int URAM_AW    = $clog2(URAM_DEPTH);
+	localparam [11:0] FB_W_U12        = FB_W[11:0];
+	localparam [11:0] FB_H_U12        = FB_H[11:0];
+	localparam [11:0] ROW_WORDS_U12   = ROW_WORDS[11:0];
+	localparam [URAM_AW-1:0] ROW_WORDS_UAW  = ROW_WORDS[URAM_AW-1:0];
+	localparam [URAM_AW-1:0] BANK_WORDS_UAW = BANK_WORDS[URAM_AW-1:0];
+	localparam [23:0] BANK_WORDS_U24  = BANK_WORDS[23:0];
 
-	// Double-buffered internal framebuffer (Simple Dual-Port BRAM: clk_video W, clk_out R)
-	(* ram_style = "block" *)
-	reg [23:0] fb_bank0 [0:FB_DEPTH-1];
-	(* ram_style = "block" *)
-	reg [23:0] fb_bank1 [0:FB_DEPTH-1];
+	// 64-deep gray-coded async pixel FIFO (clk_video -> clk_out), LUTRAM only
+	localparam int FIFO_AW    = 6;
+	localparam int FIFO_DEPTH = 1 << FIFO_AW;
+	localparam int FIFO_W     = URAM_AW + 2 + 24;
+
+	function automatic [FIFO_AW:0] bin2gray(input [FIFO_AW:0] b);
+		begin
+			bin2gray = b ^ {1'b0, b[FIFO_AW:1]};
+		end
+	endfunction
+
+	(* ram_style = "distributed" *)
+	reg [FIFO_W-1:0] pix_fifo_mem [0:FIFO_DEPTH-1];
+
+	// Single-clock (clk_out) Simple Dual-Port UltraRAM framebuffer (NO async reset!)
+	(* ram_style = FB_RAM_STYLE *)
+	reg [71:0] fb_uram [0:URAM_DEPTH-1];
+
+	// Async FIFO pointers & 2-FF Gray synchronizers
+	reg [FIFO_AW:0] wr_bin, wr_gray;
+	reg [FIFO_AW:0] rd_bin, rd_gray;
+	(* ASYNC_REG = "TRUE" *) reg [FIFO_AW:0] rd_gray_sync0, rd_gray_sync1;
+	(* ASYNC_REG = "TRUE" *) reg [FIFO_AW:0] wr_gray_sync0, wr_gray_sync1;
+
+	wire fifo_full  = (wr_gray == {~rd_gray_sync1[FIFO_AW:FIFO_AW-1], rd_gray_sync1[FIFO_AW-2:0]});
+	wire fifo_empty = (rd_gray == wr_gray_sync1);
 
 	// =========================================================================
-	// 1. Core video capture & active-resolution auto-measurement (clk_video)
+	// 1. Core video capture, async FIFO push & resolution measurement (clk_video)
 	// =========================================================================
-	reg [11:0] cur_x;
-	reg [11:0] cur_y;
-	reg [11:0] frame_max_w;
-	reg        prev_de;
-	reg        prev_vs;
-	reg        prev_hs;
-	reg        wr_bank;         // 0 or 1 for internal double buffer
+	reg [11:0]        cur_x;
+	reg [11:0]        cur_y;
+	reg [11:0]        frame_max_w;
+	reg [URAM_AW-1:0] wr_row_base;
+	reg [URAM_AW-1:0] wr_x_word;
+	reg [1:0]         wr_x_slot;
+	reg               prev_de;
+	reg               prev_vs;
+	reg               prev_hs;
+	reg               wr_bank;         // 0 or 1 for internal double buffer
 
 	// Latched per-frame metadata held stable across CDC toggle
 	reg [11:0] cdc_src_w;
@@ -97,15 +134,19 @@ module kv260_ascal #(
 	reg        cdc_frame_toggle;
 
 	/* verilator lint_off UNUSEDSIGNAL */
-	wire [23:0] wr_addr_full = ({12'd0, cur_y} * {12'd0, FB_W_U12}) + {12'd0, cur_x};
+	wire [23:0] ddr_addr_full = ({12'd0, cur_y} * {12'd0, FB_W_U12}) + {12'd0, cur_x};
 	/* verilator lint_on UNUSEDSIGNAL */
-	wire [FB_AW-1:0] wr_addr = wr_addr_full[FB_AW-1:0];
+	wire [URAM_AW-1:0] wr_word_addr = (wr_bank ? BANK_WORDS_UAW : {URAM_AW{1'b0}}) + wr_row_base + wr_x_word;
+	wire [FIFO_AW:0]   wr_bin_next  = wr_bin + {{FIFO_AW{1'b0}}, 1'b1};
 
 	always @(posedge clk_video) begin
 		if (rst_video) begin
 			cur_x            <= 12'd0;
 			cur_y            <= 12'd0;
 			frame_max_w      <= 12'd0;
+			wr_row_base      <= {URAM_AW{1'b0}};
+			wr_x_word        <= {URAM_AW{1'b0}};
+			wr_x_slot        <= 2'd0;
 			prev_de          <= 1'b0;
 			prev_vs          <= 1'b0;
 			prev_hs          <= 1'b0;
@@ -122,46 +163,60 @@ module kv260_ascal #(
 			ddr_wr_valid     <= 1'b0;
 			ddr_wr_pix_idx   <= 20'd0;
 			ddr_wr_rgb       <= 24'd0;
+			wr_bin           <= {(FIFO_AW+1){1'b0}};
+			wr_gray          <= {(FIFO_AW+1){1'b0}};
+			rd_gray_sync0    <= {(FIFO_AW+1){1'b0}};
+			rd_gray_sync1    <= {(FIFO_AW+1){1'b0}};
 		end else begin
-			ddr_wr_valid <= 1'b0;
+			rd_gray_sync0 <= rd_gray;
+			rd_gray_sync1 <= rd_gray_sync0;
+			ddr_wr_valid  <= 1'b0;
 
 			if (ce_pixel) begin
 				prev_de <= vga_de;
 				prev_vs <= vga_vs;
 				prev_hs <= vga_hs;
 
-				// Active pixel write
+				// Active pixel write -> push into async FIFO
 				if (vga_de) begin
-					if (cur_x < FB_W_U12 && cur_y < FB_H_U12) begin
-						if (!wr_bank)
-							fb_bank0[wr_addr] <= {vga_r, vga_g, vga_b};
-						else
-							fb_bank1[wr_addr] <= {vga_r, vga_g, vga_b};
+					if (cur_x < FB_W_U12 && cur_y < FB_H_U12 && !fifo_full) begin
+						pix_fifo_mem[wr_bin[FIFO_AW-1:0]] <= {wr_word_addr, wr_x_slot, vga_r, vga_g, vga_b};
+						wr_bin  <= wr_bin_next;
+						wr_gray <= bin2gray(wr_bin_next);
 					end
 					ddr_wr_valid   <= 1'b1;
-					ddr_wr_pix_idx <= wr_addr_full[19:0];
+					ddr_wr_pix_idx <= ddr_addr_full[19:0];
 					ddr_wr_rgb     <= {vga_r, vga_g, vga_b};
 					cur_x          <= cur_x + 12'd1;
+					if (wr_x_slot == 2'd2) begin
+						wr_x_slot <= 2'd0;
+						wr_x_word <= wr_x_word + {{(URAM_AW-1){1'b0}}, 1'b1};
+					end else begin
+						wr_x_slot <= wr_x_slot + 2'd1;
+					end
 				end else if (prev_de || (vga_hs && !prev_hs)) begin
 					// End of active line
 					if (cur_x > 12'd0) begin
 						if (cur_x > frame_max_w)
 							frame_max_w <= cur_x;
-						cur_y <= cur_y + 12'd1;
-						cur_x <= 12'd0;
+						cur_y       <= cur_y + 12'd1;
+						wr_row_base <= wr_row_base + ROW_WORDS_UAW;
+						cur_x       <= 12'd0;
+						wr_x_word   <= {URAM_AW{1'b0}};
+						wr_x_slot   <= 2'd0;
 					end
 				end
 
 				// End of frame on VSync rising edge (if at least 1 active line captured)
 				if (vga_vs && !prev_vs) begin
 					if (cur_y > 12'd0 || cur_x > 12'd0) begin
-						cdc_src_w   <= (cur_x > frame_max_w) ? cur_x : frame_max_w;
-						cdc_src_h   <= (cur_x > 12'd0) ? (cur_y + 12'd1) : cur_y;
-						cdc_arx     <= (video_arx == 13'd0) ? 13'd4 : video_arx;
-						cdc_ary     <= (video_ary == 13'd0) ? 13'd3 : video_ary;
-						cdc_rotate  <= rotate;
-						cdc_rd_bank <= wr_bank;
-						cdc_rd_idx  <= fb_wr_idx;
+						cdc_src_w        <= (cur_x > frame_max_w) ? cur_x : frame_max_w;
+						cdc_src_h        <= (cur_x > 12'd0) ? (cur_y + 12'd1) : cur_y;
+						cdc_arx          <= (video_arx == 13'd0) ? 13'd4 : video_arx;
+						cdc_ary          <= (video_ary == 13'd0) ? 13'd3 : video_ary;
+						cdc_rotate       <= rotate;
+						cdc_rd_bank      <= wr_bank;
+						cdc_rd_idx       <= fb_wr_idx;
 						cdc_frame_toggle <= ~cdc_frame_toggle;
 
 						wr_bank   <= ~wr_bank;
@@ -169,8 +224,65 @@ module kv260_ascal #(
 					end
 					cur_x       <= 12'd0;
 					cur_y       <= 12'd0;
+					wr_row_base <= {URAM_AW{1'b0}};
+					wr_x_word   <= {URAM_AW{1'b0}};
+					wr_x_slot   <= 2'd0;
 					frame_max_w <= 12'd0;
 				end
+			end
+		end
+	end
+
+	// =========================================================================
+	// 1b. Async FIFO pop -> registered single-clock URAM288 Port-A write (clk_out)
+	// =========================================================================
+	reg               uram_we;
+	reg [URAM_AW-1:0] uram_waddr;
+	reg [8:0]         uram_bwe;
+	reg [71:0]        uram_wdata;
+
+	wire [FIFO_W-1:0]  fifo_dout   = pix_fifo_mem[rd_bin[FIFO_AW-1:0]];
+	wire [URAM_AW-1:0] pop_waddr   = fifo_dout[FIFO_W-1 : 26];
+	wire [1:0]         pop_slot    = fifo_dout[25:24];
+	wire [23:0]        pop_rgb     = fifo_dout[23:0];
+	wire [FIFO_AW:0]   rd_bin_next = rd_bin + {{FIFO_AW{1'b0}}, 1'b1};
+
+	always @(posedge clk_out) begin
+		if (rst_out) begin
+			rd_bin        <= {(FIFO_AW+1){1'b0}};
+			rd_gray       <= {(FIFO_AW+1){1'b0}};
+			wr_gray_sync0 <= {(FIFO_AW+1){1'b0}};
+			wr_gray_sync1 <= {(FIFO_AW+1){1'b0}};
+			uram_we       <= 1'b0;
+			uram_waddr    <= {URAM_AW{1'b0}};
+			uram_bwe      <= 9'd0;
+			uram_wdata    <= 72'd0;
+		end else begin
+			wr_gray_sync0 <= wr_gray;
+			wr_gray_sync1 <= wr_gray_sync0;
+			uram_we       <= 1'b0;
+			if (!fifo_empty) begin
+				rd_bin     <= rd_bin_next;
+				rd_gray    <= bin2gray(rd_bin_next);
+				uram_we    <= 1'b1;
+				uram_waddr <= pop_waddr;
+				uram_wdata <= {pop_rgb, pop_rgb, pop_rgb};
+				case (pop_slot)
+					2'd0:    uram_bwe <= 9'b000_000_111;
+					2'd1:    uram_bwe <= 9'b000_111_000;
+					default: uram_bwe <= 9'b111_000_000;
+				endcase
+			end
+		end
+	end
+
+	// Single-clock Simple Dual-Port UltraRAM Port A (9-byte BWE write, NO reset!)
+	integer ub;
+	always @(posedge clk_out) begin
+		if (uram_we) begin
+			for (ub = 0; ub < 9; ub = ub + 1) begin
+				if (uram_bwe[ub])
+					fb_uram[uram_waddr][ub*8 +: 8] <= uram_wdata[ub*8 +: 8];
 			end
 		end
 	end
@@ -180,6 +292,7 @@ module kv260_ascal #(
 	// =========================================================================
 	(* ASYNC_REG = "TRUE" *) reg [1:0] toggle_sync;
 	reg        toggle_prev;
+	reg        toggle_pend;
 
 	// Pending (shadow) solver registers updated on CDC / divider completion
 	reg        pend_rd_bank;
@@ -249,6 +362,7 @@ module kv260_ascal #(
 		if (rst_out) begin
 			toggle_sync    <= 2'd0;
 			toggle_prev    <= 1'b0;
+			toggle_pend    <= 1'b0;
 			out_x_d        <= 12'd0;
 			out_y_d        <= 12'd0;
 			pend_rd_bank   <= 1'b0;
@@ -293,8 +407,13 @@ module kv260_ascal #(
 			toggle_sync <= {toggle_sync[0], cdc_frame_toggle};
 			toggle_prev <= toggle_sync[1];
 
-			// Detect new completed frame from clk_video domain
+			// Latch completed-frame toggle; wait until async pixel FIFO drains into URAM
 			if (toggle_prev != toggle_sync[1]) begin
+				toggle_pend <= 1'b1;
+			end
+
+			if (toggle_pend && fifo_empty && !uram_we) begin
+				toggle_pend    <= 1'b0;
 				pend_rd_bank   <= cdc_rd_bank;
 				pend_fb_rd_idx <= cdc_rd_idx;
 
@@ -327,13 +446,11 @@ module kv260_ascal #(
 						div_quot   <= 32'd0;
 						div_cnt    <= 6'd32;
 						if (lhs_ar >= rhs_ar) begin
-							// Pillarbox: vp_h = out_h, vp_w = (out_h * div_eff_arx) / div_eff_ary
 							div_pillar <= 1'b1;
 							div_num    <= {7'd0, rhs_ar};
 							div_den    <= (div_eff_ary == 13'd0) ? 32'd1 : {19'd0, div_eff_ary};
 							pend_vp_h  <= lat_out_h;
 						end else begin
-							// Letterbox: vp_w = out_w, vp_h = (out_w * div_eff_ary) / div_eff_arx
 							div_pillar <= 1'b0;
 							div_num    <= {7'd0, lhs_ar};
 							div_den    <= (div_eff_arx == 13'd0) ? 32'd1 : {19'd0, div_eff_arx};
@@ -409,7 +526,7 @@ module kv260_ascal #(
 			endcase
 
 			// Tear-free atomic commit of bank, viewport, steps, and rotation at VBlank / frame-start
-			if (vblank_commit && div_state == DIV_IDLE && !recalc_req) begin
+			if (vblank_commit && div_state == DIV_IDLE && !recalc_req && !toggle_pend) begin
 				rd_bank    <= pend_rd_bank;
 				fb_rd_idx  <= pend_fb_rd_idx;
 				if (pend_cfg_ready) begin
@@ -429,7 +546,7 @@ module kv260_ascal #(
 	end
 
 	// =========================================================================
-	// 3. 6-Stage Pipelined Coordinate Mapping, TATE Rotation & SDP BRAM Readout
+	// 3. 6-Stage Pipelined Coordinate Mapping, TATE Rotation & SDP URAM Readout
 	//    Closes 148.5 MHz clk_out timing cleanly on XCK26 (-2LV).
 	// =========================================================================
 	wire in_vp_x = (out_x >= vp_x0) && (out_x < (vp_x0 + vp_w));
@@ -470,7 +587,7 @@ module kv260_ascal #(
 		end
 	end
 
-	// Stage 3: clamp + TATE rotation + linear BRAM address
+	// Stage 3a: clamp + TATE rotation + exact div3/mod3 packing lookup
 	wire [11:0] u_raw = u_prod_s2[27:16];
 	wire [11:0] v_raw = v_prod_s2[27:16];
 	wire [11:0] u_clamped = (u_raw >= eff_sw && eff_sw > 12'd0) ? (eff_sw - 12'd1) : u_raw;
@@ -498,10 +615,10 @@ module kv260_ascal #(
 		endcase
 	end
 
-	// Stage 3a: register clamped + TATE-rotated (sx, sy) to break DSP->LUT->DSP path
 	wire [11:0] sx_safe = (sx < FB_W_U12) ? sx : (FB_W_U12 - 12'd1);
 	wire [11:0] sy_safe = (sy < FB_H_U12) ? sy : (FB_H_U12 - 12'd1);
 
+	// Stage 3a: register clamped + TATE-rotated (sx, sy) cleanly in FFs (breaks DSP->LUT->DSP)
 	reg [11:0] sx_s3a, sy_s3a;
 	reg        de_s3a, in_vp_s3a, bank_s3a;
 	always @(posedge clk_out) begin
@@ -517,44 +634,54 @@ module kv260_ascal #(
 		end
 	end
 
-	// Stage 3b: DSP48E2 linear BRAM address (sy_s3a * FB_W + sx_s3a)
+	// Stage 3b: parallel LUT div3/mod3 on sx_s3a + DSP48E2 linear URAM word address
+	// Exact div3 & mod3 for 0..4095: q = (sx * 2731) >> 13, r = (sx + q) & 3
 	/* verilator lint_off UNUSEDSIGNAL */
-	wire [23:0] rd_addr_full = ({12'd0, sy_s3a} * {12'd0, FB_W_U12}) + {12'd0, sx_s3a};
+	(* use_dsp = "no" *) wire [24:0] sx_div3_prod = {13'd0, sx_s3a} * 25'd2731;
+	/* verilator lint_on UNUSEDSIGNAL */
+	wire [11:0] sx_div3 = sx_div3_prod[24:13];
+	wire [1:0]  sx_mod3 = sx_s3a[1:0] + sx_div3[1:0];
+
+	/* verilator lint_off UNUSEDSIGNAL */
+	wire [23:0] rd_addr_full = (bank_s3a ? BANK_WORDS_U24 : 24'd0) +
+	                           ({12'd0, sy_s3a} * {12'd0, ROW_WORDS_U12}) +
+	                           {12'd0, sx_div3};
 	/* verilator lint_on UNUSEDSIGNAL */
 
-	reg [FB_AW-1:0] rd_addr_s3;
-	reg             de_s3, in_vp_s3, bank_s3;
+	reg [URAM_AW-1:0] rd_addr_s3;
+	reg [1:0]         slot_s3;
+	reg               de_s3, in_vp_s3;
 	always @(posedge clk_out) begin
 		if (rst_out) begin
-			rd_addr_s3 <= {FB_AW{1'b0}};
-			de_s3 <= 1'b0; in_vp_s3 <= 1'b0; bank_s3 <= 1'b0;
+			rd_addr_s3 <= {URAM_AW{1'b0}}; slot_s3 <= 2'd0;
+			de_s3 <= 1'b0; in_vp_s3 <= 1'b0;
 		end else begin
-			rd_addr_s3 <= rd_addr_full[FB_AW-1:0];
+			rd_addr_s3 <= rd_addr_full[URAM_AW-1:0];
+			slot_s3    <= sx_mod3;
 			de_s3      <= de_s3a;
 			in_vp_s3   <= in_vp_s3a;
-			bank_s3    <= bank_s3a;
 		end
 	end
 
-	// Stage 4: Reset-free Simple Dual-Port BRAM synchronous read (infers RAMB36E2)
-	reg [23:0] fb0_q_s4, fb1_q_s4;
+	// Stage 4: Reset-free Simple Dual-Port UltraRAM Port B synchronous read
+	reg [71:0] fb_q_s4;
 	always @(posedge clk_out) begin
-		fb0_q_s4 <= fb_bank0[rd_addr_s3];
-		fb1_q_s4 <= fb_bank1[rd_addr_s3];
+		fb_q_s4 <= fb_uram[rd_addr_s3];
 	end
 
-	reg de_s4, in_vp_s4, bank_s4;
+	reg [1:0] slot_s4;
+	reg       de_s4, in_vp_s4;
 	always @(posedge clk_out) begin
 		if (rst_out) begin
-			de_s4 <= 1'b0; in_vp_s4 <= 1'b0; bank_s4 <= 1'b0;
+			slot_s4 <= 2'd0; de_s4 <= 1'b0; in_vp_s4 <= 1'b0;
 		end else begin
+			slot_s4  <= slot_s3;
 			de_s4    <= de_s3;
 			in_vp_s4 <= in_vp_s3;
-			bank_s4  <= bank_s3;
 		end
 	end
 
-	// Stage 5: Bank mux & viewport blanking output register
+	// Stage 5: 3-pixel slot mux & viewport blanking output register
 	always @(posedge clk_out) begin
 		if (rst_out) begin
 			out_r     <= 8'd0;
@@ -566,15 +693,23 @@ module kv260_ascal #(
 			out_valid <= de_s4;
 			out_in_vp <= in_vp_s4;
 			if (in_vp_s4) begin
-				if (!bank_s4) begin
-					out_r <= fb0_q_s4[23:16];
-					out_g <= fb0_q_s4[15:8];
-					out_b <= fb0_q_s4[7:0];
-				end else begin
-					out_r <= fb1_q_s4[23:16];
-					out_g <= fb1_q_s4[15:8];
-					out_b <= fb1_q_s4[7:0];
-				end
+				case (slot_s4)
+					2'd0: begin
+						out_r <= fb_q_s4[23:16];
+						out_g <= fb_q_s4[15:8];
+						out_b <= fb_q_s4[7:0];
+					end
+					2'd1: begin
+						out_r <= fb_q_s4[47:40];
+						out_g <= fb_q_s4[39:32];
+						out_b <= fb_q_s4[31:24];
+					end
+					default: begin
+						out_r <= fb_q_s4[71:64];
+						out_g <= fb_q_s4[63:56];
+						out_b <= fb_q_s4[55:48];
+					end
+				endcase
 			end else begin
 				out_r <= 8'd0;
 				out_g <= 8'd0;
@@ -584,3 +719,5 @@ module kv260_ascal #(
 	end
 
 endmodule
+
+

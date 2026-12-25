@@ -5,10 +5,14 @@
 #include "Vtb_ascal.h"
 #include "verilated.h"
 
+static void tick_out(Vtb_ascal *dut);
+
 static void tick_vid(Vtb_ascal *dut) {
     dut->clk_video = 0; dut->eval();
     dut->clk_video = 1; dut->eval();
     dut->clk_video = 0; dut->eval();
+    // On live silicon clk_out (148.5 MHz) runs continuously to drain the async pixel FIFO
+    tick_out(dut);
 }
 
 static void tick_out(Vtb_ascal *dut) {

@@ -4,7 +4,7 @@
 // Direct-mapped write-back on-chip BRAM L1 cache (default 64 KB: 1024 lines
 // x 64 bytes = 8 x 64-bit AXI4 beats per line) backed by a 64-bit AXI4 Master to
 // KV260 DDR4.
-//   - Synthesizes cleanly to 16x RAMB36E2 (8 byte-lane sync RAMs) + 1x RAMB18E2 (meta_ram)
+//   - Synthesizes cleanly to 2x URAM288 (DATA_RAM_STYLE="ultra", default) or 16x RAMB36E2 ("block") + 1x RAMB18E2 (meta_ram)
 //   - S_INIT clears meta_ram over CACHE_LINES cycles after reset (ready=0 during init)
 //   - Cache hit:  2-cycle deterministic pipelined BRAM latency (no comb tag->AXI path)
 //   - Cache miss: 8-beat AXI4 burst refill (+ dirty 8-beat write-back on eviction)
@@ -16,7 +16,10 @@ module kv260_sdram_bridge #(
 	parameter [31:0] APERTURE_MASK = 32'h01FF_FFFF,
 	parameter        CACHE_LINES = 1024,
 	parameter        INDEX_BITS  = 10,
-	parameter [3:0]  AXI_ID      = 4'h1
+	parameter [3:0]  AXI_ID         = 4'h1,
+	/* verilator lint_off UNUSEDPARAM */
+	parameter DATA_RAM_STYLE = "ultra"
+	/* verilator lint_on UNUSEDPARAM */
 ) (
 	input  wire        clk,
 	input  wire        rst,
@@ -116,17 +119,12 @@ module kv260_sdram_bridge #(
 	assign m_axi_arprot  = 3'b000;
 
 	// -------------------------------------------------------------------------
-	// Synchronous BRAM storage (NO async read, NO reset loop)
-	// 8 byte-lane RAMs -> Vivado infers RAMB36E2 cleanly
+	// Synchronous URAM288 / BRAM storage (NO async read, NO reset loop)
+	// Single 64-bit array with 8-bit byte write-enables (NO_CHANGE mode):
+	//   DATA_RAM_STYLE="ultra" -> infers 2x URAM288 (8192 x 64b)
+	//   DATA_RAM_STYLE="block" -> infers 16x RAMB36E2
 	// -------------------------------------------------------------------------
-	(* ram_style = "block" *) reg [7:0] data_ram_b0 [0 : DATA_DEPTH - 1];
-	(* ram_style = "block" *) reg [7:0] data_ram_b1 [0 : DATA_DEPTH - 1];
-	(* ram_style = "block" *) reg [7:0] data_ram_b2 [0 : DATA_DEPTH - 1];
-	(* ram_style = "block" *) reg [7:0] data_ram_b3 [0 : DATA_DEPTH - 1];
-	(* ram_style = "block" *) reg [7:0] data_ram_b4 [0 : DATA_DEPTH - 1];
-	(* ram_style = "block" *) reg [7:0] data_ram_b5 [0 : DATA_DEPTH - 1];
-	(* ram_style = "block" *) reg [7:0] data_ram_b6 [0 : DATA_DEPTH - 1];
-	(* ram_style = "block" *) reg [7:0] data_ram_b7 [0 : DATA_DEPTH - 1];
+	(* ram_style = DATA_RAM_STYLE *) reg [63:0] data_ram [0 : DATA_DEPTH - 1];
 
 	(* ram_style = "block" *) reg [META_WIDTH-1:0] meta_ram [0 : CACHE_LINES - 1];
 
@@ -286,22 +284,17 @@ module kv260_sdram_bridge #(
 		endcase
 	end
 
-	// Synchronous BRAM processes (no reset!)
+	// Synchronous URAM288/BRAM process (UG901 NO_CHANGE byte-write-enable template, no reset!)
+	integer b;
 	always @(posedge clk) begin
-		if (d_we[0]) data_ram_b0[d_addr] <= d_wdata[7:0];
-		if (d_we[1]) data_ram_b1[d_addr] <= d_wdata[15:8];
-		if (d_we[2]) data_ram_b2[d_addr] <= d_wdata[23:16];
-		if (d_we[3]) data_ram_b3[d_addr] <= d_wdata[31:24];
-		if (d_we[4]) data_ram_b4[d_addr] <= d_wdata[39:32];
-		if (d_we[5]) data_ram_b5[d_addr] <= d_wdata[47:40];
-		if (d_we[6]) data_ram_b6[d_addr] <= d_wdata[55:48];
-		if (d_we[7]) data_ram_b7[d_addr] <= d_wdata[63:56];
-		d_rdata <= {
-			data_ram_b7[d_addr], data_ram_b6[d_addr],
-			data_ram_b5[d_addr], data_ram_b4[d_addr],
-			data_ram_b3[d_addr], data_ram_b2[d_addr],
-			data_ram_b1[d_addr], data_ram_b0[d_addr]
-		};
+		if (|d_we) begin
+			for (b = 0; b < 8; b = b + 1) begin
+				if (d_we[b])
+					data_ram[d_addr][b*8 +: 8] <= d_wdata[b*8 +: 8];
+			end
+		end else begin
+			d_rdata <= data_ram[d_addr];
+		end
 	end
 
 	always @(posedge clk) begin
@@ -520,3 +513,5 @@ module kv260_sdram_bridge #(
 		end
 	end
 endmodule
+
+

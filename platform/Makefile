@@ -8,6 +8,7 @@ BUILD_DIR  := build-host
 AARCH_DIR  := build-aarch64
 MENU_SRCS  := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c src/fb_ui.c src/cheats.c
 WEBUI_SRCS := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c src/hps_io_host.c src/cdrom_cue.c
+DAEMON_SRCS := src/hps_io_host.c src/cdrom_cue.c src/input_map.c src/mister_ini.c
 
 .PHONY: all host aarch64 test clean
 
@@ -16,7 +17,7 @@ all: host aarch64
 $(BUILD_DIR) $(AARCH_DIR):
 	mkdir -p $@
 
-host: $(BUILD_DIR) $(BUILD_DIR)/kv260-menu $(BUILD_DIR)/kv260-tone $(BUILD_DIR)/kv260-webui $(BUILD_DIR)/kv260-lanlink
+host: $(BUILD_DIR) $(BUILD_DIR)/kv260-menu $(BUILD_DIR)/kv260-tone $(BUILD_DIR)/kv260-webui $(BUILD_DIR)/kv260-lanlink $(BUILD_DIR)/kv260-hps-daemon
 
 $(BUILD_DIR)/kv260-menu: src/kv260_menu.c $(MENU_SRCS) | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ src/kv260_menu.c $(MENU_SRCS)
@@ -30,7 +31,10 @@ $(BUILD_DIR)/kv260-webui: src/kv260_webui.c $(WEBUI_SRCS) | $(BUILD_DIR)
 $(BUILD_DIR)/kv260-lanlink: src/kv260_lanlink.c src/lanlink.c | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ src/kv260_lanlink.c src/lanlink.c
 
-aarch64: $(AARCH_DIR) $(AARCH_DIR)/kv260-menu $(AARCH_DIR)/kv260-tone $(AARCH_DIR)/kv260-webui $(AARCH_DIR)/kv260-lanlink
+$(BUILD_DIR)/kv260-hps-daemon: src/kv260_hps_daemon.c $(DAEMON_SRCS) | $(BUILD_DIR)
+	$(CC_HOST) $(CFLAGS) -o $@ src/kv260_hps_daemon.c $(DAEMON_SRCS)
+
+aarch64: $(AARCH_DIR) $(AARCH_DIR)/kv260-menu $(AARCH_DIR)/kv260-tone $(AARCH_DIR)/kv260-webui $(AARCH_DIR)/kv260-lanlink $(AARCH_DIR)/kv260-hps-daemon
 
 $(AARCH_DIR)/kv260-menu: src/kv260_menu.c $(MENU_SRCS) | $(AARCH_DIR)
 	$(CC_AARCH64) $(CFLAGS) -static -o $@ src/kv260_menu.c $(MENU_SRCS)
@@ -43,6 +47,9 @@ $(AARCH_DIR)/kv260-webui: src/kv260_webui.c $(WEBUI_SRCS) | $(AARCH_DIR)
 
 $(AARCH_DIR)/kv260-lanlink: src/kv260_lanlink.c src/lanlink.c | $(AARCH_DIR)
 	$(CC_AARCH64) $(CFLAGS) -static -o $@ src/kv260_lanlink.c src/lanlink.c
+
+$(AARCH_DIR)/kv260-hps-daemon: src/kv260_hps_daemon.c $(DAEMON_SRCS) | $(AARCH_DIR)
+	$(CC_AARCH64) $(CFLAGS) -static -o $@ src/kv260_hps_daemon.c $(DAEMON_SRCS)
 
 $(BUILD_DIR)/test_mister_ini: tests/test_mister_ini.c src/mister_ini.c | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ tests/test_mister_ini.c src/mister_ini.c
@@ -90,6 +97,7 @@ test: host $(BUILD_DIR)/test_mister_ini $(BUILD_DIR)/test_core_manifest $(BUILD_
 	./$(BUILD_DIR)/test_hps_io_host
 	./$(BUILD_DIR)/test_cdrom_cue
 	sh ./tests/test_webui.sh
+	./$(BUILD_DIR)/kv260-hps-daemon --dry-run --once --core template
 
 clean:
 	rm -rf $(BUILD_DIR) $(AARCH_DIR)

@@ -1,0 +1,24 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    fragment@0 {
+        target = <&fpga_full>;
+        __overlay__ {
+            #address-cells = <2>;
+            #size-cells = <2>;
+            firmware-name = "mister-template/mister_template_kv260.bit.bin";
+            resets = <&zynqmp_reset 116>, <&zynqmp_reset 117>,
+                     <&zynqmp_reset 118>, <&zynqmp_reset 119>;
+
+            mister_template_ctrl: mister_template_ctrl@80000000 {
+                compatible = "generic-uio";
+                reg = <0x0 0x80000000 0x0 0x4000>;
+                clocks = <&zynqmp_clk 71>, <&zynqmp_clk 72>;
+                clock-names = "pl0_ref", "pl1_ref";
+                assigned-clocks = <&zynqmp_clk 72>;
+                assigned-clock-rates = <148500000>;
+            };
+        };
+    };
+};
