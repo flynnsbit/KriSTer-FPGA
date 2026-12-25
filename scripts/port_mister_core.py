@@ -156,12 +156,12 @@ def solve_mmcm(freqs, clkin_mhz=50.0):
         pfd = clkin_mhz / d
         if pfd < 10.0 or pfd > 450.0:
             continue
-        m_min = max(16, int(math.ceil(800.0 / pfd * 8)))
+        m_min = max(16, int(math.ceil(850.0 / pfd * 8)))
         m_max = min(1024, int(math.floor(1600.0 / pfd * 8)))
         for m8 in range(m_min, m_max + 1):
             mult_f = m8 / 8.0
             vco = pfd * mult_f
-            if vco < 800.0 or vco > 1600.0:
+            if vco < 850.0 or vco > 1600.0:
                 continue
             div0 = max(2.0, min(128.0, round((vco / f0) * 8.0) / 8.0))
             err = abs((vco / div0) - f0) / f0
@@ -269,9 +269,11 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
         if nm:
             port_names.add(nm.group(1))
             port_widths[nm.group(1)] = int(wm.group(1)) + 1 if wm else 1
-    injected = (port_body.rstrip()
-        + ",\n\tinput  kv260_hps_pkg::kv260_hps_to_core_t kv260_hps_in"
-        + ",\n\toutput kv260_hps_pkg::kv260_core_to_hps_t kv260_hps_out\n")
+    # Promote output [6:0] USER_OUT (and similar procedurally-assigned emu outputs) to output logic
+    port_body_fixed = re.sub(r"(\boutput\s+)(?!reg\b|logic\b|wire\b)((?:signed\s+)?(?:\[[^\]]+\]\s*)?)(USER_OUT|LED_USER|LED_DISK|LED_POWER|VIDEO_ARX|VIDEO_ARY|AUDIO_L|AUDIO_R)\b", r"\1logic \2\3", port_body)
+    injected = (port_body_fixed.rstrip()
+        + "\n\t, input  kv260_hps_pkg::kv260_hps_to_core_t kv260_hps_in"
+        + "\n\t, output kv260_hps_pkg::kv260_core_to_hps_t kv260_hps_out\n")
     patched = txt[:mod_m.start(2)] + injected + txt[mod_m.end(2):]
     hps_inst_re = re.compile(r"(\bhps_io\b\s*(?:#\s*\([^;]*?\))?\s+[A-Za-z_][A-Za-z0-9_]*\s*\()", re.S)
     patched, n_sub = hps_inst_re.subn(r"\1\n\t.kv260_hps_in(kv260_hps_in),\n\t.kv260_hps_out(kv260_hps_out),\n", patched, count=1)
@@ -296,6 +298,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
     reg_decl_re = re.compile(r"^\s*(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?)*)\s*;\s*(?://.*)?$")
     wire_decl_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)(\s*;\s*(?://.*)?)$")
     blk_depth = 0
+    wire_promoted = False
     for ln in body.splitlines():
         nc = re.sub(r"//.*", "", ln)
         n_beg = len(re.findall(r"\bbegin\b", nc))
@@ -305,6 +308,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
             wnames = [w.strip() for w in wm.group(3).split(",")]
             if any(w in proc_assigned for w in wnames):
                 ln = wm.group(1) + "logic" + wm.group(2) + wm.group(3) + wm.group(4)
+                wire_promoted = True
         if lp_re.match(ln):
             hoisted_lp.append(ln.strip())
             continue
@@ -318,8 +322,9 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
         seen_text += "\n" + ln
         blk_depth = max(0, blk_depth + n_beg - n_end)
     hoisted = hoisted_lp + hoisted_reg
-    if hoisted:
-        patched = patched[:body_start] + "\n// Auto-hoisted late localparam/reg decls for Vivado SV\n" + "\n".join(hoisted) + "\n" + "\n".join(new_lines) + patched[body_end:]
+    if hoisted or wire_promoted:
+        hdr = ("\n// Auto-hoisted late localparam/reg decls for Vivado SV\n" + "\n".join(hoisted) + "\n") if hoisted else "\n"
+        patched = patched[:body_start] + hdr + "\n".join(new_lines) + patched[body_end:]
     emu_out = os.path.join(out_dir, "emu_patched.sv")
     open(emu_out, "w").write(patched)
     has_ddram = "DDRAM_CLK" in port_names
@@ -552,6 +557,100 @@ enabled=1
 """
     open(out_path, "w").write(txt)
 
+
+def patch_upstream_sv(vtxt, is_v):
+    vnew = vtxt
+    changed = False
+    nettype_re = re.compile(r"^(\s*)`default_nettype\s+none\b", re.M)
+    if nettype_re.search(vnew):
+        vnew = nettype_re.sub(r"\1// default_nettype none (disabled for Vivado)", vnew)
+        changed = True
+    if is_v and re.search(r"\.do\s*\(", vnew):
+        vnew = re.sub(r"\.do(\s*\()", r".\\do \1", vnew)
+        changed = True
+    # dkong: wrap real cast in $rtoi(...)
+    rtoi_re = re.compile(r"(\([^)\n]+\)'\()([^)\n]*FRACTION[^)\n]*)(\))")
+    if rtoi_re.search(vnew) and "$rtoi(" not in vnew:
+        vnew = rtoi_re.sub(r"\1$rtoi(\2)\3", vnew)
+        changed = True
+    # nes: inject import regs_savestates::*; when SSREG_INDEX_ is used unqualified
+    if ("SSREG_INDEX_" in vnew and "package regs_savestates" not in vnew
+            and "import regs_savestates" not in vnew and "regs_savestates::" not in vnew):
+        vnew = re.sub(r"^(\s*module\s+)", r"import regs_savestates::*;\n\1", vnew, count=1, flags=re.M)
+        changed = True
+    # frogger: procedural assignment to inout SDRAM_DQ -> internal reg + continuous assign
+    if re.search(r"\binout\b[^;\n]*\bSDRAM_DQ\b", vnew) and re.search(r"\bSDRAM_DQ\s*(?:\}\s*)?<=", vnew):
+        mod_hdr = re.search(r"\bmodule\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:#\s*\([^;]*?\))?\s*\([^;]*?\)\s*;", vnew, re.S)
+        if mod_hdr:
+            ins = "\nreg [15:0] kv260_sdram_dq_out;\nreg kv260_sdram_dq_oe;\nassign SDRAM_DQ = kv260_sdram_dq_oe ? kv260_sdram_dq_out : 16'hZZZZ;\n"
+            vnew = vnew[:mod_hdr.end()] + ins + vnew[mod_hdr.end():]
+            vnew = re.sub(r"\bSDRAM_DQ\s*<=\s*(?:16'[bBhH][zZ_]+|'[zZ])\s*;", "kv260_sdram_dq_oe <= 1'b0;", vnew)
+            vnew = re.sub(r"\{([^}]+),\s*SDRAM_DQ\s*\}\s*<=\s*\{([^,]+),\s*([^}]+)\}\s*;", r"begin {\1} <= \2; kv260_sdram_dq_out <= \3; kv260_sdram_dq_oe <= 1'b1; end", vnew)
+            vnew = re.sub(r"\bSDRAM_DQ\s*<=\s*([^;]+);", r"begin kv260_sdram_dq_out <= \1; kv260_sdram_dq_oe <= 1'b1; end", vnew)
+            changed = True
+    # General SV promoter: promote procedurally-assigned output/wire to logic (SV + SV-promoted .v)
+    v_no_cmt = re.sub(r"//.*", "", vnew)
+    v_no_esc = re.sub(r"\\do\s", "", v_no_cmt)
+    if (not is_v) or (not re.search(r"\bdo\b", v_no_esc)):
+        proc_assigned = set()
+        for ln in vnew.splitlines():
+            s = re.sub(r"//.*", "", ln).strip()
+            if not s or s.startswith(("assign ", "wire ", "reg ", "logic ", "localparam ", "parameter ", "output ", "input ", "inout ", "module ")):
+                continue
+            for am in re.finditer(r"(?:^|[;:])\s*(?:else\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]+\]\s*)?(?:<=|=(?!=))", s):
+                proc_assigned.add(am.group(1))
+        if proc_assigned:
+            out_re = re.compile(r"^(\s*output\s+)(?!reg\b|logic\b|wire\b|signed\s+reg\b|signed\s+logic\b)((?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*)(\s*(?:,|\)|;)?\s*(?://.*)?)$")
+            wire_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)(\s*;\s*(?://.*)?)$")
+            out_lines = []
+            for ln in vnew.splitlines():
+                om = out_re.match(ln)
+                if om and om.group(3) in proc_assigned:
+                    ln = om.group(1) + "logic " + om.group(2) + om.group(3) + om.group(4)
+                    changed = True
+                else:
+                    wm = wire_re.match(ln)
+                    if wm:
+                        wnames = [w.strip() for w in wm.group(3).split(",")]
+                        if any(w in proc_assigned for w in wnames):
+                            ln = wm.group(1) + "logic" + wm.group(2) + wm.group(3) + wm.group(4)
+                            changed = True
+                out_lines.append(ln)
+            vnew = "\n".join(out_lines) + ("\n" if vnew.endswith("\n") else "")
+    return vnew, changed
+
+def patch_upstream_vhd(vtxt):
+    vnew = vtxt
+    changed = False
+    vhdl_inst_re = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*)(work\.[A-Za-z_][A-Za-z0-9_]*\b)", re.M)
+    if vhdl_inst_re.search(vnew):
+        vnew = vhdl_inst_re.sub(r"\1entity \2", vnew)
+        changed = True
+    # robotron hc55564.vhd: VHDL slice of unsigned(std_logic_vector(resize(...)))(9 downto 4)
+    vhd_slice_re = re.compile(r"unsigned\(\s*std_logic_vector\(\s*(resize\([^;]+?\))\s*\)\s*\)\(\s*9\s+downto\s+4\s*\)", re.S)
+    if vhd_slice_re.search(vnew):
+        vnew = vhd_slice_re.sub(r"resize(shift_right(unsigned(std_logic_vector(\1)), 4), 6)", vnew)
+        changed = True
+    # galaga.vhd: VHDL '&' has higher precedence than 'xor' -> parenthesize 2-bit xor
+    galaga_xor_re = re.compile(r"unsigned\(('\d')\s*&\s*\((hcnt\(1 downto 0\))\)\s+xor\s+\((flip_hs\s*&\s*flip_hs)\)\)")
+    if galaga_xor_re.search(vnew):
+        vnew = galaga_xor_re.sub(r"unsigned(\1 & ((\2) xor (\3)))", vnew)
+        changed = True
+    # T80.vhd: 9-bit ioq and 4-bit x"7" width mismatch in Vivado VHDL
+    if 'ioq and x"7"' in vnew:
+        vnew = vnew.replace('ioq and x"7"', 'ioq and "000000111"')
+        changed = True
+    # frogger scramble_video.vhd: move entity/architecture MC_STARS before SCRAMBLE_VIDEO if forward-referenced
+    if "entity work.MC_STARS" in vnew and "entity MC_STARS is" in vnew:
+        mc_idx = vnew.find("entity MC_STARS is")
+        sv_idx = vnew.find("entity SCRAMBLE_VIDEO is")
+        if 0 <= sv_idx < mc_idx:
+            # Find library header just before entity MC_STARS (if any) or move from entity MC_STARS to EOF
+            blk = vnew[mc_idx:]
+            vnew = vnew[:sv_idx] + blk + "\n" + vnew[sv_idx:mc_idx]
+            changed = True
+    return vnew, changed
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--core", required=True)
@@ -570,31 +669,21 @@ def main():
     files, macros, inc_dirs = parse_qsf_and_qip(qsf, args.repo)
     emu_path = find_emu_file(files, args.repo)
     files = [(k, p) for (k, p) in files if os.path.abspath(p) != os.path.abspath(emu_path)]
-    # Patch Quartus-style VHDL instantiations ("u_x : work.Foo" -> "u_x : entity work.Foo")
-    # and neutralize Quartus-permissive `default_nettype none in upstream Verilog/SV files
-    vhdl_inst_re = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*)(work\.[A-Za-z_][A-Za-z0-9_]*\b)", re.M)
-    nettype_re = re.compile(r"^(\s*)`default_nettype\s+none\b", re.M)
+    # Patch Quartus-permissive VHDL/SV/V idioms for Vivado 2024.1
     patched_files = []
     for idx, (k, p) in enumerate(files):
         pl = p.lower()
         if pl.endswith((".vhd", ".vhdl")):
             vtxt = open(p, "r", errors="ignore").read()
-            if vhdl_inst_re.search(vtxt):
-                vnew = vhdl_inst_re.sub(r"\1entity \2", vtxt)
+            vnew, changed = patch_upstream_vhd(vtxt)
+            if changed:
                 out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
                 open(out_v, "w").write(vnew)
                 patched_files.append((k, out_v))
                 continue
         elif pl.endswith((".v", ".sv")):
             vtxt = open(p, "r", errors="ignore").read()
-            vnew = vtxt
-            changed = False
-            if nettype_re.search(vnew):
-                vnew = nettype_re.sub(r"\1// default_nettype none (disabled for Vivado)", vnew)
-                changed = True
-            if pl.endswith(".v") and re.search(r"\.do\s*\(", vnew):
-                vnew = re.sub(r"\.do(\s*\()", r".\\do \1", vnew)
-                changed = True
+            vnew, changed = patch_upstream_sv(vtxt, pl.endswith(".v"))
             if changed:
                 out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
                 open(out_v, "w").write(vnew)

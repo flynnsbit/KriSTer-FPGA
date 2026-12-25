@@ -75,6 +75,8 @@ module hps_io #(
 ) (
 	input  wire        clk_sys,
 	inout  wire [48:0] HPS_BUS,
+	input  wire [8191:0] conf_str = 0,
+	output wire [15:0] sdram_sz,
 
 	// KV260 direct unpacked HPS bridge (injected by scripts/port_mister_core.py)
 	input  kv260_hps_pkg::kv260_hps_to_core_t kv260_hps_in,
@@ -213,6 +215,7 @@ module hps_io #(
 	end
 	wire ioctl_wr_pulse = wr_s1 & ~wr_s2;
 
+	assign sdram_sz = 16'd0;
 	assign buttons            = 2'b00;
 	assign forced_scandoubler = 1'b0;
 	assign direct_video       = 1'b0;
@@ -567,6 +570,62 @@ module arcade_video #(
 			VGA_DE <= ~(HBlank | VBlank);
 		end
 	end
+endmodule
+
+
+module arcade_rotate_fx #(
+	parameter int WIDTH  = 320,
+	parameter int HEIGHT = 240,
+	parameter int DW     = 12,
+	parameter int CCW    = 0
+) (
+	input  wire          clk_video,
+	input  wire          ce_pix,
+	input  wire [DW-1:0] RGB_in,
+	input  wire          HBlank,
+	input  wire          VBlank,
+	input  wire          HSync,
+	input  wire          VSync,
+	output wire          VGA_CLK,
+	output wire          VGA_CE,
+	output wire [7:0]    VGA_R,
+	output wire [7:0]    VGA_G,
+	output wire [7:0]    VGA_B,
+	output wire          VGA_HS,
+	output wire          VGA_VS,
+	output wire          VGA_DE,
+	output wire          HDMI_CLK,
+	output wire          HDMI_CE,
+	output wire [7:0]    HDMI_R,
+	output wire [7:0]    HDMI_G,
+	output wire [7:0]    HDMI_B,
+	output wire          HDMI_HS,
+	output wire          HDMI_VS,
+	output wire          HDMI_DE,
+	output wire [1:0]    HDMI_SL,
+	input  wire [2:0]    fx,
+	input  wire          forced_scandoubler,
+	input  wire          no_rotate
+);
+	wire [1:0] vga_sl_unused;
+	arcade_video #(.WIDTH(WIDTH), .DW(DW), .GAMMA(0)) u_av (
+		.clk_video(clk_video), .ce_pix(ce_pix), .RGB_in(RGB_in),
+		.HBlank(HBlank), .VBlank(VBlank), .HSync(HSync), .VSync(VSync),
+		.CLK_VIDEO(VGA_CLK), .CE_PIXEL(VGA_CE),
+		.VGA_R(VGA_R), .VGA_G(VGA_G), .VGA_B(VGA_B),
+		.VGA_HS(VGA_HS), .VGA_VS(VGA_VS), .VGA_DE(VGA_DE), .VGA_SL(vga_sl_unused),
+		.fx(fx), .forced_scandoubler(forced_scandoubler),
+		.no_rotate(no_rotate), .rotate_ccw(CCW != 0), .gamma_bus(22'd0)
+	);
+	assign HDMI_CLK = VGA_CLK;
+	assign HDMI_CE  = VGA_CE;
+	assign HDMI_R   = VGA_R;
+	assign HDMI_G   = VGA_G;
+	assign HDMI_B   = VGA_B;
+	assign HDMI_HS  = VGA_HS;
+	assign HDMI_VS  = VGA_VS;
+	assign HDMI_DE  = VGA_DE;
+	assign HDMI_SL  = 2'b00;
 endmodule
 
 module screen_rotate (
