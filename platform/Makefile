@@ -71,7 +71,13 @@ $(BUILD_DIR)/test_rewind_ring: tests/test_rewind_ring.c src/rewind_ring.c | $(BU
 $(BUILD_DIR)/test_lanlink: tests/test_lanlink.c src/lanlink.c | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ tests/test_lanlink.c src/lanlink.c
 
-test: host $(BUILD_DIR)/test_mister_ini $(BUILD_DIR)/test_core_manifest $(BUILD_DIR)/test_input_map $(BUILD_DIR)/test_cheats $(BUILD_DIR)/test_conf_str $(BUILD_DIR)/test_hw_telemetry $(BUILD_DIR)/test_savestate $(BUILD_DIR)/test_rewind_ring $(BUILD_DIR)/test_lanlink
+$(BUILD_DIR)/test_hps_io_host: tests/test_hps_io_host.c src/hps_io_host.c | $(BUILD_DIR)
+	$(CC_HOST) $(CFLAGS) -o $@ tests/test_hps_io_host.c src/hps_io_host.c
+
+$(BUILD_DIR)/test_cdrom_cue: tests/test_cdrom_cue.c src/cdrom_cue.c | $(BUILD_DIR)
+	$(CC_HOST) $(CFLAGS) -o $@ tests/test_cdrom_cue.c src/cdrom_cue.c
+
+test: host $(BUILD_DIR)/test_mister_ini $(BUILD_DIR)/test_core_manifest $(BUILD_DIR)/test_input_map $(BUILD_DIR)/test_cheats $(BUILD_DIR)/test_conf_str $(BUILD_DIR)/test_hw_telemetry $(BUILD_DIR)/test_savestate $(BUILD_DIR)/test_rewind_ring $(BUILD_DIR)/test_lanlink $(BUILD_DIR)/test_hps_io_host $(BUILD_DIR)/test_cdrom_cue
 	./$(BUILD_DIR)/test_mister_ini
 	./$(BUILD_DIR)/test_core_manifest
 	./$(BUILD_DIR)/test_input_map
@@ -81,6 +87,8 @@ test: host $(BUILD_DIR)/test_mister_ini $(BUILD_DIR)/test_core_manifest $(BUILD_
 	./$(BUILD_DIR)/test_savestate
 	./$(BUILD_DIR)/test_rewind_ring
 	./$(BUILD_DIR)/test_lanlink
+	./$(BUILD_DIR)/test_hps_io_host
+	./$(BUILD_DIR)/test_cdrom_cue
 	sh ./tests/test_webui.sh
 
 clean:
