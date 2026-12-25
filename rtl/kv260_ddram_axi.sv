@@ -1,3 +1,4 @@
+`timescale 1ns / 1ps
 // kv260_ddram_axi.sv - MiSTer DDRAM (64-bit burst) -> AXI4 Master bridge for KV260 DDR4.
 //
 // Translates the exact MiSTer DDRAM interface (Avalon-MM 64-bit burst) to a

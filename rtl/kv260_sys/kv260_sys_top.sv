@@ -1,0 +1,743 @@
+`timescale 1ns / 1ps
+// kv260_sys_top.sv - Drop-in Template_MiSTer top-level wrapper for Xilinx Kria KV260.
+//
+// Connects ZynqMP PS AXI4-Lite (16 KB) & HP AXI4 DDR4 masters to:
+//   - kv260_hps_io v2       (AXI-Lite 0x0000..0x0FFF)
+//   - kv260_gamma_lut       (AXI-Lite 0x1000..0x10FF)
+//   - Platform video/audio  (AXI-Lite 0x2000..0x20FF: CRT, OSD, Audio LPF, ascal rotate)
+//   - kv260_ddram_axi       (HP0 64-bit AXI4 Master -> MiSTer DDRAM_*)
+//   - kv260_sdram_bridge    (HP1 64-bit AXI4 Master -> MiSTer SDRAM_* 1-cycle L1 cache)
+//   - kv260_ascal           (CLK_VIDEO/CE_PIXEL CDC + TATE 90/270 + AR pillarbox/letterbox)
+//   - kv260_crt_filter      (scanline / aperture grille / slot mask)
+//   - kv260_osd_overlay     (40x16 hardware OSD overlay)
+//   - kv260_audio_lpf       (48 kHz 2-pole IIR LPF + gain/mono/mute)
+//   - Standard MiSTer 'emu' module instantiated directly!
+
+module kv260_sys_top #(
+	parameter int FB_W = 640,
+	parameter int FB_H = 480
+) (
+	// Clocks & Resets
+	input  wire        clk_sys,         // 50 MHz system/AXI-Lite clock (drives emu CLK_50M)
+	input  wire        rst_sys,
+	input  wire        clk_dp,          // DisplayPort / HDMI pixel clock
+	input  wire        rst_dp,
+	input  wire        aud_sample_en,   // 48 kHz audio sample strobe in clk_sys domain
+
+	// ZynqMP PS AXI4-Lite Slave (14-bit byte address = 16 KB window)
+	input  wire [13:0] s_axi_awaddr,
+	input  wire        s_axi_awvalid,
+	output wire        s_axi_awready,
+	input  wire [31:0] s_axi_wdata,
+	input  wire [3:0]  s_axi_wstrb,
+	input  wire        s_axi_wvalid,
+	output wire        s_axi_wready,
+	output wire [1:0]  s_axi_bresp,
+	output wire        s_axi_bvalid,
+	input  wire        s_axi_bready,
+	input  wire [13:0] s_axi_araddr,
+	input  wire        s_axi_arvalid,
+	output wire        s_axi_arready,
+	output wire [31:0] s_axi_rdata,
+	output wire [1:0]  s_axi_rresp,
+	output wire        s_axi_rvalid,
+	input  wire        s_axi_rready,
+
+	// HP0 64-bit AXI4 Master (DDRAM)
+	output wire [3:0]  m_axi_ddram_awid,
+	output wire [31:0] m_axi_ddram_awaddr,
+	output wire [7:0]  m_axi_ddram_awlen,
+	output wire [2:0]  m_axi_ddram_awsize,
+	output wire [1:0]  m_axi_ddram_awburst,
+	output wire        m_axi_ddram_awvalid,
+	input  wire        m_axi_ddram_awready,
+	output wire [63:0] m_axi_ddram_wdata,
+	output wire [7:0]  m_axi_ddram_wstrb,
+	output wire        m_axi_ddram_wlast,
+	output wire        m_axi_ddram_wvalid,
+	input  wire        m_axi_ddram_wready,
+	input  wire [3:0]  m_axi_ddram_bid,
+	input  wire [1:0]  m_axi_ddram_bresp,
+	input  wire        m_axi_ddram_bvalid,
+	output wire        m_axi_ddram_bready,
+	output wire [3:0]  m_axi_ddram_arid,
+	output wire [31:0] m_axi_ddram_araddr,
+	output wire [7:0]  m_axi_ddram_arlen,
+	output wire [2:0]  m_axi_ddram_arsize,
+	output wire [1:0]  m_axi_ddram_arburst,
+	output wire        m_axi_ddram_arvalid,
+	input  wire        m_axi_ddram_arready,
+	input  wire [3:0]  m_axi_ddram_rid,
+	input  wire [1:0]  m_axi_ddram_rresp,
+	input  wire [63:0] m_axi_ddram_rdata,
+	input  wire        m_axi_ddram_rlast,
+	input  wire        m_axi_ddram_rvalid,
+	output wire        m_axi_ddram_rready,
+
+	// HP1 64-bit AXI4 Master (SDRAM L1 cache bridge)
+	output wire [3:0]  m_axi_sdram_awid,
+	output wire [31:0] m_axi_sdram_awaddr,
+	output wire [7:0]  m_axi_sdram_awlen,
+	output wire [2:0]  m_axi_sdram_awsize,
+	output wire [1:0]  m_axi_sdram_awburst,
+	output wire        m_axi_sdram_awvalid,
+	input  wire        m_axi_sdram_awready,
+	output wire [63:0] m_axi_sdram_wdata,
+	output wire [7:0]  m_axi_sdram_wstrb,
+	output wire        m_axi_sdram_wlast,
+	output wire        m_axi_sdram_wvalid,
+	input  wire        m_axi_sdram_wready,
+	input  wire [3:0]  m_axi_sdram_bid,
+	input  wire [1:0]  m_axi_sdram_bresp,
+	input  wire        m_axi_sdram_bvalid,
+	output wire        m_axi_sdram_bready,
+	output wire [3:0]  m_axi_sdram_arid,
+	output wire [31:0] m_axi_sdram_araddr,
+	output wire [7:0]  m_axi_sdram_arlen,
+	output wire [2:0]  m_axi_sdram_arsize,
+	output wire [1:0]  m_axi_sdram_arburst,
+	output wire        m_axi_sdram_arvalid,
+	input  wire        m_axi_sdram_arready,
+	input  wire [3:0]  m_axi_sdram_rid,
+	input  wire [1:0]  m_axi_sdram_rresp,
+	input  wire [63:0] m_axi_sdram_rdata,
+	input  wire        m_axi_sdram_rlast,
+	input  wire        m_axi_sdram_rvalid,
+	output wire        m_axi_sdram_rready,
+
+	// DisplayPort / HDMI live raster timing in (clk_dp domain)
+	input  wire [11:0] dp_out_w,
+	input  wire [11:0] dp_out_h,
+	input  wire [11:0] dp_hcnt,
+	input  wire [10:0] dp_vcnt,
+	input  wire        dp_de,
+	input  wire        dp_h_last,
+	input  wire        dp_v_last,
+
+	// DisplayPort / HDMI live RGB888 video out (clk_dp domain)
+	output wire [7:0]  dp_r,
+	output wire [7:0]  dp_g,
+	output wire [7:0]  dp_b,
+	output wire        dp_valid,
+	output wire        ascal_cfg_ready,
+
+	// DisplayPort / HDMI 48 kHz filtered stereo audio out (clk_sys domain)
+	output wire        aud_out_valid,
+	output wire signed [15:0] aud_out_l,
+	output wire signed [15:0] aud_out_r,
+
+	// Core self-test / diagnostic visibility
+	output wire [31:0] emu_diag
+);
+
+	// =========================================================================
+	// 1. AXI4-Lite 3-way address decoder (0x0000 hps_io, 0x1000 gamma, 0x2000 sys)
+	// =========================================================================
+	wire wr_sel_hps   = (s_axi_awaddr[13:12] == 2'b00);
+	wire wr_sel_gamma = (s_axi_awaddr[13:12] == 2'b01);
+	wire wr_sel_sys   = (s_axi_awaddr[13:12] == 2'b10);
+
+	wire rd_sel_hps   = (s_axi_araddr[13:12] == 2'b00);
+	wire rd_sel_gamma = (s_axi_araddr[13:12] == 2'b01);
+	wire rd_sel_sys   = (s_axi_araddr[13:12] == 2'b10);
+
+	// Track active write/read slave so B/R responses route back cleanly
+	reg [1:0] wr_active_sel;
+	reg [1:0] rd_active_sel;
+
+	wire        hps_awready, hps_wready, hps_bvalid, hps_arready, hps_rvalid;
+	wire [1:0]  hps_bresp, hps_rresp;
+	wire [31:0] hps_rdata;
+
+	wire        gam_awready, gam_wready, gam_bvalid, gam_arready, gam_rvalid;
+	wire [1:0]  gam_bresp, gam_rresp;
+	wire [31:0] gam_rdata;
+
+	reg         sys_awready, sys_wready, sys_bvalid, sys_arready, sys_rvalid;
+	reg  [31:0] sys_rdata;
+
+	always @(posedge clk_sys) begin
+		if (rst_sys) begin
+			wr_active_sel <= 2'b00;
+			rd_active_sel <= 2'b00;
+		end else begin
+			if (s_axi_awvalid && !s_axi_bvalid)
+				wr_active_sel <= s_axi_awaddr[13:12];
+			if (s_axi_arvalid && !s_axi_rvalid)
+				rd_active_sel <= s_axi_araddr[13:12];
+		end
+	end
+
+	assign s_axi_awready = wr_sel_hps ? hps_awready : (wr_sel_gamma ? gam_awready : sys_awready);
+	assign s_axi_wready  = wr_sel_hps ? hps_wready  : (wr_sel_gamma ? gam_wready  : sys_wready);
+	assign s_axi_bvalid  = (wr_active_sel == 2'b00) ? hps_bvalid :
+	                       (wr_active_sel == 2'b01) ? gam_bvalid : sys_bvalid;
+	assign s_axi_bresp   = (wr_active_sel == 2'b00) ? hps_bresp  :
+	                       (wr_active_sel == 2'b01) ? gam_bresp  : 2'b00;
+
+	assign s_axi_arready = rd_sel_hps ? hps_arready : (rd_sel_gamma ? gam_arready : sys_arready);
+	assign s_axi_rvalid  = (rd_active_sel == 2'b00) ? hps_rvalid :
+	                       (rd_active_sel == 2'b01) ? gam_rvalid : sys_rvalid;
+	assign s_axi_rdata   = (rd_active_sel == 2'b00) ? hps_rdata  :
+	                       (rd_active_sel == 2'b01) ? gam_rdata  : sys_rdata;
+	assign s_axi_rresp   = (rd_active_sel == 2'b00) ? hps_rresp  :
+	                       (rd_active_sel == 2'b01) ? gam_rresp  : 2'b00;
+
+	// =========================================================================
+	// 2. Platform Control Registers (0x2000..0x20FF)
+	// =========================================================================
+	reg [7:0]  crt_ctrl_reg;
+	reg [7:0]  osd_ctrl_reg;
+	reg        osd_wr_en_reg;
+	reg [9:0]  osd_wr_addr_reg;
+	reg [15:0] osd_wr_data_reg;
+	reg [1:0]  aud_lpf_mode_reg;
+	reg        aud_mono_reg;
+	reg        aud_mute_reg;
+	reg [15:0] aud_vol_l_reg;
+	reg [15:0] aud_vol_r_reg;
+	reg [2:0]  ascal_ctrl_reg;
+
+	wire [11:0] ascal_meas_w, ascal_meas_h;
+
+	reg        sys_aw_seen, sys_w_seen;
+	reg [7:0]  sys_aw_addr_lat;
+	/* verilator lint_off UNUSEDSIGNAL */
+	reg [31:0] sys_w_data_lat;
+	/* verilator lint_on UNUSEDSIGNAL */
+
+	always @(posedge clk_sys) begin
+		if (rst_sys) begin
+			sys_awready      <= 1'b0;
+			sys_wready       <= 1'b0;
+			sys_bvalid       <= 1'b0;
+			sys_arready      <= 1'b0;
+			sys_rvalid       <= 1'b0;
+			sys_rdata        <= 32'd0;
+			sys_aw_seen      <= 1'b0;
+			sys_w_seen       <= 1'b0;
+			sys_aw_addr_lat  <= 8'd0;
+			sys_w_data_lat   <= 32'd0;
+			crt_ctrl_reg     <= 8'd0;
+			osd_ctrl_reg     <= 8'd0;
+			osd_wr_en_reg    <= 1'b0;
+			osd_wr_addr_reg  <= 10'd0;
+			osd_wr_data_reg  <= 16'd0;
+			aud_lpf_mode_reg <= 2'd0;
+			aud_mono_reg     <= 1'b0;
+			aud_mute_reg     <= 1'b0;
+			aud_vol_l_reg    <= 16'h8000; // Unity Q1.15
+			aud_vol_r_reg    <= 16'h8000;
+			ascal_ctrl_reg   <= 3'd0;
+		end else begin
+			osd_wr_en_reg <= 1'b0;
+			sys_awready   <= 1'b0;
+			sys_wready    <= 1'b0;
+			sys_arready   <= 1'b0;
+
+			if (wr_sel_sys && s_axi_awvalid && !sys_aw_seen && !sys_bvalid) begin
+				sys_awready     <= 1'b1;
+				sys_aw_seen     <= 1'b1;
+				sys_aw_addr_lat <= s_axi_awaddr[7:0];
+			end
+			if (wr_sel_sys && s_axi_wvalid && !sys_w_seen && !sys_bvalid) begin
+				sys_wready     <= 1'b1;
+				sys_w_seen     <= 1'b1;
+				sys_w_data_lat <= s_axi_wdata;
+			end
+			if (sys_aw_seen && sys_w_seen) begin
+				sys_aw_seen <= 1'b0;
+				sys_w_seen  <= 1'b0;
+				sys_bvalid  <= 1'b1;
+				case (sys_aw_addr_lat)
+					8'h00: crt_ctrl_reg <= sys_w_data_lat[7:0];
+					8'h04: osd_ctrl_reg <= sys_w_data_lat[7:0];
+					8'h08: begin
+						osd_wr_en_reg   <= 1'b1;
+						osd_wr_addr_reg <= sys_w_data_lat[9:0];
+						osd_wr_data_reg <= sys_w_data_lat[25:10];
+					end
+					8'h0C: begin
+						aud_lpf_mode_reg <= sys_w_data_lat[1:0];
+						aud_mono_reg     <= sys_w_data_lat[2];
+						aud_mute_reg     <= sys_w_data_lat[3];
+						if (sys_w_data_lat[15:8] != 8'd0)
+							aud_vol_l_reg <= {sys_w_data_lat[15:8], 8'h00};
+						if (sys_w_data_lat[23:16] != 8'd0)
+							aud_vol_r_reg <= {sys_w_data_lat[23:16], 8'h00};
+					end
+					8'h10: ascal_ctrl_reg <= sys_w_data_lat[2:0];
+					default: ;
+				endcase
+			end
+			if (sys_bvalid && s_axi_bready)
+				sys_bvalid <= 1'b0;
+
+			if (rd_sel_sys && s_axi_arvalid && !sys_rvalid) begin
+				sys_arready <= 1'b1;
+				sys_rvalid  <= 1'b1;
+				case (s_axi_araddr[7:0])
+					8'h00: sys_rdata <= {24'd0, crt_ctrl_reg};
+					8'h04: sys_rdata <= {24'd0, osd_ctrl_reg};
+					8'h0C: sys_rdata <= {8'd0, aud_vol_r_reg[15:8], aud_vol_l_reg[15:8], 4'd0, aud_mute_reg, aud_mono_reg, aud_lpf_mode_reg};
+					8'h10: sys_rdata <= {29'd0, ascal_ctrl_reg};
+					8'h14: sys_rdata <= {8'd0, ascal_meas_h, ascal_meas_w};
+					8'h18: sys_rdata <= emu_diag;
+					default: sys_rdata <= 32'h0;
+				endcase
+			end
+			if (sys_rvalid && s_axi_rready)
+				sys_rvalid <= 1'b0;
+		end
+	end
+
+	// =========================================================================
+	// 3. kv260_hps_io v2
+	// =========================================================================
+	/* verilator lint_off UNUSEDSIGNAL */
+	wire [63:0] hps_status;
+	wire [31:0] hps_joy0, hps_joy1, hps_joy2, hps_joy3;
+	wire [10:0] hps_ps2_key;
+	wire [24:0] hps_ps2_mouse;
+	wire        hps_ps2_mouse_strobe;
+	wire        hps_ioctl_download, hps_ioctl_wr;
+	wire [7:0]  hps_ioctl_index;
+	wire [26:0] hps_ioctl_addr;
+	wire [15:0] hps_ioctl_dout;
+	wire [3:0]  hps_img_mounted, hps_img_readonly, hps_sd_ack;
+	wire [63:0] hps_img_size;
+	wire [7:0]  hps_sd_buff_dout;
+	wire [64:0] hps_rtc;
+	wire [32:0] hps_timestamp;
+	wire [15:0] hps_jl0, hps_jl1, hps_jl2, hps_jl3;
+	wire [15:0] hps_jr0, hps_jr1, hps_jr2, hps_jr3;
+	wire [8:0]  hps_sp0, hps_sp1, hps_sp2, hps_sp3;
+	wire [7:0]  hps_pad0, hps_pad1, hps_pad2, hps_pad3;
+	wire [15:0] hps_lg_x, hps_lg_y;
+	wire [3:0]  hps_lg_trig;
+	wire        hps_uart_tx_ready, hps_uart_rx_valid;
+	wire [7:0]  hps_uart_rx_data;
+	wire        hps_bk_save_ack;
+	/* verilator lint_on UNUSEDSIGNAL */
+
+	kv260_hps_io u_hps_io (
+		.clk               (clk_sys),
+		.rst               (rst_sys),
+		.s_axi_awaddr      (s_axi_awaddr[11:0]),
+		.s_axi_awvalid     (wr_sel_hps & s_axi_awvalid),
+		.s_axi_awready     (hps_awready),
+		.s_axi_wdata       (s_axi_wdata),
+		.s_axi_wstrb       (s_axi_wstrb),
+		.s_axi_wvalid      (wr_sel_hps & s_axi_wvalid),
+		.s_axi_wready      (hps_wready),
+		.s_axi_bresp       (hps_bresp),
+		.s_axi_bvalid      (hps_bvalid),
+		.s_axi_bready      ((wr_active_sel == 2'b00) & s_axi_bready),
+		.s_axi_araddr      (s_axi_araddr[11:0]),
+		.s_axi_arvalid     (rd_sel_hps & s_axi_arvalid),
+		.s_axi_arready     (hps_arready),
+		.s_axi_rdata       (hps_rdata),
+		.s_axi_rresp       (hps_rresp),
+		.s_axi_rvalid      (hps_rvalid),
+		.s_axi_rready      ((rd_active_sel == 2'b00) & s_axi_rready),
+		.status            (hps_status),
+		.joystick_0        (hps_joy0),
+		.joystick_1        (hps_joy1),
+		.joystick_2        (hps_joy2),
+		.joystick_3        (hps_joy3),
+		.ps2_key           (hps_ps2_key),
+		.ps2_mouse         (hps_ps2_mouse),
+		.ps2_mouse_strobe  (hps_ps2_mouse_strobe),
+		.ioctl_download    (hps_ioctl_download),
+		.ioctl_index       (hps_ioctl_index),
+		.ioctl_addr        (hps_ioctl_addr),
+		.ioctl_dout        (hps_ioctl_dout),
+		.ioctl_wr          (hps_ioctl_wr),
+		.ioctl_wait        (1'b0),
+		.img_mounted       (hps_img_mounted),
+		.img_readonly      (hps_img_readonly),
+		.img_size          (hps_img_size),
+		.sd_lba_0          (32'd0),
+		.sd_lba_1          (32'd0),
+		.sd_lba_2          (32'd0),
+		.sd_lba_3          (32'd0),
+		.sd_rd             (4'd0),
+		.sd_wr             (4'd0),
+		.sd_ack            (hps_sd_ack),
+		.sd_buff_addr      (9'd0),
+		.sd_buff_din       (8'd0),
+		.sd_buff_wr        (1'b0),
+		.sd_buff_dout      (hps_sd_buff_dout),
+		.rtc               (hps_rtc),
+		.timestamp         (hps_timestamp),
+		.joystick_l_analog_0(hps_jl0),
+		.joystick_l_analog_1(hps_jl1),
+		.joystick_l_analog_2(hps_jl2),
+		.joystick_l_analog_3(hps_jl3),
+		.joystick_r_analog_0(hps_jr0),
+		.joystick_r_analog_1(hps_jr1),
+		.joystick_r_analog_2(hps_jr2),
+		.joystick_r_analog_3(hps_jr3),
+		.spinner_0         (hps_sp0),
+		.spinner_1         (hps_sp1),
+		.spinner_2         (hps_sp2),
+		.spinner_3         (hps_sp3),
+		.paddle_0          (hps_pad0),
+		.paddle_1          (hps_pad1),
+		.paddle_2          (hps_pad2),
+		.paddle_3          (hps_pad3),
+		.lightgun_x        (hps_lg_x),
+		.lightgun_y        (hps_lg_y),
+		.lightgun_trig     (hps_lg_trig),
+		.rumble            (4'd0),
+		.uart_tx_data      (8'd0),
+		.uart_tx_valid     (1'b0),
+		.uart_tx_ready     (hps_uart_tx_ready),
+		.uart_rx_data      (hps_uart_rx_data),
+		.uart_rx_valid     (hps_uart_rx_valid),
+		.uart_rx_ready     (1'b0),
+		.info_req          (1'b0),
+		.info_code         (8'd0),
+		.bk_dirty          (1'b0),
+		.bk_save_ack       (hps_bk_save_ack)
+	);
+
+	// =========================================================================
+	// 4. MiSTer DDRAM & SDRAM AXI4 Bridges
+	// =========================================================================
+	wire        ddram_clk;
+	wire        ddram_busy;
+	wire [7:0]  ddram_burstcnt;
+	wire [28:0] ddram_addr;
+	wire [63:0] ddram_dout;
+	wire        ddram_dout_ready;
+	wire        ddram_rd;
+	wire [63:0] ddram_din;
+	wire [7:0]  ddram_be;
+	wire        ddram_we;
+
+	kv260_ddram_axi u_ddram_axi (
+		.DDRAM_CLK       (ddram_clk),
+		.rst             (rst_sys),
+		.DDRAM_BUSY      (ddram_busy),
+		.DDRAM_BURSTCNT  (ddram_burstcnt),
+		.DDRAM_ADDR      (ddram_addr),
+		.DDRAM_DOUT      (ddram_dout),
+		.DDRAM_DOUT_READY(ddram_dout_ready),
+		.DDRAM_RD        (ddram_rd),
+		.DDRAM_DIN       (ddram_din),
+		.DDRAM_BE        (ddram_be),
+		.DDRAM_WE        (ddram_we),
+		.m_axi_awid      (m_axi_ddram_awid),
+		.m_axi_awaddr    (m_axi_ddram_awaddr),
+		.m_axi_awlen     (m_axi_ddram_awlen),
+		.m_axi_awsize    (m_axi_ddram_awsize),
+		.m_axi_awburst   (m_axi_ddram_awburst),
+		.m_axi_awvalid   (m_axi_ddram_awvalid),
+		.m_axi_awready   (m_axi_ddram_awready),
+		.m_axi_wdata     (m_axi_ddram_wdata),
+		.m_axi_wstrb     (m_axi_ddram_wstrb),
+		.m_axi_wlast     (m_axi_ddram_wlast),
+		.m_axi_wvalid    (m_axi_ddram_wvalid),
+		.m_axi_wready    (m_axi_ddram_wready),
+		.m_axi_bid       (m_axi_ddram_bid),
+		.m_axi_bresp     (m_axi_ddram_bresp),
+		.m_axi_bvalid    (m_axi_ddram_bvalid),
+		.m_axi_bready    (m_axi_ddram_bready),
+		.m_axi_arid      (m_axi_ddram_arid),
+		.m_axi_araddr    (m_axi_ddram_araddr),
+		.m_axi_arlen     (m_axi_ddram_arlen),
+		.m_axi_arsize    (m_axi_ddram_arsize),
+		.m_axi_arburst   (m_axi_ddram_arburst),
+		.m_axi_arvalid   (m_axi_ddram_arvalid),
+		.m_axi_arready   (m_axi_ddram_arready),
+		.m_axi_rid       (m_axi_ddram_rid),
+		.m_axi_rresp     (m_axi_ddram_rresp),
+		.m_axi_rdata     (m_axi_ddram_rdata),
+		.m_axi_rlast     (m_axi_ddram_rlast),
+		.m_axi_rvalid    (m_axi_ddram_rvalid),
+		.m_axi_rready    (m_axi_ddram_rready)
+	);
+
+	wire [25:0] sdram_addr;
+	wire [15:0] sdram_din;
+	wire [15:0] sdram_dout;
+	wire        sdram_rd;
+	wire        sdram_wr;
+	wire [1:0]  sdram_ds;
+	wire        sdram_ready;
+	wire        sdram_ack;
+
+	kv260_sdram_bridge u_sdram_bridge (
+		.clk          (clk_sys),
+		.rst          (rst_sys),
+		.addr         (sdram_addr),
+		.din          (sdram_din),
+		.dout         (sdram_dout),
+		.rd           (sdram_rd),
+		.wr           (sdram_wr),
+		.ds           (sdram_ds),
+		.ready        (sdram_ready),
+		.ack          (sdram_ack),
+		.m_axi_awid   (m_axi_sdram_awid),
+		.m_axi_awaddr (m_axi_sdram_awaddr),
+		.m_axi_awlen  (m_axi_sdram_awlen),
+		.m_axi_awsize (m_axi_sdram_awsize),
+		.m_axi_awburst(m_axi_sdram_awburst),
+		.m_axi_awvalid(m_axi_sdram_awvalid),
+		.m_axi_awready(m_axi_sdram_awready),
+		.m_axi_wdata  (m_axi_sdram_wdata),
+		.m_axi_wstrb  (m_axi_sdram_wstrb),
+		.m_axi_wlast  (m_axi_sdram_wlast),
+		.m_axi_wvalid (m_axi_sdram_wvalid),
+		.m_axi_wready (m_axi_sdram_wready),
+		.m_axi_bid    (m_axi_sdram_bid),
+		.m_axi_bresp  (m_axi_sdram_bresp),
+		.m_axi_bvalid (m_axi_sdram_bvalid),
+		.m_axi_bready (m_axi_sdram_bready),
+		.m_axi_arid   (m_axi_sdram_arid),
+		.m_axi_araddr (m_axi_sdram_araddr),
+		.m_axi_arlen  (m_axi_sdram_arlen),
+		.m_axi_arsize (m_axi_sdram_arsize),
+		.m_axi_arburst(m_axi_sdram_arburst),
+		.m_axi_arvalid(m_axi_sdram_arvalid),
+		.m_axi_arready(m_axi_sdram_arready),
+		.m_axi_rid    (m_axi_sdram_rid),
+		.m_axi_rresp  (m_axi_sdram_rresp),
+		.m_axi_rdata  (m_axi_sdram_rdata),
+		.m_axi_rlast  (m_axi_sdram_rlast),
+		.m_axi_rvalid (m_axi_sdram_rvalid),
+		.m_axi_rready (m_axi_sdram_rready)
+	);
+
+	// =========================================================================
+	// 5. Drop-In MiSTer 'emu' Core Instance
+	// =========================================================================
+	wire        core_clk_video;
+	wire        core_ce_pixel;
+	wire [12:0] core_arx, core_ary;
+	wire [7:0]  core_vga_r, core_vga_g, core_vga_b;
+	wire        core_vga_hs, core_vga_vs, core_vga_de;
+	wire [1:0]  core_rotate;
+	wire signed [15:0] core_audio_l, core_audio_r;
+
+	// Standard 49-bit MiSTer HPS_BUS placeholder wired cleanly
+	wire [48:0] hps_bus_wire = {1'b0, hps_status[47:0]};
+
+	emu u_emu (
+		.CLK_50M         (clk_sys),
+		.RESET           (rst_sys),
+		.HPS_BUS         (hps_bus_wire),
+
+		// KV260 direct unpacked HPS_IO signals
+		.HPS_STATUS      (hps_status),
+		.HPS_JOY0        (hps_joy0),
+		.HPS_RTC         (hps_rtc),
+
+		.CLK_VIDEO       (core_clk_video),
+		.CE_PIXEL        (core_ce_pixel),
+		.VIDEO_ARX       (core_arx),
+		.VIDEO_ARY       (core_ary),
+		.VGA_R           (core_vga_r),
+		.VGA_G           (core_vga_g),
+		.VGA_B           (core_vga_b),
+		.VGA_HS          (core_vga_hs),
+		.VGA_VS          (core_vga_vs),
+		.VGA_DE          (core_vga_de),
+		.VIDEO_ROTATE    (core_rotate),
+
+		.AUDIO_L         (core_audio_l),
+		.AUDIO_R         (core_audio_r),
+
+		.DDRAM_CLK       (ddram_clk),
+		.DDRAM_BUSY      (ddram_busy),
+		.DDRAM_BURSTCNT  (ddram_burstcnt),
+		.DDRAM_ADDR      (ddram_addr),
+		.DDRAM_DOUT      (ddram_dout),
+		.DDRAM_DOUT_READY(ddram_dout_ready),
+		.DDRAM_RD        (ddram_rd),
+		.DDRAM_DIN       (ddram_din),
+		.DDRAM_BE        (ddram_be),
+		.DDRAM_WE        (ddram_we),
+
+		.SDRAM_ADDR      (sdram_addr),
+		.SDRAM_DIN       (sdram_din),
+		.SDRAM_DOUT      (sdram_dout),
+		.SDRAM_RD        (sdram_rd),
+		.SDRAM_WR        (sdram_wr),
+		.SDRAM_DS        (sdram_ds),
+		.SDRAM_READY     (sdram_ready),
+		.SDRAM_ACK       (sdram_ack),
+
+		.DIAG_OUT        (emu_diag)
+	);
+
+	// =========================================================================
+	// 6. Video Pipeline: kv260_ascal -> kv260_gamma_lut -> kv260_crt_filter -> kv260_osd_overlay
+	// =========================================================================
+	wire [1:0] eff_rotate = ascal_ctrl_reg[2] ? ascal_ctrl_reg[1:0] : core_rotate;
+
+	wire [7:0] ascal_r, ascal_g, ascal_b;
+	wire       ascal_valid, ascal_in_vp;
+	/* verilator lint_off UNUSEDSIGNAL */
+	wire [11:0] ascal_vp_x0, ascal_vp_y0, ascal_vp_w, ascal_vp_h;
+	wire [1:0]  ascal_fb_wr_idx, ascal_fb_rd_idx;
+	wire        ascal_ddr_wr_valid;
+	wire [19:0] ascal_ddr_wr_pix_idx;
+	wire [23:0] ascal_ddr_wr_rgb;
+	/* verilator lint_on UNUSEDSIGNAL */
+
+	kv260_ascal #(
+		.FB_W(FB_W),
+		.FB_H(FB_H)
+	) u_ascal (
+		.clk_video     (core_clk_video),
+		.rst_video     (rst_sys),
+		.ce_pixel      (core_ce_pixel),
+		.vga_r         (core_vga_r),
+		.vga_g         (core_vga_g),
+		.vga_b         (core_vga_b),
+		.vga_hs        (core_vga_hs),
+		.vga_vs        (core_vga_vs),
+		.vga_de        (core_vga_de),
+		.vga_f1        (1'b0),
+		.video_arx     (core_arx),
+		.video_ary     (core_ary),
+		.rotate        (eff_rotate),
+		.clk_out       (clk_dp),
+		.rst_out       (rst_dp),
+		.out_w         (dp_out_w),
+		.out_h         (dp_out_h),
+		.out_x         (dp_hcnt),
+		.out_y         ({1'b0, dp_vcnt}),
+		.out_de        (dp_de),
+		.out_r         (ascal_r),
+		.out_g         (ascal_g),
+		.out_b         (ascal_b),
+		.out_valid     (ascal_valid),
+		.out_in_vp     (ascal_in_vp),
+		.meas_src_w    (ascal_meas_w),
+		.meas_src_h    (ascal_meas_h),
+		.vp_x0         (ascal_vp_x0),
+		.vp_y0         (ascal_vp_y0),
+		.vp_w          (ascal_vp_w),
+		.vp_h          (ascal_vp_h),
+		.cfg_ready     (ascal_cfg_ready),
+		.fb_wr_idx     (ascal_fb_wr_idx),
+		.fb_rd_idx     (ascal_fb_rd_idx),
+		.ddr_wr_valid  (ascal_ddr_wr_valid),
+		.ddr_wr_pix_idx(ascal_ddr_wr_pix_idx),
+		.ddr_wr_rgb    (ascal_ddr_wr_rgb)
+	);
+
+	wire [7:0] gam_r, gam_g, gam_b;
+	kv260_gamma_lut u_gamma_lut (
+		.clk          (clk_dp),
+		.rst          (rst_dp),
+		.s_axi_awaddr (s_axi_awaddr[7:0]),
+		.s_axi_awvalid(wr_sel_gamma & s_axi_awvalid),
+		.s_axi_awready(gam_awready),
+		.s_axi_wdata  (s_axi_wdata),
+		.s_axi_wstrb  (s_axi_wstrb),
+		.s_axi_wvalid (wr_sel_gamma & s_axi_wvalid),
+		.s_axi_wready (gam_wready),
+		.s_axi_bresp  (gam_bresp),
+		.s_axi_bvalid (gam_bvalid),
+		.s_axi_bready ((wr_active_sel == 2'b01) & s_axi_bready),
+		.s_axi_araddr (s_axi_araddr[7:0]),
+		.s_axi_arvalid(rd_sel_gamma & s_axi_arvalid),
+		.s_axi_arready(gam_arready),
+		.s_axi_rdata  (gam_rdata),
+		.s_axi_rresp  (gam_rresp),
+		.s_axi_rvalid (gam_rvalid),
+		.s_axi_rready ((rd_active_sel == 2'b01) & s_axi_rready),
+		.in_valid     (ascal_valid),
+		.in_r         (ascal_r),
+		.in_g         (ascal_g),
+		.in_b         (ascal_b),
+		.out_valid    (dp_valid),
+		.out_r        (gam_r),
+		.out_g        (gam_g),
+		.out_b        (gam_b)
+	);
+
+	// 1-cycle delayed viewport flag aligned with gamma output
+	reg gam_in_vp;
+	reg [1:0] x_mod3_cnt;
+	reg [1:0] y_sub_cnt;
+	always @(posedge clk_dp) begin
+		if (rst_dp) begin
+			gam_in_vp  <= 1'b0;
+			x_mod3_cnt <= 2'd0;
+			y_sub_cnt  <= 2'd0;
+		end else begin
+			gam_in_vp <= ascal_in_vp;
+			if (dp_h_last) begin
+				x_mod3_cnt <= 2'd0;
+				y_sub_cnt  <= (y_sub_cnt == 2'd2) ? 2'd0 : (y_sub_cnt + 2'd1);
+			end else begin
+				x_mod3_cnt <= (x_mod3_cnt == 2'd2) ? 2'd0 : (x_mod3_cnt + 2'd1);
+			end
+			if (dp_v_last)
+				y_sub_cnt <= 2'd0;
+		end
+	end
+
+	wire [7:0] crt_r, crt_g, crt_b;
+	kv260_crt_filter u_crt_filter (
+		.clk_dp  (clk_dp),
+		.rst_dp  (rst_dp),
+		.crt_ctrl(crt_ctrl_reg),
+		.active  (gam_in_vp),
+		.x_mod3  (x_mod3_cnt),
+		.y_sub   (y_sub_cnt),
+		.vcnt_low(dp_vcnt[1:0]),
+		.in_r    (gam_r),
+		.in_g    (gam_g),
+		.in_b    (gam_b),
+		.out_r   (crt_r),
+		.out_g   (crt_g),
+		.out_b   (crt_b)
+	);
+
+	kv260_osd_overlay u_osd_overlay (
+		.clk_sys    (clk_sys),
+		.rst_sys    (rst_sys),
+		.osd_wr_en  (osd_wr_en_reg),
+		.osd_wr_addr(osd_wr_addr_reg),
+		.osd_wr_data(osd_wr_data_reg),
+		.osd_ctrl   (osd_ctrl_reg),
+		.clk_dp     (clk_dp),
+		.rst_dp     (rst_dp),
+		.hcnt       (dp_hcnt),
+		.vcnt       (dp_vcnt),
+		.h_last     (dp_h_last),
+		.v_last     (dp_v_last),
+		.in_r       (crt_r),
+		.in_g       (crt_g),
+		.in_b       (crt_b),
+		.out_r      (dp_r),
+		.out_g      (dp_g),
+		.out_b      (dp_b)
+	);
+
+	// =========================================================================
+	// 7. Audio Pipeline: core AUDIO_L/R -> kv260_audio_lpf
+	// =========================================================================
+	kv260_audio_lpf u_audio_lpf (
+		.clk      (clk_sys),
+		.rst      (rst_sys),
+		.sample_en(aud_sample_en),
+		.in_l     (core_audio_l),
+		.in_r     (core_audio_r),
+		.lpf_mode (aud_lpf_mode_reg),
+		.vol_l    (aud_vol_l_reg),
+		.vol_r    (aud_vol_r_reg),
+		.mono_mix (aud_mono_reg),
+		.mute     (aud_mute_reg),
+		.out_valid(aud_out_valid),
+		.out_l    (aud_out_l),
+		.out_r    (aud_out_r)
+	);
+
+endmodule

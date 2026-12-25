@@ -1,3 +1,4 @@
+`timescale 1ns / 1ps
 // Reusable MiSTer-style 40x16 PL OSD text overlay compositor for KV260 1080p60 cores.
 // - 40x16 character cell SDP BRAM (640 x 16b, clk_sys write / clk_dp read)
 // - Built-in 8x8 ASCII 32..127 font ROM, scaled 3x (24x24 px/char -> 960x384 text area)
@@ -6,7 +7,9 @@
 // - Bit-exact passthrough when osd_ctrl[0] == 0
 module kv260_osd_overlay (
 	input         clk_sys,
+	/* verilator lint_off UNUSEDSIGNAL */
 	input         rst_sys,
+	/* verilator lint_on UNUSEDSIGNAL */
 	input         osd_wr_en,
 	input  [9:0]  osd_wr_addr,   // 0..639 (row*40 + col)
 	input  [15:0] osd_wr_data,   // [7:0]=ASCII char, [15:8]=attr
@@ -259,7 +262,9 @@ module kv260_osd_overlay (
 	wire [6:0] glyph_idx = (ch_d0 >= 8'd32 && ch_d0 <= 8'd127) ? (ch_d0[6:0] - 7'd32) : 7'd0;
 
 	reg [7:0]  font_bits_d1;
+	/* verilator lint_off UNUSEDSIGNAL */
 	reg [7:0]  attr_d1;
+	/* verilator lint_on UNUSEDSIGNAL */
 	reg        in_box_d1, in_border_d1, in_text_d1;
 	reg [2:0]  px_d1;
 	reg [3:0]  row_d1;

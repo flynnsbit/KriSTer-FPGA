@@ -1,10 +1,12 @@
-/* kv260_webui.c - Zero-dep C HTTP/1.1 Companion Web Control Plane (v3) for KV260 MiSTer. */
+/* kv260_webui.c - Zero-dep C HTTP/1.1 Companion Web Control Plane (v4) for KV260 MiSTer. */
 #define _GNU_SOURCE
 #include "core_manifest.h"
 #include "hw_telemetry.h"
 #include "mister_ini.h"
 #include "input_map.h"
 #include "png_writer.h"
+#include "hps_io_host.h"
+#include "cdrom_cue.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -23,6 +25,53 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+static uint32_t g_hps_shadow_regs[256];
+static uint32_t webui_hps_read32(void *ctx, uint32_t offset) {
+    (void)ctx;
+    uint32_t idx = (offset >> 2) & 0xFFu;
+    return g_hps_shadow_regs[idx];
+}
+static void webui_hps_write32(void *ctx, uint32_t offset, uint32_t value) {
+    (void)ctx;
+    uint32_t idx = (offset >> 2) & 0xFFu;
+    g_hps_shadow_regs[idx] = value;
+}
+
+static hps_io_host_t g_hps;
+static cdrom_cue_t   g_cdrom;
+static bool          g_cdrom_mounted = false;
+static char          g_cdrom_path[256] = "";
+
+static bool is_safe_relpath(const char *s) {
+    if (!s || !*s || strlen(s) > 200) return false;
+    if (s[0] == '/' || strstr(s, "..") || strchr(s, '\\')) return false;
+    for (const char *p = s; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '.' || c == '/')) return false;
+    }
+    return true;
+}
+
+static bool has_media_ext(const char *s) {
+    const char *ext = strrchr(s, '.');
+    if (!ext) return false;
+    return strcmp(ext, ".vhd") == 0 || strcmp(ext, ".img") == 0 ||
+           strcmp(ext, ".dsk") == 0 || strcmp(ext, ".iso") == 0 ||
+           strcmp(ext, ".bin") == 0 || strcmp(ext, ".cue") == 0 ||
+           strcmp(ext, ".chd") == 0;
+}
+
+static const char *cd_track_type_str(cdrom_track_type_t t) {
+    switch (t) {
+        case CD_TRACK_AUDIO:      return "AUDIO";
+        case CD_TRACK_MODE1_2048: return "MODE1/2048";
+        case CD_TRACK_MODE1_2352: return "MODE1/2352";
+        case CD_TRACK_MODE2_2352: return "MODE2/2352";
+        default:                  return "UNKNOWN";
+    }
+}
+
 
 static volatile sig_atomic_t g_run = 1;
 static volatile sig_atomic_t g_rec_run = 1;
@@ -730,6 +779,151 @@ static void handle_client(int cfd, int sfd) {
         send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
         return;
     }
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/media") == 0) {
+        char out[8192];
+        size_t pos = 0;
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "{\"slots\":[");
+        for (unsigned i = 0; i < HPS_MAX_VD_SLOTS; i++) {
+            char ep[320];
+            json_escape(ep, sizeof(ep), g_hps.slots[i].path);
+            pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
+                "%s{\"slot\":%u,\"mounted\":%s,\"readonly\":%s,\"size_bytes\":%llu,\"path\":\"%s\"}",
+                i ? "," : "", i,
+                g_hps.slots[i].mounted ? "true" : "false",
+                g_hps.slots[i].readonly ? "true" : "false",
+                (unsigned long long)g_hps.slots[i].size_bytes, ep);
+        }
+        char cpath[320];
+        json_escape(cpath, sizeof(cpath), g_cdrom_path);
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
+            "],\"cdrom\":{\"mounted\":%s,\"path\":\"%s\",\"num_tracks\":%u,\"leadout_lba\":%u,\"tracks\":[",
+            g_cdrom_mounted ? "true" : "false", cpath,
+            g_cdrom_mounted ? g_cdrom.num_tracks : 0u,
+            g_cdrom_mounted ? g_cdrom.leadout_lba : 0u);
+        if (g_cdrom_mounted) {
+            for (unsigned t = 0; t < g_cdrom.num_tracks && pos + 160 < sizeof(out); t++) {
+                const cdrom_track_t *tr = &g_cdrom.tracks[t];
+                pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
+                    "%s{\"number\":%u,\"type\":\"%s\",\"start_lba\":%u,\"length_lba\":%u,\"sector_size\":%u}",
+                    t ? "," : "", (unsigned)tr->number, cd_track_type_str(tr->type),
+                    tr->start_lba, tr->length_lba, (unsigned)tr->sector_size);
+            }
+        }
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "]}}");
+        send_resp(cfd, 200, "OK", "application/json", out, pos);
+        return;
+    }
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/api/media") == 0) {
+        char action[32], slot_s[16], relp[220], ro_s[16];
+        action[0] = slot_s[0] = relp[0] = ro_s[0] = '\0';
+        json_get_str(body, "action", action, sizeof(action));
+        json_get_str(body, "slot", slot_s, sizeof(slot_s));
+        json_get_str(body, "path", relp, sizeof(relp));
+        json_get_str(body, "readonly", ro_s, sizeof(ro_s));
+
+        if (strcmp(action, "mount") == 0) {
+            unsigned slot = (unsigned)atoi(slot_s);
+            if (slot >= HPS_MAX_VD_SLOTS || !is_safe_relpath(relp) || !has_media_ext(relp)) {
+                send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid slot or media path\"}", 38);
+                return;
+            }
+            char full[512], rel[300];
+            snprintf(rel, sizeof(rel), "/media/fat/%s", relp);
+            rpath(full, sizeof(full), rel);
+            bool ro = (strcmp(ro_s, "1") == 0 || strcmp(ro_s, "true") == 0);
+            if (hps_io_mount_slot(&g_hps, slot, full, ro) != 0) {
+                send_resp(cfd, 404, "Not Found", "application/json", "{\"error\":\"mount failed\"}", 24);
+                return;
+            }
+            char out[256];
+            int ol = snprintf(out, sizeof(out),
+                "{\"ok\":true,\"slot\":%u,\"mounted\":true,\"size_bytes\":%llu}",
+                slot, (unsigned long long)g_hps.slots[slot].size_bytes);
+            send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
+            return;
+        }
+        if (strcmp(action, "unmount") == 0) {
+            unsigned slot = (unsigned)atoi(slot_s);
+            if (slot >= HPS_MAX_VD_SLOTS) {
+                send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid slot\"}", 24);
+                return;
+            }
+            hps_io_unmount_slot(&g_hps, slot);
+            char out[128];
+            int ol = snprintf(out, sizeof(out), "{\"ok\":true,\"slot\":%u,\"mounted\":false}", slot);
+            send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
+            return;
+        }
+        if (strcmp(action, "mount_cue") == 0) {
+            if (!is_safe_relpath(relp) || !has_media_ext(relp)) {
+                send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid cue path\"}", 28);
+                return;
+            }
+            char full[512], rel[300];
+            snprintf(rel, sizeof(rel), "/media/fat/%s", relp);
+            rpath(full, sizeof(full), rel);
+            if (g_cdrom_mounted) { cdrom_cue_close(&g_cdrom); g_cdrom_mounted = false; }
+            if (cdrom_cue_open(&g_cdrom, full) != 0) {
+                send_resp(cfd, 404, "Not Found", "application/json", "{\"error\":\"cue open failed\"}", 27);
+                return;
+            }
+            g_cdrom_mounted = true;
+            snprintf(g_cdrom_path, sizeof(g_cdrom_path), "%s", relp);
+            char out[256];
+            int ol = snprintf(out, sizeof(out),
+                "{\"ok\":true,\"mounted\":true,\"num_tracks\":%u,\"leadout_lba\":%u}",
+                g_cdrom.num_tracks, g_cdrom.leadout_lba);
+            send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
+            return;
+        }
+        if (strcmp(action, "unmount_cue") == 0) {
+            if (g_cdrom_mounted) { cdrom_cue_close(&g_cdrom); g_cdrom_mounted = false; }
+            g_cdrom_path[0] = '\0';
+            send_resp(cfd, 200, "OK", "application/json", "{\"ok\":true,\"mounted\":false}", 27);
+            return;
+        }
+        send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"unknown media action\"}", 32);
+        return;
+    }
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/saves") == 0) {
+        char sroot[512];
+        rpath(sroot, sizeof(sroot), "/media/fat/saves");
+        char out[8192];
+        size_t pos = 0;
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "{\"saves\":[");
+        bool first = true;
+        DIR *d = opendir(sroot);
+        if (d) {
+            struct dirent *ce;
+            while ((ce = readdir(d)) != NULL && pos + 256 < sizeof(out)) {
+                if (ce->d_name[0] == '.') continue;
+                char cdir[700];
+                snprintf(cdir, sizeof(cdir), "%s/%s", sroot, ce->d_name);
+                DIR *cd = opendir(cdir);
+                if (!cd) continue;
+                struct dirent *fe;
+                while ((fe = readdir(cd)) != NULL && pos + 256 < sizeof(out)) {
+                    if (fe->d_name[0] == '.') continue;
+                    char fpath[900];
+                    snprintf(fpath, sizeof(fpath), "%s/%s", cdir, fe->d_name);
+                    struct stat st;
+                    if (stat(fpath, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+                    char ec[128], ef[160];
+                    json_escape(ec, sizeof(ec), ce->d_name);
+                    json_escape(ef, sizeof(ef), fe->d_name);
+                    pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
+                        "%s{\"core\":\"%s\",\"file\":\"%s\",\"bytes\":%llu}",
+                        first ? "" : ",", ec, ef, (unsigned long long)st.st_size);
+                    first = false;
+                }
+                closedir(cd);
+            }
+            closedir(d);
+        }
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "]}");
+        send_resp(cfd, 200, "OK", "application/json", out, pos);
+        return;
+    }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/api/stop") == 0) {
         if (!g_root[0]) { if (system("killall -TERM dirtfox_kv260_loader 2>/dev/null || true") < 0) {} }
         send_resp(cfd, 200, "OK", "application/json", "{\"ok\":true,\"stopped\":true}", 26);
@@ -765,7 +959,9 @@ int main(int argc, char **argv) {
     addr.sin_family = AF_INET; addr.sin_port = htons((uint16_t)port); addr.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { perror("bind"); close(sfd); return 1; }
     if (listen(sfd, 16) != 0) { perror("listen"); close(sfd); return 1; }
-    printf("kv260-webui v3 listening on port %d\n", port); fflush(stdout);
+    hps_io_reg_ops_t hps_ops = { webui_hps_read32, webui_hps_write32, NULL };
+    hps_io_host_init(&g_hps, hps_ops);
+    printf("kv260-webui v4 listening on port %d\n", port); fflush(stdout);
     while (g_run) {
         struct sockaddr_in ca; socklen_t cl = sizeof(ca);
         int cfd = accept(sfd, (struct sockaddr *)&ca, &cl);
@@ -777,5 +973,7 @@ int main(int argc, char **argv) {
         close(cfd);
     }
     if (g_rec_pid > 0) kill(g_rec_pid, SIGTERM);
+    if (g_cdrom_mounted) cdrom_cue_close(&g_cdrom);
+    hps_io_host_close(&g_hps);
     close(sfd); return 0;
 }

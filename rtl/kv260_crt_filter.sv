@@ -1,3 +1,4 @@
+`timescale 1ns / 1ps
 // kv260_crt_filter.sv - Reusable programmable CRT Scanlines + Shadow Mask + Brightness Boost
 //
 // Zero-latency combinational pixel filter (with 2-FF CDC for crt_ctrl) intended to sit
@@ -24,7 +25,9 @@ module kv260_crt_filter (
 	output wire [7:0]  out_b
 );
 
+	/* verilator lint_off UNUSEDSIGNAL */
 	(* ASYNC_REG = "TRUE" *) reg [7:0] ctrl_s1, ctrl_s2;
+	/* verilator lint_on UNUSEDSIGNAL */
 	always @(posedge clk_dp) begin
 		if (rst_dp) begin
 			ctrl_s1 <= 8'd0;

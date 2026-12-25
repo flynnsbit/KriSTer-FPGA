@@ -1,3 +1,4 @@
+`timescale 1ns / 1ps
 // kv260_hps_io.sv - Reusable MiSTer hps_io v2 equivalent over AXI4-Lite for KV260 PL cores.
 //
 // Register map (byte offsets, 4 KB AXI4-Lite window):

@@ -1,3 +1,4 @@
+`timescale 1ns / 1ps
 // kv260_sdram_bridge.sv - Drop-in MiSTer 16-bit SDRAM replacement for KV260.
 //
 // Direct-mapped write-back on-chip BRAM/URAM L1 cache (default 64 KB: 1024 lines

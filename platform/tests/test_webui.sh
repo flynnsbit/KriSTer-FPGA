@@ -65,4 +65,24 @@ curl -sf -X POST "http://127.0.0.1:$PORT/api/record/stop" | grep -q '"recording"
 RECS=$(curl -sf "http://127.0.0.1:$PORT/api/recordings")
 echo "$RECS" | grep -q '"recordings":\[{"session":"rec_'
 curl -sf "http://127.0.0.1:$PORT/api/peers" | grep -q '"host":"z86-kv260"'
-echo "PASS: test_webui v3 (all v1/v2 + /api/stream, /api/record/start|stop, /api/recordings, /api/peers)"
+# 10. Iteration 4 endpoints: /api/media (VD slots + .cue TOC) & /api/saves
+mkdir -p "$TMP/root/media/fat/games" "$TMP/root/media/fat/saves/snes"
+dd if=/dev/zero of="$TMP/root/media/fat/games/disk0.vhd" bs=512 count=4 2>/dev/null
+dd if=/dev/zero of="$TMP/root/media/fat/games/disc.bin" bs=2352 count=10 2>/dev/null
+printf 'FILE "disc.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:00:05\n' > "$TMP/root/media/fat/games/disc.cue"
+printf 'SRAM_SAVE_DATA_1234' > "$TMP/root/media/fat/saves/snes/zelda.sav"
+
+curl -sf -X POST -d '{"action":"mount","slot":"0","path":"games/disk0.vhd","readonly":"0"}' "http://127.0.0.1:$PORT/api/media" | grep -q '"size_bytes":2048'
+curl -sf -X POST -d '{"action":"mount_cue","path":"games/disc.cue"}' "http://127.0.0.1:$PORT/api/media" | grep -q '"num_tracks":2'
+MEDIA=$(curl -sf "http://127.0.0.1:$PORT/api/media")
+echo "$MEDIA" | grep -q '"mounted":true'
+echo "$MEDIA" | grep -q '"type":"MODE1/2352"'
+echo "$MEDIA" | grep -q '"type":"AUDIO"'
+curl -sf -X POST -d '{"action":"unmount","slot":"0"}' "http://127.0.0.1:$PORT/api/media" | grep -q '"mounted":false'
+curl -sf -X POST -d '{"action":"unmount_cue"}' "http://127.0.0.1:$PORT/api/media" | grep -q '"mounted":false'
+CODE5=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d '{"action":"mount","slot":"0","path":"../../etc/passwd"}' "http://127.0.0.1:$PORT/api/media")
+[ "$CODE5" = "400" ] || { echo "FAIL media traversal code=$CODE5"; exit 1; }
+SAVES=$(curl -sf "http://127.0.0.1:$PORT/api/saves")
+echo "$SAVES" | grep -q '"core":"snes"'
+echo "$SAVES" | grep -q '"file":"zelda.sav"'
+echo "PASS: test_webui v4 (all v1..v3 + /api/media VD/.cue TOC + /api/saves)"

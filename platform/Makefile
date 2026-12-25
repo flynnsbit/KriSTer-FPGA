@@ -7,7 +7,7 @@ LDFLAGS_M  ?= -lm
 BUILD_DIR  := build-host
 AARCH_DIR  := build-aarch64
 MENU_SRCS  := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c src/fb_ui.c src/cheats.c
-WEBUI_SRCS := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c
+WEBUI_SRCS := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c src/hps_io_host.c src/cdrom_cue.c
 
 .PHONY: all host aarch64 test clean
 

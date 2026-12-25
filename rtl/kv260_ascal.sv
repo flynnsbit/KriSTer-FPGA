@@ -1,0 +1,451 @@
+`timescale 1ns / 1ps
+// kv260_ascal.sv - Reusable MiSTer ascal-equivalent video scaler + TATE 90/270 rotator
+//                  + dynamic VIDEO_ARX/VIDEO_ARY pillarbox/letterbox + CLK_VIDEO CDC.
+//
+// Features:
+//   - Dual-clock CDC: core video domain (clk_video, ce_pixel) -> display domain (clk_out)
+//   - Auto-measures active source resolution (src_w x src_h) every frame
+//   - Supports arbitrary MiSTer resolutions (256x224, 320x240, 288x224, 384x224, 640x480, ...)
+//   - Dynamic VIDEO_ARX / VIDEO_ARY aspect-ratio pillarbox & letterbox centering
+//   - Hardware TATE rotation: rotate[1:0] = 00 normal, 01 90 deg CW, 10 180 deg, 11 270 deg CCW
+//   - Internal double-buffered BRAM/URAM framebuffer + external DDR4 triple-buffer pointer hooks
+//   - Synthesizable 32-cycle iterative divider for viewport & 16.16 scale factors (no slow combinational '/')
+
+module kv260_ascal #(
+	parameter int FB_W = 640,
+	parameter int FB_H = 480
+) (
+	// Core video input domain
+	input  wire        clk_video,
+	input  wire        rst_video,
+	input  wire        ce_pixel,
+	input  wire [7:0]  vga_r,
+	input  wire [7:0]  vga_g,
+	input  wire [7:0]  vga_b,
+	input  wire        vga_hs,
+	input  wire        vga_vs,
+	input  wire        vga_de,
+	/* verilator lint_off UNUSEDSIGNAL */
+	input  wire        vga_f1,
+	/* verilator lint_on UNUSEDSIGNAL */
+	input  wire [12:0] video_arx,
+	input  wire [12:0] video_ary,
+	input  wire [1:0]  rotate,      // 00=0, 01=90 CW, 10=180, 11=270 CCW
+
+	// Display output domain
+	input  wire        clk_out,
+	input  wire        rst_out,
+	input  wire [11:0] out_w,       // Active output raster width  (e.g. 640, 1920)
+	input  wire [11:0] out_h,       // Active output raster height (e.g. 480, 1080)
+	input  wire [11:0] out_x,       // Current output pixel X [0 .. out_w-1]
+	input  wire [11:0] out_y,       // Current output pixel Y [0 .. out_h-1]
+	input  wire        out_de,      // Output active display enable
+
+	output reg  [7:0]  out_r,
+	output reg  [7:0]  out_g,
+	output reg  [7:0]  out_b,
+	output reg         out_valid,   // 1-cycle delayed out_de
+	output reg         out_in_vp,   // 1 when delayed pixel is inside scaled viewport
+
+	// Measured source & computed viewport status (clk_out domain)
+	output reg  [11:0] meas_src_w,
+	output reg  [11:0] meas_src_h,
+	output reg  [11:0] vp_x0,
+	output reg  [11:0] vp_y0,
+	output reg  [11:0] vp_w,
+	output reg  [11:0] vp_h,
+	output reg         cfg_ready,
+
+	// External DDR4 triple-buffer hooks
+	output reg  [1:0]  fb_wr_idx,      // 0, 1, 2 rotating write buffer index (clk_video)
+	output reg  [1:0]  fb_rd_idx,      // 0, 1, 2 latest completed read buffer index (clk_out)
+	output reg         ddr_wr_valid,
+	output reg  [19:0] ddr_wr_pix_idx,
+	output reg  [23:0] ddr_wr_rgb
+);
+
+	localparam int FB_DEPTH = FB_W * FB_H;
+	localparam int FB_AW    = $clog2(FB_DEPTH);
+	localparam [11:0] FB_W_U12 = FB_W[11:0];
+	localparam [11:0] FB_H_U12 = FB_H[11:0];
+
+	// Double-buffered internal framebuffer (URAM/BRAM inferable)
+	(* ram_style = "ultra" *)
+	reg [23:0] fb_bank0 [0:FB_DEPTH-1];
+	(* ram_style = "ultra" *)
+	reg [23:0] fb_bank1 [0:FB_DEPTH-1];
+
+	// =========================================================================
+	// 1. Core video capture & active-resolution auto-measurement (clk_video)
+	// =========================================================================
+	reg [11:0] cur_x;
+	reg [11:0] cur_y;
+	reg [11:0] frame_max_w;
+	reg        prev_de;
+	reg        prev_vs;
+	reg        prev_hs;
+	reg        wr_bank;         // 0 or 1 for internal double buffer
+
+	// Latched per-frame metadata held stable across CDC toggle
+	reg [11:0] cdc_src_w;
+	reg [11:0] cdc_src_h;
+	reg [12:0] cdc_arx;
+	reg [12:0] cdc_ary;
+	reg [1:0]  cdc_rotate;
+	reg        cdc_rd_bank;
+	reg [1:0]  cdc_rd_idx;
+	reg        cdc_frame_toggle;
+
+	/* verilator lint_off UNUSEDSIGNAL */
+	wire [23:0] wr_addr_full = ({12'd0, cur_y} * {12'd0, FB_W_U12}) + {12'd0, cur_x};
+	/* verilator lint_on UNUSEDSIGNAL */
+	wire [FB_AW-1:0] wr_addr = wr_addr_full[FB_AW-1:0];
+
+	always @(posedge clk_video) begin
+		if (rst_video) begin
+			cur_x            <= 12'd0;
+			cur_y            <= 12'd0;
+			frame_max_w      <= 12'd0;
+			prev_de          <= 1'b0;
+			prev_vs          <= 1'b0;
+			prev_hs          <= 1'b0;
+			wr_bank          <= 1'b0;
+			fb_wr_idx        <= 2'd0;
+			cdc_src_w        <= 12'd0;
+			cdc_src_h        <= 12'd0;
+			cdc_arx          <= 13'd4;
+			cdc_ary          <= 13'd3;
+			cdc_rotate       <= 2'd0;
+			cdc_rd_bank      <= 1'b0;
+			cdc_rd_idx       <= 2'd0;
+			cdc_frame_toggle <= 1'b0;
+			ddr_wr_valid     <= 1'b0;
+			ddr_wr_pix_idx   <= 20'd0;
+			ddr_wr_rgb       <= 24'd0;
+		end else begin
+			ddr_wr_valid <= 1'b0;
+
+			if (ce_pixel) begin
+				prev_de <= vga_de;
+				prev_vs <= vga_vs;
+				prev_hs <= vga_hs;
+
+				// Active pixel write
+				if (vga_de) begin
+					if (cur_x < FB_W_U12 && cur_y < FB_H_U12) begin
+						if (!wr_bank)
+							fb_bank0[wr_addr] <= {vga_r, vga_g, vga_b};
+						else
+							fb_bank1[wr_addr] <= {vga_r, vga_g, vga_b};
+					end
+					ddr_wr_valid   <= 1'b1;
+					ddr_wr_pix_idx <= wr_addr_full[19:0];
+					ddr_wr_rgb     <= {vga_r, vga_g, vga_b};
+					cur_x          <= cur_x + 12'd1;
+				end else if (prev_de || (vga_hs && !prev_hs)) begin
+					// End of active line
+					if (cur_x > 12'd0) begin
+						if (cur_x > frame_max_w)
+							frame_max_w <= cur_x;
+						cur_y <= cur_y + 12'd1;
+						cur_x <= 12'd0;
+					end
+				end
+
+				// End of frame on VSync rising edge (if at least 1 active line captured)
+				if (vga_vs && !prev_vs) begin
+					if (cur_y > 12'd0 || cur_x > 12'd0) begin
+						cdc_src_w   <= (cur_x > frame_max_w) ? cur_x : frame_max_w;
+						cdc_src_h   <= (cur_x > 12'd0) ? (cur_y + 12'd1) : cur_y;
+						cdc_arx     <= (video_arx == 13'd0) ? 13'd4 : video_arx;
+						cdc_ary     <= (video_ary == 13'd0) ? 13'd3 : video_ary;
+						cdc_rotate  <= rotate;
+						cdc_rd_bank <= wr_bank;
+						cdc_rd_idx  <= fb_wr_idx;
+						cdc_frame_toggle <= ~cdc_frame_toggle;
+
+						wr_bank   <= ~wr_bank;
+						fb_wr_idx <= (fb_wr_idx == 2'd2) ? 2'd0 : (fb_wr_idx + 2'd1);
+					end
+					cur_x       <= 12'd0;
+					cur_y       <= 12'd0;
+					frame_max_w <= 12'd0;
+				end
+			end
+		end
+	end
+
+	// =========================================================================
+	// 2. CDC to clk_out domain & viewport / scale-factor solver
+	// =========================================================================
+	reg [2:0]  toggle_sync;
+	reg        rd_bank;
+	reg [12:0] lat_arx;
+	reg [12:0] lat_ary;
+	reg [1:0]  lat_rotate;
+	reg [11:0] lat_out_w;
+	reg [11:0] lat_out_h;
+
+	// Effective rotated source dimensions & aspect ratio
+	wire [11:0] eff_sw  = lat_rotate[0] ? meas_src_h : meas_src_w;
+	wire [11:0] eff_sh  = lat_rotate[0] ? meas_src_w : meas_src_h;
+	wire [12:0] eff_arx = lat_rotate[0] ? lat_ary    : lat_arx;
+	wire [12:0] eff_ary = lat_rotate[0] ? lat_arx    : lat_ary;
+
+	// 16.16 fixed-point scale steps: step_x = (eff_sw << 16) / vp_w, step_y = (eff_sh << 16) / vp_h
+	reg [27:0] step_x;
+	reg [27:0] step_y;
+
+	// Iterative 32-bit unsigned restoring divider (3 sequential divisions: vp_dim, step_x, step_y)
+	localparam [2:0] DIV_IDLE   = 3'd0;
+	localparam [2:0] DIV_VP     = 3'd1;
+	localparam [2:0] DIV_STEP_X = 3'd2;
+	localparam [2:0] DIV_STEP_Y = 3'd3;
+
+	reg [2:0]  div_state;
+	reg [5:0]  div_cnt;
+	/* verilator lint_off UNUSEDSIGNAL */
+	reg [31:0] div_rem;
+	reg [31:0] div_quot;
+	/* verilator lint_on UNUSEDSIGNAL */
+	reg [31:0] div_num;
+	reg [31:0] div_den;
+	reg        div_pillar;
+	reg        recalc_req;
+
+	wire [31:0] div_rem_next  = {div_rem[30:0], div_num[31]};
+	wire        div_ge        = (div_rem_next >= div_den);
+	wire [31:0] div_rem_after = div_ge ? (div_rem_next - div_den) : div_rem_next;
+	wire [31:0] div_quot_next = {div_quot[30:0], div_ge};
+
+	wire [24:0] lhs_ar = {13'd0, lat_out_w} * {12'd0, eff_ary};
+	wire [24:0] rhs_ar = {13'd0, lat_out_h} * {12'd0, eff_arx};
+
+	always @(posedge clk_out) begin
+		if (rst_out) begin
+			toggle_sync <= 3'd0;
+			rd_bank     <= 1'b0;
+			fb_rd_idx   <= 2'd0;
+			meas_src_w  <= 12'd0;
+			meas_src_h  <= 12'd0;
+			lat_arx     <= 13'd4;
+			lat_ary     <= 13'd3;
+			lat_rotate  <= 2'd0;
+			lat_out_w   <= 12'd640;
+			lat_out_h   <= 12'd480;
+			vp_x0       <= 12'd0;
+			vp_y0       <= 12'd0;
+			vp_w        <= 12'd640;
+			vp_h        <= 12'd480;
+			step_x      <= 28'h001_0000;
+			step_y      <= 28'h001_0000;
+			cfg_ready   <= 1'b0;
+			div_state   <= DIV_IDLE;
+			div_cnt     <= 6'd0;
+			div_rem     <= 32'd0;
+			div_quot    <= 32'd0;
+			div_num     <= 32'd0;
+			div_den     <= 32'd1;
+			div_pillar  <= 1'b0;
+			recalc_req  <= 1'b0;
+		end else begin
+			toggle_sync <= {toggle_sync[1:0], cdc_frame_toggle};
+
+			// Detect new completed frame from clk_video domain
+			if (toggle_sync[2] != toggle_sync[1]) begin
+				rd_bank   <= cdc_rd_bank;
+				fb_rd_idx <= cdc_rd_idx;
+
+				if (cdc_src_w != meas_src_w || cdc_src_h != meas_src_h ||
+				    cdc_arx != lat_arx || cdc_ary != lat_ary ||
+				    cdc_rotate != lat_rotate || !cfg_ready) begin
+					meas_src_w <= cdc_src_w;
+					meas_src_h <= cdc_src_h;
+					lat_arx    <= cdc_arx;
+					lat_ary    <= cdc_ary;
+					lat_rotate <= cdc_rotate;
+					recalc_req <= 1'b1;
+				end
+			end
+
+			// Also recalculate if output raster dimensions change
+			if (out_w != lat_out_w || out_h != lat_out_h) begin
+				lat_out_w  <= out_w;
+				lat_out_h  <= out_h;
+				if (meas_src_w > 12'd0 && meas_src_h > 12'd0)
+					recalc_req <= 1'b1;
+			end
+
+			// Iterative divider FSM
+			case (div_state)
+				DIV_IDLE: begin
+					if (recalc_req && meas_src_w > 12'd0 && meas_src_h > 12'd0 &&
+					    lat_out_w > 12'd0 && lat_out_h > 12'd0) begin
+						recalc_req <= 1'b0;
+						cfg_ready  <= 1'b0;
+						div_rem    <= 32'd0;
+						div_quot   <= 32'd0;
+						div_cnt    <= 6'd32;
+						if (lhs_ar > rhs_ar) begin
+							// Pillarbox: vp_h = out_h, vp_w = (out_h * eff_arx) / eff_ary
+							div_pillar <= 1'b1;
+							div_num    <= {7'd0, rhs_ar};
+							div_den    <= {19'd0, (eff_ary == 13'd0) ? 13'd1 : eff_ary};
+						end else begin
+							// Letterbox: vp_w = out_w, vp_h = (out_w * eff_ary) / eff_arx
+							div_pillar <= 1'b0;
+							div_num    <= {7'd0, lhs_ar};
+							div_den    <= {19'd0, (eff_arx == 13'd0) ? 13'd1 : eff_arx};
+						end
+						div_state <= DIV_VP;
+					end
+				end
+
+				DIV_VP: begin
+					div_rem  <= div_rem_after;
+					div_quot <= div_quot_next;
+					div_num  <= {div_num[30:0], 1'b0};
+					if (div_cnt == 6'd1) begin
+						// Latch viewport dimensions & start step_x = (eff_sw << 16) / vp_w
+						if (div_pillar) begin
+							vp_h  <= lat_out_h;
+							vp_w  <= (div_quot_next[11:0] == 12'd0) ? 12'd1 :
+							         (div_quot_next[11:0] > lat_out_w) ? lat_out_w : div_quot_next[11:0];
+							vp_y0 <= 12'd0;
+							vp_x0 <= (div_quot_next[11:0] >= lat_out_w) ? 12'd0 :
+							         ((lat_out_w - div_quot_next[11:0]) >> 1);
+							div_den <= {20'd0, (div_quot_next[11:0] == 12'd0) ? 12'd1 :
+							                   (div_quot_next[11:0] > lat_out_w) ? lat_out_w : div_quot_next[11:0]};
+						end else begin
+							vp_w  <= lat_out_w;
+							vp_h  <= (div_quot_next[11:0] == 12'd0) ? 12'd1 :
+							         (div_quot_next[11:0] > lat_out_h) ? lat_out_h : div_quot_next[11:0];
+							vp_x0 <= 12'd0;
+							vp_y0 <= (div_quot_next[11:0] >= lat_out_h) ? 12'd0 :
+							         ((lat_out_h - div_quot_next[11:0]) >> 1);
+							div_den <= {20'd0, lat_out_w};
+						end
+						div_rem   <= 32'd0;
+						div_quot  <= 32'd0;
+						div_num   <= {4'd0, eff_sw, 16'd0};
+						div_cnt   <= 6'd32;
+						div_state <= DIV_STEP_X;
+					end else begin
+						div_cnt <= div_cnt - 6'd1;
+					end
+				end
+
+				DIV_STEP_X: begin
+					div_rem  <= div_rem_after;
+					div_quot <= div_quot_next;
+					div_num  <= {div_num[30:0], 1'b0};
+					if (div_cnt == 6'd1) begin
+						step_x    <= div_quot_next[27:0];
+						div_rem   <= 32'd0;
+						div_quot  <= 32'd0;
+						div_num   <= {4'd0, eff_sh, 16'd0};
+						div_den   <= {20'd0, (vp_h == 12'd0) ? 12'd1 : vp_h};
+						div_cnt   <= 6'd32;
+						div_state <= DIV_STEP_Y;
+					end else begin
+						div_cnt <= div_cnt - 6'd1;
+					end
+				end
+
+				DIV_STEP_Y: begin
+					div_rem  <= div_rem_after;
+					div_quot <= div_quot_next;
+					div_num  <= {div_num[30:0], 1'b0};
+					if (div_cnt == 6'd1) begin
+						step_y    <= div_quot_next[27:0];
+						cfg_ready <= 1'b1;
+						div_state <= DIV_IDLE;
+					end else begin
+						div_cnt <= div_cnt - 6'd1;
+					end
+				end
+
+				default: div_state <= DIV_IDLE;
+			endcase
+		end
+	end
+
+	// =========================================================================
+	// 3. Pixel coordinate mapping, TATE rotation & 1-cycle BRAM readout
+	// =========================================================================
+	wire in_vp_x = (out_x >= vp_x0) && (out_x < (vp_x0 + vp_w));
+	wire in_vp_y = (out_y >= vp_y0) && (out_y < (vp_y0 + vp_h));
+	wire in_vp   = out_de && cfg_ready && in_vp_x && in_vp_y;
+
+	wire [11:0] vx = in_vp_x ? (out_x - vp_x0) : 12'd0;
+	wire [11:0] vy = in_vp_y ? (out_y - vp_y0) : 12'd0;
+
+	/* verilator lint_off UNUSEDSIGNAL */
+	wire [39:0] u_prod = {28'd0, vx} * {12'd0, step_x};
+	wire [39:0] v_prod = {28'd0, vy} * {12'd0, step_y};
+	/* verilator lint_on UNUSEDSIGNAL */
+
+	wire [11:0] u_raw = u_prod[27:16];
+	wire [11:0] v_raw = v_prod[27:16];
+	wire [11:0] u_clamped = (u_raw >= eff_sw && eff_sw > 12'd0) ? (eff_sw - 12'd1) : u_raw;
+	wire [11:0] v_clamped = (v_raw >= eff_sh && eff_sh > 12'd0) ? (eff_sh - 12'd1) : v_raw;
+
+	reg [11:0] sx;
+	reg [11:0] sy;
+	always @(*) begin
+		case (lat_rotate)
+			2'b00: begin // Normal 0 deg
+				sx = u_clamped;
+				sy = v_clamped;
+			end
+			2'b01: begin // TATE 90 deg CW
+				sx = v_clamped;
+				sy = (meas_src_h > 12'd0) ? ((meas_src_h - 12'd1) - u_clamped) : 12'd0;
+			end
+			2'b10: begin // 180 deg
+				sx = (meas_src_w > 12'd0) ? ((meas_src_w - 12'd1) - u_clamped) : 12'd0;
+				sy = (meas_src_h > 12'd0) ? ((meas_src_h - 12'd1) - v_clamped) : 12'd0;
+			end
+			2'b11: begin // TATE 270 deg CCW
+				sx = (meas_src_w > 12'd0) ? ((meas_src_w - 12'd1) - v_clamped) : 12'd0;
+				sy = u_clamped;
+			end
+		endcase
+	end
+
+	wire [11:0] sx_safe = (sx < FB_W_U12) ? sx : (FB_W_U12 - 12'd1);
+	wire [11:0] sy_safe = (sy < FB_H_U12) ? sy : (FB_H_U12 - 12'd1);
+	/* verilator lint_off UNUSEDSIGNAL */
+	wire [23:0] rd_addr_full = ({12'd0, sy_safe} * {12'd0, FB_W_U12}) + {12'd0, sx_safe};
+	/* verilator lint_on UNUSEDSIGNAL */
+	wire [FB_AW-1:0] rd_addr = rd_addr_full[FB_AW-1:0];
+
+	always @(posedge clk_out) begin
+		if (rst_out) begin
+			out_r     <= 8'd0;
+			out_g     <= 8'd0;
+			out_b     <= 8'd0;
+			out_valid <= 1'b0;
+			out_in_vp <= 1'b0;
+		end else begin
+			out_valid <= out_de;
+			out_in_vp <= in_vp;
+			if (in_vp) begin
+				if (!rd_bank) begin
+					out_r <= fb_bank0[rd_addr][23:16];
+					out_g <= fb_bank0[rd_addr][15:8];
+					out_b <= fb_bank0[rd_addr][7:0];
+				end else begin
+					out_r <= fb_bank1[rd_addr][23:16];
+					out_g <= fb_bank1[rd_addr][15:8];
+					out_b <= fb_bank1[rd_addr][7:0];
+				end
+			end else begin
+				out_r <= 8'd0;
+				out_g <= 8'd0;
+				out_b <= 8'd0;
+			end
+		end
+	end
+
+endmodule
