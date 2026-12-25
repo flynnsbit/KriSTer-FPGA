@@ -462,8 +462,10 @@ module dcfifo #(
 	output wire [lpm_width-1:0]  q,
 	output wire                  rdempty,
 	output wire                  rdfull,
-	output wire [lpm_widthu-1:0] rdusedw
+	output wire [lpm_widthu-1:0] rdusedw,
+	output wire [1:0]            eccstatus
 );
+	assign eccstatus = 2'b00;
 	localparam int DEPTH = (1 << lpm_widthu);
 	(* ram_style = "auto" *) reg [lpm_width-1:0] mem [0:DEPTH-1];
 
@@ -1004,6 +1006,7 @@ module ltc2308_tape #(
 	parameter int ADC_RATE = 120000,
 	parameter int CLK_RATE = 50000000
 ) (
+	input  wire       reset,
 	input  wire       clk,
 	inout  wire [3:0] ADC_BUS,
 	output wire       dout,
@@ -1018,3 +1021,8 @@ endmodule
 /* verilator lint_on UNUSEDSIGNAL */
 /* verilator lint_on UNUSEDPARAM */
 /* verilator lint_on DECLFILENAME */
+
+// Altera lcell buffer shim
+module lcell (input wire in, output wire out);
+    assign out = in;
+endmodule

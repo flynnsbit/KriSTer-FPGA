@@ -388,6 +388,20 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
         patched = patched[:body_start] + hdr + "\n".join(new_lines) + patched[body_end:]
     # Promote any procedurally-assigned emu output ports (e.g., c64 UART_TXD/RTS/DTR) from implicit wire to output logic
     patched, _ = patch_upstream_sv(patched, False)
+    # bbcmicro: procedural assignment to wire arrays sd_buff_din/sd_lba -> reg + continuous assign
+    if "sd_buff_din[1] <= fd_sd_buff_din;" in patched and "fd_sd_buff_din_r" not in patched:
+        patched = re.sub(
+            r"always\s*@\(posedge\s+clk_32/\*clk_sys\*/\)\s*begin.*?end",
+            "reg [31:0] fd_sd_lba_r; reg [7:0] fd_sd_buff_din_r;\nalways @(posedge clk_32) begin\n\tfd_sd_buff_din_r <= fd_sd_buff_din;\n\tfd_sd_lba_r <= fd_sd_lba;\nend\nassign sd_buff_din[1] = fd_sd_buff_din_r;\nassign sd_lba[1] = fd_sd_lba_r;\nassign sd_buff_din[2] = fd_sd_buff_din_r;\nassign sd_lba[2] = fd_sd_lba_r;",
+            patched, count=1, flags=re.S
+        )
+    # atari7800 lfsr: replace unclocked lcell ring oscillator with constant seed (avoids Vivado LUTLP-1 DRC)
+    if "lcell lc0(~(rnd[N - 1]" in patched:
+        patched = re.sub(
+            r"module\s+lfsr\s*\(\s*output\s*\[N-1:0\]\s*rnd\s*\);.*?endmodule",
+            "module lfsr #(parameter N = 63) (output [N-1:0] rnd);\nassign rnd = 0;\nendmodule",
+            patched, count=1, flags=re.S
+        )
     emu_out = os.path.join(out_dir, "emu_patched.sv")
     open(emu_out, "w").write("`default_nettype wire\n" + patched)
     has_ddram = "DDRAM_CLK" in port_names
@@ -496,7 +510,7 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
     # Auto-add local .vh include files referenced by RTL (fixes apple2 filemgmt 56-591)
     extra_vh = []
     seen_all = set(os.path.abspath(f[1] if isinstance(f, tuple) else f) for f in rtl_files)
-    for item in list(rtl_files):
+    for item in list(rtl_files) + [("SYSTEMVERILOG", f"{out_src_dir}/emu_patched.sv")]:
         f = item[1] if isinstance(item, tuple) else item
         if f.endswith(('.v', '.sv')) and os.path.exists(f):
             try:
@@ -512,6 +526,15 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
                         seen_all.add(ap)
                         extra_vh.append(('VERILOG_FILE', ap) if isinstance(item, tuple) else ap)
                         break
+    # Auto-add sys/sd_card.sv if core instantiates sd_card (fixes zxspectrum)
+    _emu_p = os.path.join(out_src_dir, "emu_patched.sv")
+    if os.path.exists(_emu_p) and re.search(r"\bsd_card\b", open(_emu_p, errors="ignore").read()):
+        for _d in inc_dirs:
+            _sdc = os.path.abspath(os.path.join(_d, "sys", "sd_card.sv"))
+            if os.path.exists(_sdc) and _sdc not in seen_all:
+                seen_all.add(_sdc)
+                extra_vh.append(("SYSTEMVERILOG", _sdc))
+                break
     rtl_files = extra_vh + list(rtl_files)
     # Extract file-scope typedef enum blocks preceding 'module' into global include (fixes atari7800 detect2600/cart2600)
     unit_typedefs = []
@@ -589,7 +612,7 @@ catch {{ set_property is_global_include true [get_files *unit_typedefs.svh] }}
 set_property include_dirs [list {inc_tcl}] [current_fileset]
 {macro_tcl}
 add_files -fileset constrs_1 -norecurse "{dirtfox_dir}/vivado/kv260_template.xdc"
-update_compile_order -fileset sources_1
+{("set_property file_type {VHDL 2008} [get_files -filter {FILE_TYPE == VHDL}]\n" if core_id == "psx" else "")}update_compile_order -fileset sources_1
 create_bd_design "{proj_name}_bd"
 set ps [create_bd_cell -type ip -vlnv xilinx.com:ip:zynq_ultra_ps_e:* zynq_ps]
 catch {{ apply_bd_automation -rule xilinx.com:bd_rule:zynq_ultra_ps_e -config {{apply_board_preset "1"}} $ps }}
@@ -672,13 +695,26 @@ puts "KV260_BUILD_OK {core_id} WNS=${{wns}}"
     open(tcl_path, "w").write(tcl)
     return tcl_path
 
+CORE_DISPLAY_META = {
+    "tg16": (
+        "TurboGrafx-16 / TurboGrafx-CD (Turbo Duo)",
+        "Upstream MiSTer-devel TurboGrafx-16, SuperGrafx & TurboGrafx-CD (Turbo Duo) core ported to AMD Kria KV260 (HuCard PCE/SGX + CD-ROM CUE/CHD via S0,CUECHD; BIOS: /media/fat/games/TGFX16-CD/cd_bios.rom)",
+    ),
+}
+
 def write_kvcore_manifest(core_id, category, out_path):
-    nice = core_id.replace("_", " ").title()
+    nice, desc = CORE_DISPLAY_META.get(
+        core_id,
+        (
+            core_id.replace("_", " ").title(),
+            f"Upstream MiSTer-devel {core_id.replace('_', ' ').title()} core ported to AMD Kria KV260 (URAM288 0-BRAM kit)",
+        ),
+    )
     txt = f"""# KV260 Drop-In MiSTer Core Manifest: {nice}
 id={core_id}
 name={nice} (MiSTer KV260)
 category={category}
-description=Upstream MiSTer-devel {nice} core ported to AMD Kria KV260 (URAM288 0-BRAM kit)
+description={desc}
 bitstream=/lib/firmware/mister-{core_id}/mister_{core_id}_kv260.bit.bin
 dtbo=/lib/firmware/mister-{core_id}/mister_{core_id}_kv260.dtbo
 overlay=mister-{core_id}
@@ -825,6 +861,26 @@ def patch_upstream_sv(vtxt, is_v):
     if "reg  [7:0] spt_addr;" in vnew and "if(EDSK) begin" in vnew:
         vnew = vnew.replace("\t\treg  [7:0] spt_addr;\n", "", 1).replace("generate\n\tif(EDSK) begin", "reg [7:0] spt_addr;\ngenerate\n\tif(EDSK) begin", 1)
         changed = True
+    # c64 rtl/sdram.v: inout reg [15:0] sd_data procedural assignment not permitted in Vivado
+    if "inout  reg [15:0]\tsd_data," in vnew and "sd_data <= 16'bZ;" in vnew:
+        vnew = vnew.replace("inout  reg [15:0]\tsd_data,", "inout  [15:0]\tsd_data,")
+        vnew = vnew.replace("always @(posedge clk) begin", "reg [15:0] sd_data_out = 16'bZ;\nassign sd_data = sd_data_out;\nalways @(posedge clk) begin", 1)
+        vnew = vnew.replace("sd_data <=", "sd_data_out <=")
+        changed = True
+    # snes main.v: SNI_JOY driven by output port connection -> output wire, not output reg
+    if "output reg [63:0] SNI_JOY," in vnew:
+        vnew = vnew.replace("output reg [63:0] SNI_JOY,", "output [63:0] SNI_JOY,")
+        changed = True
+    # amiga rtl/sdram_ctrl.v: inout reg [15:0] sd_data procedural assignment
+    if "inout  reg [15:0] sd_data," in vnew and "sd_data <= p_oe ? p_data : 16'hZZZZ;" in vnew:
+        vnew = vnew.replace("inout  reg [15:0] sd_data,", "inout  [15:0] sd_data,")
+        vnew = vnew.replace("sd_data <= p_oe ? p_data : 16'hZZZZ;", "sd_data_out <= p_oe ? p_data : 16'hZZZZ;")
+        vnew = vnew.replace("reg [15:0] sdata_reg;", "reg [15:0] sdata_reg;\nreg [15:0] sd_data_out = 16'hZZZZ;\nassign sd_data = sd_data_out;")
+        changed = True
+    # amstrad rtl/hid.sv: mouse_axis output[1:0] dir procedurally assigned -> output reg [1:0] dir
+    if "module mouse_axis" in vnew and "output[1:0] dir" in vnew:
+        vnew = vnew.replace("output[1:0] dir", "output reg [1:0] dir")
+        changed = True
     return vnew, changed
 
 def patch_upstream_vhd(vtxt):
@@ -957,6 +1013,63 @@ def patch_upstream_vhd(vtxt):
         if vnew2 != vnew:
             vnew = vnew2
             changed = True
+    # psx gte_mac123.vhd: VHDL-2008 implicit boolean + read from out port ir_writeback
+    if "if (MACreq.useIR) then" in vnew:
+        vnew = vnew.replace("if (MACreq.useIR) then", "if (MACreq.useIR = '1') then")
+        changed = True
+    if "ir_writeback   : out std_logic := '0';" in vnew and "process (macResult_1, ir_writeback," in vnew:
+        vnew = vnew.replace("signal IRshift_1     : std_logic;", "signal IRshift_1     : std_logic;\n   signal ir_writeback_i : std_logic := '0';")
+        vnew = vnew.replace("begin \n", "begin \n   ir_writeback <= ir_writeback_i;\n", 1)
+        vnew = vnew.replace("ir_writeback   <= '0';", "ir_writeback_i <= '0';")
+        vnew = vnew.replace("ir_writeback <= '1';", "ir_writeback_i <= '1';")
+        vnew = vnew.replace("process (macResult_1, ir_writeback,", "process (macResult_1, ir_writeback_i,")
+        vnew = vnew.replace("if (ir_writeback = '1') then", "if (ir_writeback_i = '1') then")
+        changed = True
+    # psx gte.vhd: read from out port gte_busy -> internal signal gte_busy_i
+    if "gte_busy             : out std_logic;" in vnew and "gte_busy_i" not in vnew:
+        _ai = vnew.find("architecture arch of gte is")
+        if _ai >= 0:
+            _bi = vnew.find("\nbegin", _ai)
+            if _bi >= 0:
+                _head = vnew[:_bi] + "\n   signal gte_busy_i : std_logic;"
+                _body = vnew[_bi:].replace("gte_busy", "gte_busy_i")
+                _body = _body.replace("\nbegin", "\nbegin\n   gte_busy <= gte_busy_i;", 1)
+                vnew = _head + _body
+                changed = True
+    # snes SPC7110_DEC.vhd: split dual-edge process(RST_N, CLK) where rising_edge precedes falling_edge
+    if "entity SPC7110_DEC is" in vnew and "elsif rising_edge(CLK) then" in vnew and "elsif falling_edge(CLK) then" in vnew:
+        def _split_spc7110_dual(m):
+            hdr, decls, rst_blk, rise_blk, fall_blk = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+            rise_blk = rise_blk.replace("DBG_PROB <= PROB;", "-- DBG_PROB moved to falling_edge")
+            fall_blk = fall_blk.replace("PROB := GetProb(NEXT_CON, CTX_TBL);", "PROB := GetProb(NEXT_CON, CTX_TBL);\n\t\t\t\t\t\tDBG_PROB <= PROB;")
+            rise_sigs = set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s*<=", rise_blk))
+            fall_sigs = set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s*<=", fall_blk))
+            if fall_sigs & rise_sigs:
+                return m.group(0)
+            fall_rst, rise_rst = [], []
+            for ln in rst_blk.splitlines():
+                sm = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)", ln)
+                if sm and sm.group(1) in fall_sigs:
+                    fall_rst.append(ln)
+                else:
+                    rise_rst.append(ln)
+            nl = "\n"
+            p_rise = hdr + decls + "begin" + nl + "\tif RST_N = '0' then" + nl + nl.join(rise_rst) + nl + "\telsif rising_edge(CLK) then" + rise_blk + "\tend if;" + nl + "end process;"
+            p_fall = hdr + decls + "begin" + nl + "\tif RST_N = '0' then" + nl + nl.join(fall_rst) + nl + "\telsif falling_edge(CLK) then" + fall_blk + "\tend if;" + nl + "end process;"
+            return p_rise + nl + p_fall
+        vnew2 = re.sub(
+            r"(process\s*\(\s*RST_N\s*,\s*CLK\s*\))(.*?)\bbegin\s+if\s+RST_N\s*=\s*'0'\s+then(.*?)elsif\s+rising_edge\s*\(\s*CLK\s*\)\s+then(.*?)elsif\s+falling_edge\s*\(\s*CLK\s*\)\s+then(.*?)end\s+if\s*;\s*end\s+process\s*;",
+            _split_spc7110_dual, vnew, flags=re.S | re.I
+        )
+        if vnew2 != vnew:
+            vnew = vnew2
+            changed = True
+    # apple2 hdd.vhd: true dual-port RAM written by 2 processes must be shared variable in Vivado VHDL
+    if "signal sector_buf : sector_ram;" in vnew and "sector_buf(to_integer(ram_addr)) <= ram_di;" in vnew:
+        vnew = vnew.replace("signal sector_buf : sector_ram;", "shared variable sector_buf : sector_ram;")
+        vnew = vnew.replace("sector_buf(to_integer(sec_addr)) <= D_IN;", "sector_buf(to_integer(sec_addr)) := D_IN;")
+        vnew = vnew.replace("sector_buf(to_integer(ram_addr)) <= ram_di;", "sector_buf(to_integer(ram_addr)) := ram_di;")
+        changed = True
     return vnew, changed
 
 def main():
