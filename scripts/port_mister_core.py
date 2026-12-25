@@ -652,9 +652,10 @@ def patch_upstream_sv(vtxt, is_v):
     if ".p2_low_imp_o()," in vnew:
         vnew = vnew.replace(".p2_low_imp_o(),", "// .p2_low_imp_o(),")
         changed = True
-    # sms jt89.v: lowercase soundL/soundR ports so VHDL component jt89 binds cleanly in Vivado
+    # sms jt89.v: lowercase soundL/soundR ports (keeping .soundL/.soundR on jt89_mixer) for VHDL binding
     if "module jt89(" in vnew and "soundL" in vnew:
-        vnew = vnew.replace("soundL", "soundl").replace("soundR", "soundr")
+        vnew = re.sub(r"(?<!\.)\bsoundL\b", "soundl", vnew)
+        vnew = re.sub(r"(?<!\.)\bsoundR\b", "soundr", vnew)
         changed = True
     if "input[15:0] inputs[1:0]," in vnew:
         vnew = vnew.replace("input[15:0] inputs[1:0],", "input signed [15:0] inputs[1:0],")
@@ -724,6 +725,13 @@ def patch_upstream_sv(vtxt, is_v):
 def patch_upstream_vhd(vtxt):
     vnew = vtxt
     changed = False
+    # sms jt89.vhd / system.vhd: avoid VHDL package jt89 shadowing Verilog module jt89 in work
+    if re.search(r"\bpackage\s+jt89\s+is\b", vnew, re.I):
+        vnew = re.sub(r"\bpackage\s+jt89\s+is\b", "package jt89_pkg is", vnew, flags=re.I)
+        changed = True
+    if re.search(r"\buse\s+work\.jt89\.all\s*;", vnew, re.I):
+        vnew = re.sub(r"\buse\s+work\.jt89\.all\s*;", "use work.jt89_pkg.all;", vnew, flags=re.I)
+        changed = True
     vhdl_inst_re = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*)(work\.[A-Za-z_][A-Za-z0-9_]*\b)", re.M)
     if vhdl_inst_re.search(vnew):
         vnew = vhdl_inst_re.sub(r"\1entity \2", vnew)

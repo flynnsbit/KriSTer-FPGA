@@ -108,92 +108,133 @@ module altsyncram #(
 	wire ce_a  = P_CE_A_BYPASS ? 1'b1 : clocken0;
 	wire ce_b  = P_CE_B_BYPASS ? 1'b1 : (P_ADDR_B_CLK0 ? clocken0 : clocken1);
 
-	(* ram_style = "auto" *) reg [width_a-1:0] mem [0:DEPTH_A-1];
+	localparam bit P_HAS_PORT_B = (operation_mode == "DUAL_PORT" || operation_mode == "BIDIR_DUAL_PORT");
+	localparam bit P_WIDE_B     = P_HAS_PORT_B && (width_b > width_a);
 
-	// Optional hex initialization when init_file is a .hex file
-	// (Note: .mif files are converted to .hex by scripts/port_mister_core.py)
-	initial begin
-		if (init_file != "UNUSED" && init_file != "") begin
-			$readmemh(init_file, mem);
-		end
-	end
-
-	reg [width_a-1:0] qa_r;
-	reg [width_a-1:0] qa_reg;
-	reg [width_b-1:0] qb_r;
-	reg [width_b-1:0] qb_reg;
-
-	// Port A synchronous read/write with optional byte enables
-	integer bi;
-	always @(posedge clk_a) begin
-		if (ce_a) begin
-			if (wren_a && P_NOT_ROM) begin
-				if (width_byteena_a > 1) begin
-					for (bi = 0; bi < width_byteena_a; bi = bi + 1) begin
-						if (byteena_a[bi]) begin
-							mem[address_a][bi*byte_size +: byte_size] <= data_a[bi*byte_size +: byte_size];
-						end
-					end
-				end else begin
-					mem[address_a] <= data_a;
-				end
-			end
-			qa_r <= mem[address_a];
-		end
-	end
-
-	always @(posedge clk_a) begin
-		if (ce_a) qa_reg <= qa_r;
-	end
-
-	assign q_a = P_OUTREG_A ? qa_reg : qa_r;
-
-	// Port B synchronous read (and optional write for BIDIR_DUAL_PORT)
 	generate
-		if (operation_mode == "DUAL_PORT" || operation_mode == "BIDIR_DUAL_PORT") begin : g_port_b
-			if (width_a == width_b) begin : g_same_w
-				integer bj;
+		if (P_WIDE_B) begin : g_wide_b_banks
+			localparam int RATIO = (width_b > width_a) ? (width_b / width_a) : 1;
+			localparam int SUB_W = (RATIO > 1) ? $clog2(RATIO) : 1;
+			localparam int BANK_DEPTH = (DEPTH_B > 0) ? DEPTH_B : (1 << widthad_b);
+			wire [width_a-1:0] bank_qa [0:RATIO-1];
+			reg  [SUB_W-1:0]   sub_a_r;
+			reg  [width_a-1:0] qa_reg;
+			reg  [width_b-1:0] qb_r;
+			reg  [width_b-1:0] qb_reg;
+
+			always @(posedge clk_a) begin
+				if (ce_a) sub_a_r <= address_a[SUB_W-1:0];
+			end
+
+			genvar bk;
+			for (bk = 0; bk < RATIO; bk = bk + 1) begin : g_bk
+				(* ram_style = "auto" *) reg [width_a-1:0] bmem [0:BANK_DEPTH-1];
+				reg [width_a-1:0] bqa_r;
+				always @(posedge clk_a) begin
+					if (ce_a) begin
+						if (wren_a && P_NOT_ROM && (address_a[SUB_W-1:0] == bk[SUB_W-1:0])) begin
+							bmem[address_a[widthad_a-1:SUB_W]] <= data_a;
+						end
+						bqa_r <= bmem[address_a[widthad_a-1:SUB_W]];
+					end
+				end
+				assign bank_qa[bk] = bqa_r;
 				always @(posedge clk_b) begin
 					if (ce_b) begin
 						if (wren_b && P_IS_BIDIR) begin
-							if (width_byteena_b > 1) begin
-								for (bj = 0; bj < width_byteena_b; bj = bj + 1) begin
-									if (byteena_b[bj]) begin
-										mem[address_b][bj*byte_size +: byte_size] <= data_b[bj*byte_size +: byte_size];
-									end
-								end
-							end else begin
-								mem[address_b] <= data_b;
-							end
+							bmem[address_b] <= data_b[bk*width_a +: width_a];
 						end
-						qb_r <= mem[address_b];
+						qb_r[bk*width_a +: width_a] <= bmem[address_b];
 					end
 				end
-			end else if (width_a > width_b) begin : g_narrow_b
-				localparam int RATIO = width_a / width_b;
-				localparam int SUB_W = $clog2(RATIO);
-				always @(posedge clk_b) begin
-					if (ce_b) begin
-						qb_r <= mem[address_b[widthad_b-1:SUB_W]][address_b[SUB_W-1:0]*width_b +: width_b];
-					end
-				end
-			end else begin : g_wide_b
-				localparam int RATIO = width_b / width_a;
-				integer k;
-				always @(posedge clk_b) begin
-					if (ce_b) begin
-						for (k = 0; k < RATIO; k = k + 1) begin
-							qb_r[k*width_a +: width_a] <= mem[{address_b, k[$clog2(RATIO)-1:0]}];
-						end
-					end
-				end
+			end
+			wire [width_a-1:0] qa_r = bank_qa[sub_a_r];
+			always @(posedge clk_a) begin
+				if (ce_a) qa_reg <= qa_r;
 			end
 			always @(posedge clk_b) begin
 				if (ce_b) qb_reg <= qb_r;
 			end
+			assign q_a = P_OUTREG_A ? qa_reg : qa_r;
 			assign q_b = P_OUTREG_B ? qb_reg : qb_r;
-		end else begin : g_no_port_b
-			assign q_b = '0;
+		end else begin : g_std_mem
+			(* ram_style = "auto" *) reg [width_a-1:0] mem [0:DEPTH_A-1];
+
+			initial begin
+				if (init_file != "UNUSED" && init_file != "" && init_file != " ") begin
+					$readmemh(init_file, mem);
+				end
+			end
+
+			reg [width_a-1:0] qa_r;
+			reg [width_a-1:0] qa_reg;
+			integer bi;
+			always @(posedge clk_a) begin
+				if (ce_a) begin
+					if (wren_a && P_NOT_ROM) begin
+						if (width_byteena_a > 1) begin
+							for (bi = 0; bi < width_byteena_a; bi = bi + 1) begin
+								if (byteena_a[bi]) begin
+									mem[address_a][bi*byte_size +: byte_size] <= data_a[bi*byte_size +: byte_size];
+								end
+							end
+						end else begin
+							mem[address_a] <= data_a;
+						end
+					end
+					qa_r <= mem[address_a];
+				end
+			end
+			always @(posedge clk_a) begin
+				if (ce_a) qa_reg <= qa_r;
+			end
+			assign q_a = P_OUTREG_A ? qa_reg : qa_r;
+
+			if (P_HAS_PORT_B) begin : g_port_b
+				reg [width_b-1:0] qb_reg;
+				if (width_a == width_b) begin : g_same_w
+					reg [width_b-1:0] qb_r;
+					integer bj;
+					always @(posedge clk_b) begin
+						if (ce_b) begin
+							if (wren_b && P_IS_BIDIR) begin
+								if (width_byteena_b > 1) begin
+									for (bj = 0; bj < width_byteena_b; bj = bj + 1) begin
+										if (byteena_b[bj]) begin
+											mem[address_b][bj*byte_size +: byte_size] <= data_b[bj*byte_size +: byte_size];
+										end
+									end
+								end else begin
+									mem[address_b] <= data_b;
+								end
+							end
+							qb_r <= mem[address_b];
+						end
+					end
+					always @(posedge clk_b) begin
+						if (ce_b) qb_reg <= qb_r;
+					end
+					assign q_b = P_OUTREG_B ? qb_reg : qb_r;
+				end else begin : g_narrow_b
+					localparam int RATIO = (width_a > width_b) ? (width_a / width_b) : 1;
+					localparam int SUB_W = (RATIO > 1) ? $clog2(RATIO) : 1;
+					reg [width_a-1:0] qb_wide;
+					reg [SUB_W-1:0]   sub_b_r;
+					always @(posedge clk_b) begin
+						if (ce_b) begin
+							qb_wide <= mem[address_b[widthad_b-1:SUB_W]];
+							sub_b_r <= address_b[SUB_W-1:0];
+						end
+					end
+					wire [width_b-1:0] qb_r = qb_wide[sub_b_r*width_b +: width_b];
+					always @(posedge clk_b) begin
+						if (ce_b) qb_reg <= qb_r;
+					end
+					assign q_b = P_OUTREG_B ? qb_reg : qb_r;
+				end
+			end else begin : g_no_port_b
+				assign q_b = '0;
+			end
 		end
 	endgenerate
 endmodule
