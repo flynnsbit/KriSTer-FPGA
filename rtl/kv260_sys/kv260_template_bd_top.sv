@@ -194,17 +194,17 @@ module kv260_template_bd_top #(
 		end
 	end
 
-	// 7-cycle sync delay matching kv260_sys_top video latency (ascal 6 cyc + gamma 1 cyc)
-	reg [6:0] hs_d, vs_d, de_d;
+	// 9-cycle sync delay matching kv260_sys_top video latency (ascal 8 cyc + gamma 1 cyc)
+	reg [8:0] hs_d, vs_d, de_d;
 	always @(posedge clk_dp) begin
 		if (rst_dp) begin
-			hs_d <= 7'd0;
-			vs_d <= 7'd0;
-			de_d <= 7'd0;
+			hs_d <= 9'd0;
+			vs_d <= 9'd0;
+			de_d <= 9'd0;
 		end else begin
-			hs_d <= {hs_d[5:0], hsync_w};
-			vs_d <= {vs_d[5:0], vsync_w};
-			de_d <= {de_d[5:0], de_w};
+			hs_d <= {hs_d[7:0], hsync_w};
+			vs_d <= {vs_d[7:0], vsync_w};
+			de_d <= {de_d[7:0], de_w};
 		end
 	end
 
@@ -359,27 +359,67 @@ module kv260_template_bd_top #(
 			dp_live_video_in_vsync <= 1'b0;
 			dp_live_video_in_de    <= 1'b0;
 		end else begin
-			vid_r                  <= de_d[6] ? dp_r : 8'd0;
-			vid_g                  <= de_d[6] ? dp_g : 8'd0;
-			vid_b                  <= de_d[6] ? dp_b : 8'd0;
-			dp_live_video_in_hsync <= hs_d[6];
-			dp_live_video_in_vsync <= vs_d[6];
-			dp_live_video_in_de    <= de_d[6];
+			vid_r                  <= de_d[8] ? dp_r : 8'd0;
+			vid_g                  <= de_d[8] ? dp_g : 8'd0;
+			vid_b                  <= de_d[8] ? dp_b : 8'd0;
+			dp_live_video_in_hsync <= hs_d[8];
+			dp_live_video_in_vsync <= vs_d[8];
+			dp_live_video_in_de    <= de_d[8];
 		end
 	end
 	assign dp_live_video_in_pixel1 = {vid_r, 4'b0, vid_g, 4'b0, vid_b, 4'b0};
 
 	// =========================================================================
 	// 5. IEC 60958 / AES3 DisplayPort Live Audio Packetizer (TREADY-paced)
+	//    Uses proven 3-FF toggle CDC + mid-period sample latch (kv260_dp_audio)
 	// =========================================================================
 	reg signed [15:0] hold_l, hold_r;
+	reg               aud_tgl;
 	always @(posedge clk_sys) begin
 		if (rst_sys) begin
-			hold_l <= 16'sd0;
-			hold_r <= 16'sd0;
+			hold_l  <= 16'sd0;
+			hold_r  <= 16'sd0;
+			aud_tgl <= 1'b0;
 		end else if (aud_out_valid) begin
-			hold_l <= aud_out_l;
-			hold_r <= aud_out_r;
+			hold_l  <= aud_out_l;
+			hold_r  <= aud_out_r;
+			aud_tgl <= ~aud_tgl;
+		end
+	end
+
+	(* ASYNC_REG = "TRUE" *) reg [2:0] tgl_a;
+	reg [8:0] aud_dly;
+	reg       aud_dly_run;
+	always @(posedge clk_aud) begin
+		if (rst_sys) begin
+			tgl_a       <= 3'd0;
+			aud_dly     <= 9'd0;
+			aud_dly_run <= 1'b0;
+		end else begin
+			tgl_a <= {tgl_a[1:0], aud_tgl};
+			if (tgl_a[2] ^ tgl_a[1]) begin
+				aud_dly     <= 9'd0;
+				aud_dly_run <= 1'b1;
+			end else if (aud_dly_run) begin
+				aud_dly <= aud_dly + 9'd1;
+			end
+		end
+	end
+	wire aud_sample_stb = aud_dly_run && (aud_dly == 9'd250);
+
+	reg signed [15:0] a_l, a_r;
+	reg               a_new;
+	always @(posedge clk_aud) begin
+		if (rst_sys) begin
+			a_l   <= 16'sd0;
+			a_r   <= 16'sd0;
+			a_new <= 1'b0;
+		end else begin
+			a_new <= aud_sample_stb;
+			if (aud_sample_stb) begin
+				a_l <= hold_l;
+				a_r <= hold_r;
+			end
 		end
 	end
 
@@ -395,32 +435,36 @@ module kv260_template_bd_top #(
 
 	reg [7:0] aud_frm;
 	reg       aud_chan;
+	reg       aud_started;
 	wire      cs_bit = (aud_frm == 8'd25);
-	wire [3:0] l_pre = (aud_frm == 8'd0) ? PRE_B : PRE_M;
+	wire [7:0] next_frm = (aud_frm == 8'd191) ? 8'd0 : (aud_frm + 8'd1);
 
 	always @(posedge clk_aud) begin
 		if (rst_sys) begin
 			aud_frm                <= 8'd0;
 			aud_chan               <= 1'b0;
+			aud_started            <= 1'b0;
 			dp_s_axis_audio_tvalid <= 1'b0;
 			dp_s_axis_audio_tid    <= 1'b0;
 			dp_s_axis_audio_tdata  <= 32'd0;
 		end else begin
-			dp_s_axis_audio_tvalid <= 1'b1;
-			if (dp_s_axis_audio_tvalid && dp_s_axis_audio_tready) begin
+			if (!aud_started && a_new) begin
+				aud_started            <= 1'b1;
+				dp_s_axis_audio_tvalid <= 1'b1;
+				dp_s_axis_audio_tid    <= 1'b0;
+				dp_s_axis_audio_tdata  <= iec_subframe(PRE_B, a_l, 1'b0);
+				aud_chan               <= 1'b0;
+			end else if (aud_started && dp_s_axis_audio_tready) begin
 				if (!aud_chan) begin
 					aud_chan              <= 1'b1;
 					dp_s_axis_audio_tid   <= 1'b1;
-					dp_s_axis_audio_tdata <= iec_subframe(PRE_W, hold_r, cs_bit);
+					dp_s_axis_audio_tdata <= iec_subframe(PRE_W, a_r, cs_bit);
 				end else begin
 					aud_chan              <= 1'b0;
-					aud_frm               <= (aud_frm == 8'd191) ? 8'd0 : (aud_frm + 8'd1);
+					aud_frm               <= next_frm;
 					dp_s_axis_audio_tid   <= 1'b0;
-					dp_s_axis_audio_tdata <= iec_subframe(l_pre, hold_l, cs_bit);
+					dp_s_axis_audio_tdata <= iec_subframe((next_frm == 8'd0) ? PRE_B : PRE_M, a_l, (next_frm == 8'd25));
 				end
-			end else if (!dp_s_axis_audio_tvalid) begin
-				dp_s_axis_audio_tid   <= 1'b0;
-				dp_s_axis_audio_tdata <= iec_subframe(PRE_B, hold_l, 1'b0);
 			end
 		end
 	end

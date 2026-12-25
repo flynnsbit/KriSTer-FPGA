@@ -235,3 +235,14 @@ Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped,
 - **Full Vivado 2024.1 ZynqMP Bitstream (`vivado/build_kv260_breakout.tcl`) & Live KV260 Silicon Proof:**
   - Placed & routed on `xck26-sfvc784-2LV-c`: **WNS = +0.709 ns**, **TNS = 0.000 ns** (0 / 37,097 failing), **WHS = +0.010 ns**, **THS = 0.000 ns**, **0 `RAMB36E2` (0.00%)**, **6x `RAMB18E2` (2.08%)**, **15x `URAM288` (23.44%)**, 10,511 LUTs (8.97%), 8,471 FFs (3.62%), 12 DSPs (0.96%).
   - Live KV260 silicon verification: `kv260-core-run` + `kv260-hps-daemon` measured **`60.01 Hz`** (`833,184` cycles/frame), `256x224`, `axi_err=0`, `EMU_DIAG=0xA55A5B1B` (91/96 bricks left, 5 shattered live), `3.43 W` INA260, live Sharp-Bilinear + 50% CRT scanlines via `POST /api/scaler` (`ascal_ctrl=0x14`, `live_applied=true`), captured live 1080p60 PNG & 8s 720p60 MP4 with verified frame motion, and cleanly restored `kv260-menu`/`fb0`.
+
+## Iterations 4 & 5 Completed (Drop-In `Template_MiSTer/sys` Kit, URAM Liberation, Playable Breakout Core, Live 48 kHz HDMI Audio & WebUI v6)
+- **Full Drop-In `Template_MiSTer/sys` Framework (`rtl/kv260_sys/kv260_sys_top.sv`, `kv260_template_bd_top.sv`, `kv260_hps_io.sv` v2, `kv260_ddram_axi.sv`, `kv260_sdram_bridge.sv`, `kv260_ascal.sv`, `kv260_ddr_fb.sv`):**
+  - 100% UltraRAM framebuffers, L1 SDRAM cache, and 2048-frame 48 kHz stereo PCM FIFO (**0 `RAMB36E2` (0.00%)**, 6x `RAMB18E2`, 15x `URAM288` — freeing all 144 BRAM36 blocks for real MiSTer cores!).
+  - Full Vivado 2024.1 ZynqMP bitstream (`vivado/build_kv260_breakout.tcl`): **WNS = +0.866 ns**, **TNS = 0.000 ns** (0 / 47,562 failing), **WHS = +0.012 ns**, 12,309 LUTs (10.51%), 8,634 FFs (3.69%), 12 DSPs (0.96%).
+  - Live 48 kHz stereo HDMI audio via dual paths: IEC 60958 TREADY-paced ZynqMP DP Live Audio (`dp_s_axis_audio_*` with 3-FF `tgl_a` mid-period CDC + 9-cycle DP sync alignment) AND 2048-frame URAM S16_LE PCM FIFO (`0x2028`/`0x202C`/`0x2030`, PL test tone `0x200C[4]`) drained by `kv260-hps-daemon`'s zero-dep raw kernel-ioctl ALSA DPDMA thread (`/dev/snd/pcmC0D0p`).
+  - First real playable 60.01 Hz MiSTer `emu.sv` arcade core (`rtl/examples/mister_breakout_emu.sv`) running live on KV260 silicon with Sharp-Bilinear scaling, TATE rotation, and 50% CRT scanlines.
+- **`kv260-webui` v6 & `kv260-hps-daemon`:**
+  - Added `GET/POST /api/cheats` (`.cht` load/toggle/`.state` persistence + 16-byte packet serializer), `GET/POST /api/savestate` (`.kss` Slots 1-4 atomic CRC32 save/load), and `GET/POST /api/rewind` (live XOR-RLE DDR4 rewind ring stats & step-back) with strict path-traversal guards.
+  - All 9/9 WebUI API endpoints (`/api/status`, `/api/cores`, `/api/scaler`, `/api/media`, `/api/saves`, `/api/cheats`, `/api/savestate`, `/api/rewind`, `/api/peers`) verified HTTP 200 JSON live on KV260 silicon.
+  - **10/10 Verilator `-Wall` suites** (0 warnings) & **13/13 host C suites** (`-Wall -Wextra -Werror`) + static `aarch64` cross-compile 100% PASS.

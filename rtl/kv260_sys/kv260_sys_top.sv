@@ -310,8 +310,18 @@ module kv260_sys_top #(
 	reg [1:0]  aud_lpf_mode_reg;
 	reg        aud_mono_reg;
 	reg        aud_mute_reg;
+	reg        aud_test_tone_reg;
 	reg [15:0] aud_vol_l_reg;
 	reg [15:0] aud_vol_r_reg;
+	reg        pcm_fifo_clr_reg;
+	reg        aud_peak_clr_reg;
+	wire       pcm_fifo_pop;
+	reg [31:0] pcm_fifo_dout;
+	reg [11:0] pcm_fifo_cnt;
+	wire       pcm_fifo_empty = (pcm_fifo_cnt == 12'd0);
+	wire       pcm_fifo_full  = (pcm_fifo_cnt == 12'd2048);
+	reg [7:0]  pcm_fifo_ovf;
+	reg [15:0] aud_peak_l, aud_peak_r;
 	reg [5:0]  ascal_ctrl_reg; // [1:0]=rot, [2]=rot_ovr, [5:4]=filter_mode (00=NN,01=SharpBL,10=BL)
 	reg        sdram_flush_req_reg;
 	reg        sdram_flush_done_lat;
@@ -386,14 +396,19 @@ module kv260_sys_top #(
 			aud_lpf_mode_reg     <= 2'd0;
 			aud_mono_reg         <= 1'b0;
 			aud_mute_reg         <= 1'b0;
+			aud_test_tone_reg    <= 1'b0;
 			aud_vol_l_reg        <= 16'h8000; // Unity Q1.15
 			aud_vol_r_reg        <= 16'h8000;
+			pcm_fifo_clr_reg     <= 1'b0;
+			aud_peak_clr_reg     <= 1'b0;
 			ascal_ctrl_reg       <= 6'd0;
 			sdram_flush_req_reg  <= 1'b0;
 			sdram_flush_done_lat <= 1'b0;
 		end else begin
 			osd_wr_en_reg       <= 1'b0;
 			sdram_flush_req_reg <= 1'b0;
+			pcm_fifo_clr_reg    <= 1'b0;
+			aud_peak_clr_reg    <= 1'b0;
 			sys_awready         <= 1'b0;
 			sys_wready          <= 1'b0;
 
@@ -423,9 +438,10 @@ module kv260_sys_top #(
 						osd_wr_data_reg <= sys_w_data_lat[25:10];
 					end
 					8'h0C: begin
-						aud_lpf_mode_reg <= sys_w_data_lat[1:0];
-						aud_mono_reg     <= sys_w_data_lat[2];
-						aud_mute_reg     <= sys_w_data_lat[3];
+						aud_lpf_mode_reg  <= sys_w_data_lat[1:0];
+						aud_mono_reg      <= sys_w_data_lat[2];
+						aud_mute_reg      <= sys_w_data_lat[3];
+						aud_test_tone_reg <= sys_w_data_lat[4];
 						if (sys_w_data_lat[15:8] != 8'd0)
 							aud_vol_l_reg <= {sys_w_data_lat[15:8], 8'h00};
 						if (sys_w_data_lat[23:16] != 8'd0)
@@ -437,6 +453,8 @@ module kv260_sys_top #(
 						if (sys_w_data_lat[0])
 							sdram_flush_done_lat <= 1'b0;
 					end
+					8'h2C: pcm_fifo_clr_reg <= sys_w_data_lat[0];
+					8'h30: aud_peak_clr_reg <= 1'b1;
 					default: ;
 				endcase
 			end
@@ -448,13 +466,16 @@ module kv260_sys_top #(
 				case (rd_ar_addr_r[7:0])
 					8'h00: sys_rdata <= {24'd0, crt_ctrl_reg};
 					8'h04: sys_rdata <= {24'd0, osd_ctrl_reg};
-					8'h0C: sys_rdata <= {8'd0, aud_vol_r_reg[15:8], aud_vol_l_reg[15:8], 4'd0, aud_mute_reg, aud_mono_reg, aud_lpf_mode_reg};
+					8'h0C: sys_rdata <= {8'd0, aud_vol_r_reg[15:8], aud_vol_l_reg[15:8], 3'd0, aud_test_tone_reg, aud_mute_reg, aud_mono_reg, aud_lpf_mode_reg};
 					8'h10: sys_rdata <= {26'd0, ascal_ctrl_reg};
 					8'h14: sys_rdata <= {8'd0, ascal_meas_h_s1, ascal_meas_w_s1};
 					8'h18: sys_rdata <= emu_diag;
 					8'h1C: sys_rdata <= {29'd0, sdram_axi_err, ddram_axi_err, sdram_flush_done_lat};
 					8'h20: sys_rdata <= core_ftime_lat;
 					8'h24: sys_rdata <= core_frame_cnt;
+					8'h28: sys_rdata <= pcm_fifo_dout;
+					8'h2C: sys_rdata <= {pcm_fifo_ovf, 10'd0, pcm_fifo_full, pcm_fifo_empty, pcm_fifo_cnt};
+					8'h30: sys_rdata <= {aud_peak_r, aud_peak_l};
 					default: sys_rdata <= 32'h0;
 				endcase
 			end
@@ -998,14 +1019,28 @@ module kv260_sys_top #(
 	);
 
 	// =========================================================================
-	// 7. Audio Pipeline: core AUDIO_L/R -> kv260_audio_lpf
+	// 7. Audio Pipeline: core AUDIO_L/R -> kv260_audio_lpf -> 2048-frame PCM FIFO
 	// =========================================================================
+	assign pcm_fifo_pop = sub_rd_sys_arvalid && sys_arready && (rd_ar_addr_r[7:0] == 8'h28);
+
+	// Built-in 48 kHz test tone generator (L = 1 kHz, R = 500 Hz, +/-8192)
+	reg [6:0] aud_tone_cnt;
+	always @(posedge clk_sys) begin
+		if (rst_sys) aud_tone_cnt <= 7'd0;
+		else if (aud_sample_en)
+			aud_tone_cnt <= (aud_tone_cnt == 7'd95) ? 7'd0 : (aud_tone_cnt + 7'd1);
+	end
+	wire signed [15:0] tone_l = (aud_tone_cnt < 7'd24 || (aud_tone_cnt >= 7'd48 && aud_tone_cnt < 7'd72)) ? 16'sd8192 : -16'sd8192;
+	wire signed [15:0] tone_r = (aud_tone_cnt < 7'd48) ? 16'sd8192 : -16'sd8192;
+	wire signed [15:0] lpf_in_l = aud_test_tone_reg ? tone_l : core_audio_l;
+	wire signed [15:0] lpf_in_r = aud_test_tone_reg ? tone_r : core_audio_r;
+
 	kv260_audio_lpf u_audio_lpf (
 		.clk      (clk_sys),
 		.rst      (rst_sys),
 		.sample_en(aud_sample_en),
-		.in_l     (core_audio_l),
-		.in_r     (core_audio_r),
+		.in_l     (lpf_in_l),
+		.in_r     (lpf_in_r),
 		.lpf_mode (aud_lpf_mode_reg),
 		.vol_l    (aud_vol_l_reg),
 		.vol_r    (aud_vol_r_reg),
@@ -1015,5 +1050,61 @@ module kv260_sys_top #(
 		.out_l    (aud_out_l),
 		.out_r    (aud_out_r)
 	);
+
+	// 2048-frame 48 kHz stereo S16_LE PCM FIFO in UltraRAM (0 RAMB36E2)
+	(* ram_style = "ultra" *) reg [31:0] pcm_mem [0:2047];
+	reg [10:0] pcm_wr_ptr, pcm_rd_ptr;
+	wire [10:0] pcm_rd_next = pcm_rd_ptr + 11'd1;
+	wire        pcm_do_pop  = pcm_fifo_pop && !pcm_fifo_empty;
+	wire        pcm_do_wr   = aud_out_valid && (!pcm_fifo_full || pcm_do_pop);
+	wire [31:0] pcm_wr_word = {aud_out_r, aud_out_l};
+
+	// Peak meter (clk_sys)
+	wire [15:0] abs_l = aud_out_l[15] ? (~aud_out_l + 16'd1) : aud_out_l;
+	wire [15:0] abs_r = aud_out_r[15] ? (~aud_out_r + 16'd1) : aud_out_r;
+
+	always @(posedge clk_sys) begin
+		if (rst_sys || pcm_fifo_clr_reg) begin
+			pcm_wr_ptr    <= 11'd0;
+			pcm_rd_ptr    <= 11'd0;
+			pcm_fifo_cnt  <= 12'd0;
+			pcm_fifo_ovf  <= 8'd0;
+			pcm_fifo_dout <= 32'd0;
+		end else begin
+			if (aud_out_valid && pcm_fifo_full && !pcm_do_pop && pcm_fifo_ovf != 8'hFF)
+				pcm_fifo_ovf <= pcm_fifo_ovf + 8'd1;
+			if (pcm_do_wr) begin
+				pcm_mem[pcm_wr_ptr] <= pcm_wr_word;
+				pcm_wr_ptr <= pcm_wr_ptr + 11'd1;
+			end
+			if (pcm_do_pop)
+				pcm_rd_ptr <= pcm_rd_next;
+			case ({pcm_do_wr, pcm_do_pop})
+				2'b10: pcm_fifo_cnt <= pcm_fifo_cnt + 12'd1;
+				2'b01: pcm_fifo_cnt <= pcm_fifo_cnt - 12'd1;
+				default: ;
+			endcase
+			if (pcm_fifo_empty && pcm_do_wr) begin
+				pcm_fifo_dout <= pcm_wr_word;
+			end else if (pcm_do_pop) begin
+				if (pcm_fifo_cnt == 12'd1 && pcm_do_wr)
+					pcm_fifo_dout <= pcm_wr_word;
+				else if (pcm_fifo_cnt > 12'd1)
+					pcm_fifo_dout <= pcm_mem[pcm_rd_next];
+				else
+					pcm_fifo_dout <= 32'd0;
+			end
+		end
+	end
+
+	always @(posedge clk_sys) begin
+		if (rst_sys || aud_peak_clr_reg) begin
+			aud_peak_l <= 16'd0;
+			aud_peak_r <= 16'd0;
+		end else if (aud_out_valid) begin
+			if (abs_l > aud_peak_l) aud_peak_l <= abs_l;
+			if (abs_r > aud_peak_r) aud_peak_r <= abs_r;
+		end
+	end
 
 endmodule

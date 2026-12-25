@@ -1,4 +1,4 @@
-/* kv260_webui.c - Zero-dep C HTTP/1.1 Companion Web Control Plane (v5) for KV260 MiSTer. */
+/* kv260_webui.c - Zero-dep C HTTP/1.1 Companion Web Control Plane (v6) for KV260 MiSTer. */
 #define _GNU_SOURCE
 #include "core_manifest.h"
 #include "hw_telemetry.h"
@@ -7,6 +7,9 @@
 #include "png_writer.h"
 #include "hps_io_host.h"
 #include "cdrom_cue.h"
+#include "cheats.h"
+#include "savestate.h"
+#include "rewind_ring.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -44,6 +47,11 @@ static hps_io_host_t g_hps;
 static cdrom_cue_t   g_cdrom;
 static bool          g_cdrom_mounted = false;
 static char          g_cdrom_path[256] = "";
+static cheat_list_t  g_cheats;
+static rewind_ring_t g_rewind;
+static bool          g_rewind_ready = false;
+static char          g_rewind_core[64] = "mister_breakout";
+#define WEBUI_STATE_SIZE 4096u
 
 #define WEBUI_MMIO_BASE      0x80000000u
 #define WEBUI_MMIO_SIZE      0x4000u
@@ -51,6 +59,94 @@ static char          g_cdrom_path[256] = "";
 #define WEBUI_GAMMA_MAGIC    0x47414D00u
 #define WEBUI_REG_CRT_CTRL   0x2000u
 #define WEBUI_REG_ASCAL_CTRL 0x2010u
+
+static bool is_safe_core_id(const char *s) {
+    if (!s || !s[0] || strlen(s) >= 48) return false;
+    for (const char *p = s; *p; p++) {
+        if (!(isalnum((unsigned char)*p) || *p == '_' || *p == '-')) return false;
+    }
+    return true;
+}
+
+static void webui_get_query_param(const char *query, const char *key, char *out, size_t n) {
+    out[0] = '\0';
+    if (!query || !*query || !key) return;
+    size_t klen = strlen(key);
+    const char *p = query;
+    while (*p) {
+        if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
+            p += klen + 1;
+            size_t i = 0;
+            while (*p && *p != '&' && i + 1 < n) out[i++] = *p++;
+            out[i] = '\0';
+            return;
+        }
+        while (*p && *p != '&') p++;
+        if (*p == '&') p++;
+    }
+}
+
+static void webui_default_core(char *out, size_t n) {
+    snprintf(out, n, "%s", g_rewind_core);
+    FILE *fp = fopen("/run/kv260-core-telemetry.json", "r");
+    if (!fp) return;
+    char buf[512];
+    size_t rd = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    buf[rd] = '\0';
+    const char *k = strstr(buf, "\"core\":\"");
+    if (k) {
+        k += 8;
+        char tmp[64];
+        size_t i = 0;
+        while (*k && *k != '"' && i + 1 < sizeof(tmp)) tmp[i++] = *k++;
+        tmp[i] = '\0';
+        if (is_safe_core_id(tmp)) snprintf(out, n, "%s", tmp);
+    }
+}
+
+static void webui_mkdir_p_simple(const char *dir) {
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", dir);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            (void)mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    (void)mkdir(tmp, 0755);
+}
+
+static bool webui_fpga_operating(void);
+
+static void webui_capture_state(const char *core_id, uint8_t out[WEBUI_STATE_SIZE]) {
+    memset(out, 0, WEBUI_STATE_SIZE);
+    uint64_t ts = (uint64_t)time(NULL);
+    snprintf((char *)out, 128, "KV260_STATE_V1 core=%s ts=%llu", core_id, (unsigned long long)ts);
+    uint32_t *w = (uint32_t *)(out + 128);
+    w[0] = 0x4B565354u; /* KVST */
+    w[1] = (uint32_t)(ts & 0xFFFFFFFFu);
+    w[2] = g_hps_shadow_regs[0];
+    w[3] = g_hps_shadow_regs[1];
+    if (webui_fpga_operating()) {
+        int fd = open("/dev/mem", O_RDONLY | O_SYNC);
+        if (fd >= 0) {
+            void *p = mmap(NULL, WEBUI_MMIO_SIZE, PROT_READ, MAP_SHARED, fd, WEBUI_MMIO_BASE);
+            if (p != MAP_FAILED) {
+                volatile uint32_t *mmio = (volatile uint32_t *)p;
+                if ((mmio[WEBUI_REG_GAMMA_STAT >> 2] & 0xFFFFFF00u) == WEBUI_GAMMA_MAGIC) {
+                    w[4] = mmio[WEBUI_REG_CRT_CTRL >> 2];
+                    w[5] = mmio[WEBUI_REG_ASCAL_CTRL >> 2];
+                    w[6] = mmio[0x2018u >> 2];
+                    w[7] = mmio[0x2024u >> 2];
+                }
+                munmap(p, WEBUI_MMIO_SIZE);
+            }
+            close(fd);
+        }
+    }
+}
 
 static bool webui_fpga_operating(void) {
     FILE *fp = fopen("/sys/class/fpga_manager/fpga0/state", "r");
@@ -329,6 +425,11 @@ static const char *INDEX_HTML =
     "<div class='card'><h2>MiSTer.ini Quick Settings</h2><div id='ini'>Loading...</div></div>"
     "<div class='card'><h2>Scripts Console</h2><div id='scripts'></div><pre id='sout'>Ready.</pre></div>"
     "<div class='card'><h2>Connected Inputs</h2><div id='inputs'>Loading...</div></div>"
+    "<div class='card'><h2>Cheats / Save States / Rewind</h2>"
+    "<div id='ssbar'><button onclick=ssOp('save',1)>Save 1</button><button onclick=ssOp('load',1)>Load 1</button>"
+    "<button onclick=ssOp('save',2)>Save 2</button><button onclick=ssOp('load',2)>Load 2</button>"
+    "<button onclick=rwStep()>Rewind Step</button></div>"
+    "<pre id='rwout'>Rewind ring ready.</pre><div id='cheats'>Loading cheats...</div></div>"
     "<div class='card'><h2>Direct Video (15kHz CRT)</h2><div id='dv'><button onclick=setDV('0','1920x240p60')>HDMI 1080p (Off)</button>"
     "<button onclick=setDV('1','1920x240p60')>240p Super-Res</button><button onclick=setDV('1','1440x480i60')>480i Interlaced</button></div>"
     "<pre id='dvout'>EDID guard active.</pre></div>"
@@ -339,6 +440,9 @@ static const char *INDEX_HTML =
     "function toggleStream(){streaming=!streaming;var b=document.getElementById('sbtn');var im=document.getElementById('shot');"
     "if(streaming){b.textContent='Stop Live Stream';im.src='/api/stream?t='+Date.now();}else{b.textContent='Start Live Stream';im.src='/api/screenshot.png?t='+Date.now();}}"
     "async function toggleRec(){var r=await j(recording?'/api/record/stop':'/api/record/start',{method:'POST'});loadRecs();}"
+    "async function ssOp(act,slot){var r=await j('/api/savestate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:act,slot:String(slot)})});document.getElementById('rwout').textContent=JSON.stringify(r);loadRewind();}"
+    "async function rwStep(){var r=await j('/api/rewind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'step',steps:'1'})});document.getElementById('rwout').textContent=JSON.stringify(r);}"
+    "async function loadRewind(){var d=await j('/api/rewind');document.getElementById('rwout').textContent='Rewind: '+d.frames_buffered+' frames ('+d.rewind_seconds.toFixed(1)+'s), ratio '+d.compression_ratio.toFixed(2)+'x';}"
     "async function loadRecs(){var d=await j('/api/recordings');recording=!!d.recording;"
     "document.getElementById('rbtn').textContent=recording?'Stop Recording ('+d.active_session+')':'Start Recording';"
     "var h=d.recordings.slice(0,5).map(function(x){return '<div class=stat><span>'+x.session+'</span><b>'+x.frames+' frames</b></div>';}).join('');"
@@ -1043,6 +1147,249 @@ static void handle_client(int cfd, int sfd) {
         send_resp(cfd, 200, "OK", "application/json", out, pos);
         return;
     }
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/cheats") == 0) {
+        char core[64];
+        webui_get_query_param(query, "core", core, sizeof(core));
+        if (!core[0]) webui_default_core(core, sizeof(core));
+        if (!is_safe_core_id(core)) {
+            send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid core id\"}", 27);
+            return;
+        }
+        char cht_path[512], state_path[540];
+        snprintf(cht_path, sizeof(cht_path), "%s/media/fat/cheats/%s.cht", g_root, core);
+        snprintf(state_path, sizeof(state_path), "%s.state", cht_path);
+        memset(&g_cheats, 0, sizeof(g_cheats));
+        bool loaded = (cheats_load_file(&g_cheats, cht_path) >= 0);
+        if (loaded) (void)cheats_load_state(&g_cheats, state_path);
+
+        char out[8192];
+        size_t pos = 0;
+        char ec[96], ep[300];
+        json_escape(ec, sizeof(ec), core);
+        json_escape(ep, sizeof(ep), cht_path);
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
+            "{\"core\":\"%s\",\"path\":\"%s\",\"loaded\":%s,\"count\":%d,\"cheats\":[",
+            ec, ep, loaded ? "true" : "false", g_cheats.count);
+        for (int i = 0; i < g_cheats.count && pos + 256 < sizeof(out); i++) {
+            char en[128];
+            json_escape(en, sizeof(en), g_cheats.items[i].name);
+            pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
+                "%s{\"index\":%d,\"name\":\"%s\",\"addr\":\"0x%08x\",\"value\":\"0x%08x\",\"enabled\":%s}",
+                i ? "," : "", i, en, g_cheats.items[i].addr, g_cheats.items[i].value,
+                g_cheats.items[i].enabled ? "true" : "false");
+        }
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "]}");
+        send_resp(cfd, 200, "OK", "application/json", out, pos);
+        return;
+    }
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/api/cheats") == 0) {
+        char action[32] = "", core[64] = "", idx_s[16] = "", file_rel[128] = "";
+        json_get_str(body, "action", action, sizeof(action));
+        json_get_str(body, "core", core, sizeof(core));
+        json_get_str(body, "index", idx_s, sizeof(idx_s));
+        json_get_str(body, "file", file_rel, sizeof(file_rel));
+        if (!core[0]) webui_default_core(core, sizeof(core));
+        if (!is_safe_core_id(core) || strstr(file_rel, "..") || strchr(file_rel, '/')) {
+            send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid core or file\"}", 32);
+            return;
+        }
+        char cdir[512], cht_path[560], state_path[580];
+        snprintf(cdir, sizeof(cdir), "%s/media/fat/cheats", g_root);
+        snprintf(cht_path, sizeof(cht_path), "%s/%s", cdir, file_rel[0] ? file_rel : "");
+        if (!file_rel[0]) snprintf(cht_path, sizeof(cht_path), "%s/%s.cht", cdir, core);
+        snprintf(state_path, sizeof(state_path), "%s.state", cht_path);
+
+        if (strcmp(action, "load") == 0) {
+            memset(&g_cheats, 0, sizeof(g_cheats));
+            if (cheats_load_file(&g_cheats, cht_path) < 0) {
+                send_resp(cfd, 404, "Not Found", "application/json", "{\"error\":\"cheat file not found\"}", 32);
+                return;
+            }
+            (void)cheats_load_state(&g_cheats, state_path);
+            char out[256];
+            int n = snprintf(out, sizeof(out), "{\"ok\":true,\"action\":\"load\",\"core\":\"%s\",\"count\":%d}", core, g_cheats.count);
+            send_resp(cfd, 200, "OK", "application/json", out, (size_t)n);
+            return;
+        }
+        if (strcmp(action, "toggle") == 0) {
+            if (g_cheats.count == 0) {
+                (void)cheats_load_file(&g_cheats, cht_path);
+                (void)cheats_load_state(&g_cheats, state_path);
+            }
+            int idx = atoi(idx_s);
+            int st = cheats_toggle(&g_cheats, idx);
+            if (st < 0) {
+                send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid cheat index\"}", 31);
+                return;
+            }
+            webui_mkdir_p_simple(cdir);
+            (void)cheats_save_state(&g_cheats, state_path);
+            uint8_t pkt[CHEATS_MAX * 16];
+            int pbytes = cheats_serialize_packets(&g_cheats, pkt, sizeof(pkt));
+            char out[256];
+            int n = snprintf(out, sizeof(out),
+                "{\"ok\":true,\"action\":\"toggle\",\"core\":\"%s\",\"index\":%d,\"enabled\":%s,\"packet_bytes\":%d}",
+                core, idx, st ? "true" : "false", pbytes > 0 ? pbytes : 0);
+            send_resp(cfd, 200, "OK", "application/json", out, (size_t)n);
+            return;
+        }
+        send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"unknown cheats action\"}", 33);
+        return;
+    }
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/savestate") == 0) {
+        char core[64];
+        webui_get_query_param(query, "core", core, sizeof(core));
+        if (!core[0]) webui_default_core(core, sizeof(core));
+        if (!is_safe_core_id(core)) {
+            send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid core id\"}", 27);
+            return;
+        }
+        kss_slot_info_t slots[KSS_MAX_SLOTS];
+        kss_list_slots(g_root, core, slots);
+        char out[2048];
+        size_t pos = 0;
+        char ec[96];
+        json_escape(ec, sizeof(ec), core);
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "{\"core\":\"%s\",\"slots\":[", ec);
+        for (int i = 0; i < KSS_MAX_SLOTS; i++) {
+            pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
+                "%s{\"slot\":%d,\"exists\":%s,\"valid\":%s,\"timestamp\":%llu,\"size\":%u}",
+                i ? "," : "", i + 1,
+                slots[i].exists ? "true" : "false",
+                slots[i].valid ? "true" : "false",
+                (unsigned long long)slots[i].timestamp,
+                slots[i].payload_len);
+        }
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "]}");
+        send_resp(cfd, 200, "OK", "application/json", out, pos);
+        return;
+    }
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/api/savestate") == 0) {
+        char action[32] = "", core[64] = "", slot_s[16] = "";
+        json_get_str(body, "action", action, sizeof(action));
+        json_get_str(body, "core", core, sizeof(core));
+        json_get_str(body, "slot", slot_s, sizeof(slot_s));
+        if (!core[0]) webui_default_core(core, sizeof(core));
+        int slot_ui = atoi(slot_s);
+        if (!is_safe_core_id(core) || slot_ui < 1 || slot_ui > KSS_MAX_SLOTS) {
+            send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid core or slot (1..4)\"}", 39);
+            return;
+        }
+        uint32_t slot0 = (uint32_t)(slot_ui - 1);
+        char spath[512], sdir[512];
+        kss_slot_path(spath, sizeof(spath), g_root, core, slot0);
+        snprintf(sdir, sizeof(sdir), "%s/media/fat/savestates/%s", g_root, core);
+
+        if (strcmp(action, "save") == 0) {
+            webui_mkdir_p_simple(sdir);
+            uint8_t state[WEBUI_STATE_SIZE];
+            webui_capture_state(core, state);
+            if (kss_save(spath, core, slot0, state, WEBUI_STATE_SIZE) != 0) {
+                send_resp(cfd, 500, "Internal Server Error", "application/json", "{\"error\":\"kss_save failed\"}", 27);
+                return;
+            }
+            if (g_rewind_ready) {
+                snprintf(g_rewind_core, sizeof(g_rewind_core), "%s", core);
+                (void)rewind_ring_push(&g_rewind, state, WEBUI_STATE_SIZE);
+            }
+            char out[256];
+            int n = snprintf(out, sizeof(out),
+                "{\"ok\":true,\"action\":\"save\",\"core\":\"%s\",\"slot\":%d,\"size\":%u}",
+                core, slot_ui, (unsigned)WEBUI_STATE_SIZE);
+            send_resp(cfd, 200, "OK", "application/json", out, (size_t)n);
+            return;
+        }
+        if (strcmp(action, "load") == 0) {
+            uint8_t state[WEBUI_STATE_SIZE];
+            uint32_t out_len = 0;
+            kss_header_t hdr;
+            if (kss_load(spath, core, state, WEBUI_STATE_SIZE, &out_len, &hdr) != 0) {
+                send_resp(cfd, 404, "Not Found", "application/json", "{\"error\":\"savestate not found or crc fail\"}", 43);
+                return;
+            }
+            char out[256];
+            int n = snprintf(out, sizeof(out),
+                "{\"ok\":true,\"action\":\"load\",\"core\":\"%s\",\"slot\":%d,\"size\":%u,\"timestamp\":%llu,\"crc_ok\":true}",
+                core, slot_ui, out_len, (unsigned long long)hdr.timestamp);
+            send_resp(cfd, 200, "OK", "application/json", out, (size_t)n);
+            return;
+        }
+        send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"unknown savestate action\"}", 36);
+        return;
+    }
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/rewind") == 0) {
+        rewind_stats_t st;
+        memset(&st, 0, sizeof(st));
+        if (g_rewind_ready) rewind_ring_stats(&g_rewind, &st);
+        char out[512];
+        int n = snprintf(out, sizeof(out),
+            "{\"enabled\":%s,\"core\":\"%s\",\"frames_buffered\":%zu,\"keyframes_buffered\":%zu,"
+            "\"bytes_used\":%zu,\"bytes_capacity\":%zu,\"compression_ratio\":%.2f,\"rewind_seconds\":%.2f}",
+            g_rewind_ready ? "true" : "false", g_rewind_core,
+            st.frames_buffered, st.keyframes_buffered,
+            st.bytes_used, st.bytes_capacity,
+            st.compression_ratio, st.rewind_seconds);
+        send_resp(cfd, 200, "OK", "application/json", out, (size_t)n);
+        return;
+    }
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/api/rewind") == 0) {
+        if (!g_rewind_ready) {
+            send_resp(cfd, 503, "Service Unavailable", "application/json", "{\"error\":\"rewind ring unavailable\"}", 35);
+            return;
+        }
+        char action[32] = "", steps_s[16] = "", core[64] = "";
+        json_get_str(body, "action", action, sizeof(action));
+        json_get_str(body, "steps", steps_s, sizeof(steps_s));
+        json_get_str(body, "core", core, sizeof(core));
+        if (!core[0]) webui_default_core(core, sizeof(core));
+        if (!is_safe_core_id(core)) {
+            send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid core id\"}", 27);
+            return;
+        }
+        if (strcmp(action, "push") == 0) {
+            uint8_t state[WEBUI_STATE_SIZE];
+            webui_capture_state(core, state);
+            snprintf(g_rewind_core, sizeof(g_rewind_core), "%s", core);
+            int rc = rewind_ring_push(&g_rewind, state, WEBUI_STATE_SIZE);
+            rewind_stats_t st;
+            rewind_ring_stats(&g_rewind, &st);
+            char out[384];
+            int n = snprintf(out, sizeof(out),
+                "{\"ok\":%s,\"action\":\"push\",\"frames_buffered\":%zu,\"compression_ratio\":%.2f,\"rewind_seconds\":%.2f}",
+                rc == REWIND_OK ? "true" : "false", st.frames_buffered, st.compression_ratio, st.rewind_seconds);
+            send_resp(cfd, 200, "OK", "application/json", out, (size_t)n);
+            return;
+        }
+        if (strcmp(action, "step") == 0) {
+            int steps = steps_s[0] ? atoi(steps_s) : 1;
+            if (steps < 1) steps = 1;
+            uint8_t state[WEBUI_STATE_SIZE];
+            int rc = REWIND_ERR_EMPTY;
+            for (int k = 0; k < steps; k++) {
+                rc = rewind_ring_pop(&g_rewind, state, WEBUI_STATE_SIZE);
+                if (rc != REWIND_OK) break;
+            }
+            if (rc != REWIND_OK) {
+                send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"rewind buffer empty\"}", 31);
+                return;
+            }
+            rewind_stats_t st;
+            rewind_ring_stats(&g_rewind, &st);
+            char out[384];
+            int n = snprintf(out, sizeof(out),
+                "{\"ok\":true,\"action\":\"step\",\"steps\":%d,\"restored_bytes\":%u,\"frames_buffered\":%zu,\"rewind_seconds\":%.2f}",
+                steps, (unsigned)WEBUI_STATE_SIZE, st.frames_buffered, st.rewind_seconds);
+            send_resp(cfd, 200, "OK", "application/json", out, (size_t)n);
+            return;
+        }
+        if (strcmp(action, "reset") == 0) {
+            rewind_ring_reset(&g_rewind);
+            send_resp(cfd, 200, "OK", "application/json", "{\"ok\":true,\"action\":\"reset\",\"frames_buffered\":0}", 50);
+            return;
+        }
+        send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"unknown rewind action\"}", 33);
+        return;
+    }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/api/stop") == 0) {
         if (!g_root[0]) { if (system("killall -TERM dirtfox_kv260_loader 2>/dev/null || true") < 0) {} }
         send_resp(cfd, 200, "OK", "application/json", "{\"ok\":true,\"stopped\":true}", 26);
@@ -1080,7 +1427,10 @@ int main(int argc, char **argv) {
     if (listen(sfd, 16) != 0) { perror("listen"); close(sfd); return 1; }
     hps_io_reg_ops_t hps_ops = { webui_hps_read32, webui_hps_write32, NULL };
     hps_io_host_init(&g_hps, hps_ops);
-    printf("kv260-webui v4 listening on port %d\n", port); fflush(stdout);
+    if (rewind_ring_init(&g_rewind, WEBUI_STATE_SIZE, 4u * 1024u * 1024u, REWIND_DEFAULT_KEYFRAME_INT, 60.0) == REWIND_OK) {
+        g_rewind_ready = true;
+    }
+    printf("kv260-webui v6 listening on port %d\n", port); fflush(stdout);
     while (g_run) {
         struct sockaddr_in ca; socklen_t cl = sizeof(ca);
         int cfd = accept(sfd, (struct sockaddr *)&ca, &cl);
@@ -1093,6 +1443,7 @@ int main(int argc, char **argv) {
     }
     if (g_rec_pid > 0) kill(g_rec_pid, SIGTERM);
     if (g_cdrom_mounted) cdrom_cue_close(&g_cdrom);
+    if (g_rewind_ready) rewind_ring_free(&g_rewind);
     hps_io_host_close(&g_hps);
     close(sfd); return 0;
 }

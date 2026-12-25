@@ -333,7 +333,48 @@ int main(int argc, char **argv) {
     assert((fl & 1u) == 1u);
     printf("[PASS] Test 3: Registered AXI4-Lite router (W-before-AW, AW-before-W, dual-clk gamma, 0x3000 DECERR) + sticky flush_done verified\n");
 
-    printf("ALL tb_sys_top TESTS PASSED (3/3)\n");
+    // 4. Verify 2048-frame 48 kHz PCM FIFO (0x2028/0x202C), Peak Meter (0x2030), and PL Test Tone (0x200C[4])
+    uint32_t fstat0 = axi_read(dut, 0x202C);
+    uint32_t fcnt0  = fstat0 & 0xFFFu;
+    uint32_t peak0  = axi_read(dut, 0x2030);
+    printf("AUD_FIFO_STAT=0x%08x (cnt=%u) AUD_PEAK=0x%08x\n", fstat0, fcnt0, peak0);
+    assert(fcnt0 > 10);
+    assert(peak0 != 0);
+
+    axi_write(dut, 0x202C, 1u); // clear FIFO
+    axi_write(dut, 0x2030, 1u); // clear peak
+    assert((axi_read(dut, 0x202C) & 0xFFFu) == 0u);
+    assert(axi_read(dut, 0x2030) == 0u);
+
+    axi_write(dut, 0x200C, 0x00808010u); // test_tone=1, LPF bypass, unity L/R
+    for (int s = 0; s < 100; s++) {
+        dut->aud_sample_en = 1;
+        tick_both(dut);
+        dut->aud_sample_en = 0;
+        for (int k = 0; k < 4; k++) tick_both(dut);
+    }
+    uint32_t fstat1 = axi_read(dut, 0x202C);
+    uint32_t fcnt1  = fstat1 & 0xFFFu;
+    assert(fcnt1 == 100u);
+    int16_t min_l = 32767, max_l = -32768, min_r = 32767, max_r = -32768;
+    for (int s = 0; s < 100; s++) {
+        uint32_t w = axi_read(dut, 0x2028);
+        int16_t l = (int16_t)(w & 0xFFFFu);
+        int16_t r = (int16_t)((w >> 16) & 0xFFFFu);
+        if (l < min_l) min_l = l;
+        if (l > max_l) max_l = l;
+        if (r < min_r) min_r = r;
+        if (r > max_r) max_r = r;
+    }
+    assert((axi_read(dut, 0x202C) & 0xFFFu) == 0u);
+    uint32_t peak1 = axi_read(dut, 0x2030);
+    printf("Test tone popped 100 frames: L=[%d..%d] R=[%d..%d] peak=0x%08x\n", min_l, max_l, min_r, max_r, peak1);
+    assert(max_l >= 8000 && min_l <= -8000);
+    assert(max_r >= 8000 && min_r <= -8000);
+    axi_write(dut, 0x200C, 0x00808001u); // restore normal audio
+    printf("[PASS] Test 4: 2048-frame PCM FIFO (0x2028/0x202C), Peak Meter (0x2030) & PL Test Tone verified\n");
+
+    printf("ALL tb_sys_top TESTS PASSED (4/4)\n");
     delete dut;
     return 0;
 }

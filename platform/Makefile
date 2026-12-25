@@ -7,7 +7,7 @@ LDFLAGS_M  ?= -lm
 BUILD_DIR  := build-host
 AARCH_DIR  := build-aarch64
 MENU_SRCS  := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c src/fb_ui.c src/cheats.c
-WEBUI_SRCS := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c src/hps_io_host.c src/cdrom_cue.c
+WEBUI_SRCS := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c src/hps_io_host.c src/cdrom_cue.c src/cheats.c src/savestate.c src/rewind_ring.c
 DAEMON_SRCS := src/hps_io_host.c src/cdrom_cue.c src/input_map.c src/mister_ini.c
 
 .PHONY: all host aarch64 test clean
@@ -32,7 +32,7 @@ $(BUILD_DIR)/kv260-lanlink: src/kv260_lanlink.c src/lanlink.c | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ src/kv260_lanlink.c src/lanlink.c
 
 $(BUILD_DIR)/kv260-hps-daemon: src/kv260_hps_daemon.c $(DAEMON_SRCS) | $(BUILD_DIR)
-	$(CC_HOST) $(CFLAGS) -o $@ src/kv260_hps_daemon.c $(DAEMON_SRCS)
+	$(CC_HOST) $(CFLAGS) -o $@ src/kv260_hps_daemon.c $(DAEMON_SRCS) -lpthread
 
 aarch64: $(AARCH_DIR) $(AARCH_DIR)/kv260-menu $(AARCH_DIR)/kv260-tone $(AARCH_DIR)/kv260-webui $(AARCH_DIR)/kv260-lanlink $(AARCH_DIR)/kv260-hps-daemon
 
@@ -49,7 +49,7 @@ $(AARCH_DIR)/kv260-lanlink: src/kv260_lanlink.c src/lanlink.c | $(AARCH_DIR)
 	$(CC_AARCH64) $(CFLAGS) -static -o $@ src/kv260_lanlink.c src/lanlink.c
 
 $(AARCH_DIR)/kv260-hps-daemon: src/kv260_hps_daemon.c $(DAEMON_SRCS) | $(AARCH_DIR)
-	$(CC_AARCH64) $(CFLAGS) -static -o $@ src/kv260_hps_daemon.c $(DAEMON_SRCS)
+	$(CC_AARCH64) $(CFLAGS) -static -o $@ src/kv260_hps_daemon.c $(DAEMON_SRCS) -lpthread
 
 $(BUILD_DIR)/test_mister_ini: tests/test_mister_ini.c src/mister_ini.c | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ tests/test_mister_ini.c src/mister_ini.c

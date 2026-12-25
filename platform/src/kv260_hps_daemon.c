@@ -17,7 +17,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
+#include <sys/ioctl.h>
+#include <sound/asound.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,6 +46,9 @@
 #define KV260_REG_AXI_ERR    0x201Cu
 #define KV260_REG_CORE_FTIME 0x2020u
 #define KV260_REG_CORE_FRAMES 0x2024u
+#define KV260_REG_AUD_FIFO_DATA 0x2028u
+#define KV260_REG_AUD_FIFO_STAT 0x202Cu
+#define KV260_REG_AUD_PEAK      0x2030u
 #define KV260_DEFAULT_SYS_CLK_HZ 50000000u
 #define KV260_TELEMETRY_PATH "/run/kv260-core-telemetry.json"
 
@@ -348,6 +355,125 @@ static int daemon_sram_read_cb(void *ctx, uint8_t *buf, size_t max_len, size_t *
     return 0;
 }
 
+
+/* ============================================================================
+ * Low-latency 48 kHz stereo S16_LE ALSA DPDMA audio bridge (/dev/snd/pcmC0D0p)
+ * Drains kv260_sys_top's 2048-frame URAM PCM FIFO (0x2028/0x202C) via raw
+ * Linux kernel ioctls (zero libasound dependency).
+ * ============================================================================ */
+#define ALSA_PERIOD_FRAMES 256u
+#define ALSA_PERIODS       4u
+#define ALSA_BUFFER_FRAMES (ALSA_PERIOD_FRAMES * ALSA_PERIODS)
+
+typedef struct {
+    volatile bool  run;
+    bool           started;
+    daemon_mmio_t *mmio;
+    pthread_t      tid;
+    uint64_t       frames_written;
+    uint32_t       xruns;
+} daemon_alsa_t;
+
+static void alsa_mask_set(struct snd_mask *m, unsigned int bit) {
+    m->bits[bit / 32u] |= (1u << (bit % 32u));
+}
+
+static void alsa_interval_set(struct snd_interval *iv, unsigned int val) {
+    iv->min = val; iv->max = val; iv->openmin = 0; iv->openmax = 0; iv->integer = 1; iv->empty = 0;
+}
+
+static int daemon_alsa_open_pcm(void) {
+    int fd = open("/dev/snd/pcmC0D0p", O_RDWR);
+    if (fd < 0) return -1;
+
+    struct snd_pcm_hw_params hp;
+    memset(&hp, 0, sizeof(hp));
+    for (int i = 0; i <= SNDRV_PCM_HW_PARAM_LAST_MASK - SNDRV_PCM_HW_PARAM_FIRST_MASK; i++)
+        memset(hp.masks[i].bits, 0xFF, sizeof(hp.masks[i].bits));
+    for (int i = 0; i <= SNDRV_PCM_HW_PARAM_LAST_INTERVAL - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL; i++) {
+        hp.intervals[i].min = 0;
+        hp.intervals[i].max = ~0u;
+    }
+    hp.rmask = ~0u;
+    hp.cmask = 0;
+
+    memset(&hp.masks[SNDRV_PCM_HW_PARAM_ACCESS - SNDRV_PCM_HW_PARAM_FIRST_MASK], 0, sizeof(struct snd_mask));
+    alsa_mask_set(&hp.masks[SNDRV_PCM_HW_PARAM_ACCESS - SNDRV_PCM_HW_PARAM_FIRST_MASK], SNDRV_PCM_ACCESS_RW_INTERLEAVED);
+    memset(&hp.masks[SNDRV_PCM_HW_PARAM_FORMAT - SNDRV_PCM_HW_PARAM_FIRST_MASK], 0, sizeof(struct snd_mask));
+    alsa_mask_set(&hp.masks[SNDRV_PCM_HW_PARAM_FORMAT - SNDRV_PCM_HW_PARAM_FIRST_MASK], SNDRV_PCM_FORMAT_S16_LE);
+    alsa_interval_set(&hp.intervals[SNDRV_PCM_HW_PARAM_CHANNELS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL], 2u);
+    alsa_interval_set(&hp.intervals[SNDRV_PCM_HW_PARAM_RATE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL], 48000u);
+    alsa_interval_set(&hp.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL], ALSA_PERIOD_FRAMES);
+    alsa_interval_set(&hp.intervals[SNDRV_PCM_HW_PARAM_PERIODS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL], ALSA_PERIODS);
+
+    if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hp) < 0) { close(fd); return -1; }
+
+    struct snd_pcm_sw_params sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.tstamp_mode       = SNDRV_PCM_TSTAMP_NONE;
+    sp.period_step       = 1;
+    sp.avail_min         = ALSA_PERIOD_FRAMES;
+    sp.start_threshold   = ALSA_PERIOD_FRAMES * 2u;
+    sp.stop_threshold    = ALSA_BUFFER_FRAMES;
+    sp.boundary          = ALSA_BUFFER_FRAMES * 1024u;
+    if (ioctl(fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sp) < 0) { close(fd); return -1; }
+    if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) { close(fd); return -1; }
+    return fd;
+}
+
+static void *daemon_alsa_thread(void *arg) {
+    daemon_alsa_t *ctx = (daemon_alsa_t *)arg;
+    struct sched_param sp = { .sched_priority = 40 };
+    (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+
+    int fd = daemon_alsa_open_pcm();
+    if (fd < 0) return NULL;
+
+    /* Clear PL PCM FIFO before streaming */
+    mmio_write32(ctx->mmio, KV260_REG_AUD_FIFO_STAT, 1u);
+
+    uint32_t buf[ALSA_PERIOD_FRAMES];
+    uint32_t last_sample = 0u;
+    while (ctx->run) {
+        uint32_t filled = 0u;
+        while (filled < ALSA_PERIOD_FRAMES && ctx->run) {
+            uint32_t stat = mmio_read32(ctx->mmio, KV260_REG_AUD_FIFO_STAT);
+            uint32_t avail = stat & 0xFFFu;
+            if (avail == 0u) {
+                usleep(1000);
+                continue;
+            }
+            uint32_t take = ALSA_PERIOD_FRAMES - filled;
+            if (take > avail) take = avail;
+            for (uint32_t i = 0; i < take; i++) {
+                uint32_t w = mmio_read32(ctx->mmio, KV260_REG_AUD_FIFO_DATA);
+                buf[filled++] = w;
+                last_sample = w;
+            }
+        }
+        if (!ctx->run) break;
+        while (filled < ALSA_PERIOD_FRAMES) buf[filled++] = last_sample;
+
+        struct snd_xferi x;
+        memset(&x, 0, sizeof(x));
+        x.buf    = buf;
+        x.frames = ALSA_PERIOD_FRAMES;
+        if (ioctl(fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) < 0) {
+            if (errno == EPIPE || errno == ESTRPIPE) {
+                ctx->xruns++;
+                (void)ioctl(fd, SNDRV_PCM_IOCTL_PREPARE);
+            } else {
+                usleep(2000);
+            }
+        } else {
+            ctx->frames_written += ALSA_PERIOD_FRAMES;
+        }
+    }
+    (void)ioctl(fd, SNDRV_PCM_IOCTL_DROP);
+    close(fd);
+    return NULL;
+}
+
 static void write_telemetry_json(const char *path, const char *core_name,
                                  uint32_t ascal_meas, uint32_t ftime,
                                  uint32_t frames, double core_fps,
@@ -404,6 +530,7 @@ int main(int argc, char **argv) {
     bool once     = false;
     bool autoload = false;
     bool verbose  = false;
+    bool no_audio = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) {
@@ -438,6 +565,8 @@ int main(int argc, char **argv) {
             once = true;
         } else if (strcmp(argv[i], "--verbose") == 0) {
             verbose = true;
+        } else if (strcmp(argv[i], "--no-audio") == 0) {
+            no_audio = true;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             usage(argv[0]);
             return 0;
@@ -521,6 +650,17 @@ int main(int argc, char **argv) {
     daemon_inputs_t inputs;
     daemon_inputs_open(&inputs, input_dir, config_dir, core_name);
 
+    /* Start live 48 kHz ALSA DPDMA audio bridge thread if live & /dev/snd/pcmC0D0p present */
+    daemon_alsa_t alsa;
+    memset(&alsa, 0, sizeof(alsa));
+    if (!dry_run && !once && !no_audio && access("/dev/snd/pcmC0D0p", R_OK | W_OK) == 0) {
+        alsa.run  = true;
+        alsa.mmio = &mmio;
+        if (pthread_create(&alsa.tid, NULL, daemon_alsa_thread, &alsa) == 0) {
+            alsa.started = true;
+        }
+    }
+
     /* Main 120 Hz service loop (or single pass with --once / --dry-run) */
     uint64_t last_rtc_ms = 0;
     int sd_ops_total = 0;
@@ -587,6 +727,10 @@ int main(int argc, char **argv) {
                rtc_lo, rtc_hi, ts_reg);
     }
 
+    if (alsa.started) {
+        alsa.run = false;
+        pthread_join(alsa.tid, NULL);
+    }
     daemon_inputs_close(&inputs);
     if (cd_open) cdrom_cue_close(&cd);
     hps_io_host_close(&host);

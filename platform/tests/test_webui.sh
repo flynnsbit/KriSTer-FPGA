@@ -91,4 +91,25 @@ curl -sf -X POST -H 'Content-Type: application/json' -d '{"filter":"sharp_biline
 curl -sf "http://127.0.0.1:${PORT}/api/scaler" | grep -q '"rotate":"90"'
 BAD_SC=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"filter":"bogus"}' "http://127.0.0.1:${PORT}/api/scaler")
 [ "$BAD_SC" = "400" ] || { echo "FAIL: expected 400 on bad scaler filter, got $BAD_SC"; exit 1; }
-echo "PASS: test_webui v5 (all v1..v4 + /api/scaler filter/TATE/scanlines + corebadge)"
+# v6: /api/cheats, /api/savestate (slots 1..4), /api/rewind + path-traversal guards
+mkdir -p "$TMP/root/media/fat/cheats"
+printf 'Infinite Lives=00001000:09
+Max Score=00001004:99:00:FF
+' > "$TMP/root/media/fat/cheats/mister_breakout.cht"
+curl -sf "http://127.0.0.1:${PORT}/api/cheats?core=mister_breakout" | grep -q '"count":2'
+curl -sf -X POST -H 'Content-Type: application/json' -d '{"action":"toggle","core":"mister_breakout","index":"0"}' "http://127.0.0.1:${PORT}/api/cheats" | grep -q '"enabled":true'
+curl -sf "http://127.0.0.1:${PORT}/api/cheats?core=mister_breakout" | grep -q '"enabled":true'
+BAD_CH=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/api/cheats?core=../../etc")
+[ "$BAD_CH" = "400" ] || { echo "FAIL: expected 400 on cheat traversal, got $BAD_CH"; exit 1; }
+
+curl -sf -X POST -H 'Content-Type: application/json' -d '{"action":"save","core":"mister_breakout","slot":"1"}' "http://127.0.0.1:${PORT}/api/savestate" | grep -q '"size":4096'
+curl -sf "http://127.0.0.1:${PORT}/api/savestate?core=mister_breakout" | grep -q '"valid":true'
+curl -sf -X POST -H 'Content-Type: application/json' -d '{"action":"load","core":"mister_breakout","slot":"1"}' "http://127.0.0.1:${PORT}/api/savestate" | grep -q '"crc_ok":true'
+BAD_SS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"action":"save","core":"../evil","slot":"1"}' "http://127.0.0.1:${PORT}/api/savestate")
+[ "$BAD_SS" = "400" ] || { echo "FAIL: expected 400 on savestate traversal, got $BAD_SS"; exit 1; }
+
+curl -sf -X POST -H 'Content-Type: application/json' -d '{"action":"push","core":"mister_breakout"}' "http://127.0.0.1:${PORT}/api/rewind" | grep -q '"frames_buffered":2'
+curl -sf "http://127.0.0.1:${PORT}/api/rewind" | grep -q '"compression_ratio":'
+curl -sf -X POST -H 'Content-Type: application/json' -d '{"action":"step","steps":"1"}' "http://127.0.0.1:${PORT}/api/rewind" | grep -q '"restored_bytes":4096'
+curl -sf -X POST -H 'Content-Type: application/json' -d '{"action":"reset"}' "http://127.0.0.1:${PORT}/api/rewind" | grep -q '"frames_buffered":0'
+echo "PASS: test_webui v6 (all v1..v5 + /api/cheats + /api/savestate + /api/rewind + traversal guards)"
