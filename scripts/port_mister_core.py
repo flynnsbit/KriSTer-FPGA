@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""Automated MiSTer-devel -> AMD Kria KV260 (Vivado 2024.1) Core Porting Engine."""
+import argparse, glob, math, os, re, shutil, subprocess, sys
+
+VIVADO_BIN = "/data/misterplex/Xilinx/Vivado/2024.1/bin/vivado"
+BOOTGEN_BIN = "/data/misterplex/Xilinx/Vivado/2024.1/bin/bootgen"
+
+SYS_EXCLUDE_BASENAMES = {
+    "sys_top.v", "sys_top.sv", "hps_io.sv", "hps_io.v",
+    "ascal.vhd", "vip.v", "vip_config.sv", "hdmi_config.sv",
+    "i2c.v", "ltc2944.sv", "mcp23009.sv", "joydb9md.sv", "joydb15.sv",
+    "osd.sv", "sigma_delta_dac.v", "audio_out.v", "audio_mix.v",
+    "ddr_svc.sv", "ddram.sv", "f2h_sdram.v", "soc_system.v",
+    "pll.v", "pll_0002.v", "pll_hdmi.v", "pll_hdmi_0002.v",
+    "pll_audio.v", "pll_audio_0002.v", "pll_cfg.v", "pll_cfg_0002.v",
+    "pll_hdmi_adj.vhd", "pll_q13.v", "pll_hdmi_q13.v", "pll_audio_q13.v",
+    "sys_top.sdc", "avalon_st_adapter.v", "spi.v", "uart.v",
+    "alsa.v", "i2s.v", "spdif.v", "lowpass2.v", "mcp23009_init.sv",
+    "cyc5_io.sv", "build_id.v", "hq2x.sv", "hq2x_table.sv", "hq2x_buf.sv", "hq2x_in.sv", "hq2x_out.sv", "video_mixer.sv", "arcade_video.v", "scandoubler.v", "screen_rotate.v", "video_freak.sv", "video_cleaner.sv", "gamma_corr.sv", "shadowmask.sv",
+}
+SYS_EXCLUDE_PREFIXES = ("pll", "soc_system", "vip", "hdmi", "f2h_", "avalon_", "hps_io")
+
+def find_qsf(repo_dir):
+    qsfs = sorted(glob.glob(os.path.join(repo_dir, "*.qsf")))
+    if not qsfs:
+        raise FileNotFoundError(f"No .qsf found in {repo_dir}")
+    for q in qsfs:
+        bn = os.path.basename(q)
+        if "_Q13" not in bn and "DualSDR" not in bn:
+            return q
+    for q in qsfs:
+        if "DualSDR" not in os.path.basename(q):
+            return q
+    return qsfs[0]
+
+def parse_qsf_and_qip(qsf_path, repo_dir):
+    files, seen, macros, inc_dirs = [], set(), [], [repo_dir]
+    file_re = re.compile(r'set_global_assignment\s+-name\s+(SYSTEMVERILOG_FILE|VERILOG_FILE|VHDL_FILE|QIP_FILE|SEARCH_PATH|VERILOG_MACRO)\s+(?:"([^"]+)"|(\S+))')
+    qip_re = re.compile(r'set_global_assignment\s+-name\s+(SYSTEMVERILOG_FILE|VERILOG_FILE|VHDL_FILE|QIP_FILE|SEARCH_PATH|VERILOG_MACRO)\s+(?:\[file\s+join\s+\$::quartus\(qip_path\)\s+(?:"([^"]+)"|([^\]]+))\]|"([^"]+)"|(\S+))')
+    def resolve_path(base_dir, raw):
+        raw = raw.strip().strip('"').strip("'")
+        raw = raw.replace("$::quartus(qip_path)/", "").replace("$::quartus(qip_path)", "")
+        p = os.path.normpath(os.path.join(base_dir, raw))
+        if not os.path.exists(p):
+            p2 = os.path.normpath(os.path.join(repo_dir, raw))
+            if os.path.exists(p2):
+                return p2
+        return p
+    def should_skip(abs_path):
+        rel = os.path.relpath(abs_path, repo_dir).replace("\\", "/")
+        bn = os.path.basename(abs_path).lower()
+        if bn in SYS_EXCLUDE_BASENAMES:
+            return True
+        if rel.startswith("sys/") or "/sys/" in rel:
+            for pref in SYS_EXCLUDE_PREFIXES:
+                if bn.startswith(pref):
+                    return True
+            if bn in ("sys.qip", "sys_top.v", "sys_top.sv", "hps_io.sv"):
+                return True
+        if bn.endswith(".qip") and (bn.startswith("pll") or bn == "sys.qip"):
+            return True
+        return False
+    def visit(path, is_qip=False):
+        base_dir = os.path.dirname(path)
+        try:
+            txt = open(path, "r", errors="ignore").read()
+        except OSError:
+            return
+        for line in txt.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            sm = re.match(r'^source\s+(?:"([^"]+)"|(\S+))', line)
+            if sm:
+                sval = (sm.group(1) or sm.group(2)).strip()
+                if sval.startswith("sys/"):
+                    continue
+                starget = resolve_path(base_dir, sval)
+                if os.path.exists(starget) and starget not in seen:
+                    seen.add(starget)
+                    visit(starget, is_qip=True)
+                continue
+            m = qip_re.search(line) if is_qip else file_re.search(line)
+            if not m:
+                m = qip_re.search(line)
+            if not m:
+                continue
+            kind = m.group(1)
+            val = next((g for g in m.groups()[1:] if g is not None), "").strip()
+            if not val:
+                continue
+            if kind == "VERILOG_MACRO":
+                macros.append(val.strip('"'))
+                continue
+            if kind == "SEARCH_PATH":
+                d = resolve_path(base_dir, val)
+                if os.path.isdir(d) and d not in inc_dirs:
+                    inc_dirs.append(d)
+                continue
+            target = resolve_path(base_dir, val)
+            if kind == "QIP_FILE":
+                bn = os.path.basename(target).lower()
+                if bn.startswith("pll") or bn == "sys.qip":
+                    continue
+                if os.path.exists(target) and target not in seen:
+                    seen.add(target)
+                    visit(target, is_qip=True)
+                continue
+            if not os.path.exists(target) or should_skip(target):
+                continue
+            if target not in seen:
+                seen.add(target)
+                files.append((kind, target))
+    visit(qsf_path, is_qip=False)
+    sys_dir = os.path.join(repo_dir, "sys")
+    if os.path.isdir(sys_dir):
+        if sys_dir not in inc_dirs:
+            inc_dirs.append(sys_dir)
+        keep_sys = ["math.sv"]
+        for fn in keep_sys:
+            fp = os.path.join(sys_dir, fn)
+            if os.path.exists(fp) and fp not in seen:
+                seen.add(fp)
+                kind = "SYSTEMVERILOG_FILE" if fn.endswith(".sv") else "VERILOG_FILE"
+                files.append((kind, fp))
+    return files, macros, inc_dirs
+
+def extract_pll_freqs(repo_dir):
+    candidates = [
+        os.path.join(repo_dir, "sys", "pll_0002.v"),
+        os.path.join(repo_dir, "pll_0002.v"),
+        os.path.join(repo_dir, "rtl", "pll_0002.v"),
+    ] + glob.glob(os.path.join(repo_dir, "**", "pll*0002.v"), recursive=True)
+    freq_re = re.compile(r'output_clock_frequency(\d+)\s*\("([0-9.]+)\s*MHz"\)')
+    freqs = {}
+    for c in candidates:
+        bn = os.path.basename(c).lower()
+        if "hdmi" in bn or "audio" in bn:
+            continue
+        if os.path.exists(c):
+            txt = open(c, "r", errors="ignore").read()
+            for idx, val in freq_re.findall(txt):
+                f = float(val)
+                if f > 0.1:
+                    freqs[int(idx)] = f
+            if freqs:
+                break
+    if not freqs:
+        freqs = {0: 48.0, 1: 24.0, 2: 12.0}
+    return freqs
+
+def solve_mmcm(freqs, clkin_mhz=50.0):
+    f0 = freqs.get(0, 50.0)
+    best = None
+    for d in (1, 2, 3, 4, 5):
+        pfd = clkin_mhz / d
+        if pfd < 10.0 or pfd > 450.0:
+            continue
+        m_min = max(16, int(math.ceil(800.0 / pfd * 8)))
+        m_max = min(1024, int(math.floor(1600.0 / pfd * 8)))
+        for m8 in range(m_min, m_max + 1):
+            mult_f = m8 / 8.0
+            vco = pfd * mult_f
+            if vco < 800.0 or vco > 1600.0:
+                continue
+            div0 = max(2.0, min(128.0, round((vco / f0) * 8.0) / 8.0))
+            err = abs((vco / div0) - f0) / f0
+            divs = {0: div0}
+            for idx in range(1, 6):
+                if idx in freqs:
+                    fi = freqs[idx]
+                    di = max(1, min(128, int(round(vco / fi))))
+                    divs[idx] = di
+                    err += abs((vco / di) - fi) / fi
+                else:
+                    divs[idx] = max(1, min(128, int(round(vco / f0))))
+            if best is None or err < best[0]:
+                best = (err, d, mult_f, vco, divs)
+                if err < 1e-4:
+                    break
+        if best and best[0] < 1e-4:
+            break
+    err, d, mult_f, vco, divs = best
+    return {"divclk": d, "mult_f": mult_f, "vco": vco, "divs": divs, "err_pct": err * 100.0}
+
+def generate_pll_sv(sol, out_path):
+    divs = sol["divs"]
+    bt = "`"
+    lines = [
+        f"{bt}timescale 1ns / 1ps",
+        f"// Auto-generated Xilinx UltraScale+ MMCME4_ADV PLL (VCO={sol['vco']:.3f}MHz err={sol['err_pct']:.4f}%)",
+        "/* verilator lint_off UNUSEDSIGNAL */",
+        "module pll (",
+        "\tinput  wire        refclk,",
+        "\tinput  wire        rst,",
+        "\toutput wire        outclk_0,",
+        "\toutput wire        outclk_1,",
+        "\toutput wire        outclk_2,",
+        "\toutput wire        outclk_3,",
+        "\toutput wire        outclk_4,",
+        "\toutput wire        outclk_5,",
+        "\toutput wire        locked,",
+        "\tinput  wire [63:0] reconfig_to_pll,",
+        "\toutput wire [63:0] reconfig_from_pll",
+        ");",
+        "\tassign reconfig_from_pll = 64'd0;",
+        "\tkv260_pll_mmcm #(",
+        "\t\t.CLKIN_PERIOD_NS (20.000),",
+        f"\t\t.MULT_F          ({sol['mult_f']:.3f}),",
+        f"\t\t.DIVCLK_DIVIDE   ({sol['divclk']}),",
+        f"\t\t.CLK0_DIVIDE_F   ({divs[0]:.3f}),",
+        f"\t\t.CLK1_DIVIDE     ({int(divs[1])}),",
+        f"\t\t.CLK2_DIVIDE     ({int(divs[2])}),",
+        f"\t\t.CLK3_DIVIDE     ({int(divs[3])}),",
+        f"\t\t.CLK4_DIVIDE     ({int(divs[4])}),",
+        f"\t\t.CLK5_DIVIDE     ({int(divs[5])})",
+        "\t) u_mmcm (",
+        "\t\t.refclk(refclk), .rst(rst), .outclk_0(outclk_0), .outclk_1(outclk_1),",
+        "\t\t.outclk_2(outclk_2), .outclk_3(outclk_3), .outclk_4(outclk_4), .outclk_5(outclk_5), .locked(locked)",
+        "\t);",
+        "endmodule",
+        "module pll_cfg (",
+        "\tinput wire mgmt_clk, input wire mgmt_reset, output wire mgmt_waitrequest,",
+        "\tinput wire mgmt_read, input wire mgmt_write, output wire [31:0] mgmt_readdata,",
+        "\tinput wire [5:0] mgmt_address, input wire [31:0] mgmt_writedata,",
+        "\toutput wire [63:0] reconfig_to_pll, input wire [63:0] reconfig_from_pll",
+        ");",
+        "\tassign mgmt_waitrequest = 1'b0; assign mgmt_readdata = 32'd0; assign reconfig_to_pll = 64'd0;",
+        "endmodule",
+        "/* verilator lint_on UNUSEDSIGNAL */",
+    ]
+    open(out_path, "w").write("\n".join(lines) + "\n")
+
+def find_emu_file(files, repo_dir):
+    emu_re = re.compile(r"\bmodule\s+emu\b")
+    for _, fp in files:
+        if fp.endswith((".sv", ".v")):
+            if emu_re.search(open(fp, "r", errors="ignore").read()):
+                return fp
+    for p in glob.glob(os.path.join(repo_dir, "*.sv")) + glob.glob(os.path.join(repo_dir, "*.v")):
+        if emu_re.search(open(p, "r", errors="ignore").read()):
+            return p
+    raise FileNotFoundError(f"Could not find module emu in {repo_dir}")
+
+def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
+    bt = "`"
+    txt = open(emu_path, "r", errors="ignore").read()
+    inc_m = re.search(bt + r'include\s+"([^"]*emu_ports\.vh)"', txt)
+    if inc_m:
+        vh_path = os.path.join(repo_dir, inc_m.group(1))
+        if not os.path.exists(vh_path):
+            vh_path = os.path.join(repo_dir, "sys", "emu_ports.vh")
+        if os.path.exists(vh_path):
+            txt = txt[:inc_m.start()] + open(vh_path, "r", errors="ignore").read() + txt[inc_m.end():]
+    txt = txt.replace(bt + 'include "build_id.v"', bt + 'define BUILD_DATE "261225"')
+    mod_m = re.search(r"(module\s+emu\s*\()([^;]+)(\);)", txt, re.S)
+    if not mod_m:
+        raise RuntimeError(f"Could not parse module emu header in {emu_path}")
+    port_body = mod_m.group(2)
+    clean = re.sub(r"//.*", "", port_body)
+    clean = re.sub(r"/\*.*?\*/", "", clean, flags=re.S)
+    port_names, port_widths = set(), {}
+    for item in clean.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        wm = re.search(r"\[\s*(\d+)\s*:\s*0\s*\]", item)
+        nm = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", item)
+        if nm:
+            port_names.add(nm.group(1))
+            port_widths[nm.group(1)] = int(wm.group(1)) + 1 if wm else 1
+    injected = (port_body.rstrip()
+        + ",\n\tinput  kv260_hps_pkg::kv260_hps_to_core_t kv260_hps_in"
+        + ",\n\toutput kv260_hps_pkg::kv260_core_to_hps_t kv260_hps_out\n")
+    patched = txt[:mod_m.start(2)] + injected + txt[mod_m.end(2):]
+    hps_inst_re = re.compile(r"(\bhps_io\b\s*(?:#\s*\([^;]*?\))?\s+[A-Za-z_][A-Za-z0-9_]*\s*\()", re.S)
+    patched, n_sub = hps_inst_re.subn(r"\1\n\t.kv260_hps_in(kv260_hps_in),\n\t.kv260_hps_out(kv260_hps_out),\n", patched, count=1)
+    # Hoist Quartus-style late reg declarations (declared after first use) to top of module emu
+    em_end = re.search(r"\bendmodule\b", patched)
+    body_start = mod_m.end(3) + (len(injected) - len(port_body))
+    body_end = em_end.start() if em_end else len(patched)
+    body = patched[body_start:body_end]
+    hoisted = []
+    new_lines = []
+    seen_text = ""
+    reg_decl_re = re.compile(r"^\s*(reg\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*[^;]+)?\s*;\s*(?://.*)?$")
+    for ln in body.splitlines():
+        rm = reg_decl_re.match(ln)
+        if rm and re.search(r"\b" + re.escape(rm.group(2)) + r"\b", seen_text):
+            hoisted.append(ln.strip())
+        else:
+            new_lines.append(ln)
+            seen_text += "\n" + ln
+    if hoisted:
+        patched = patched[:body_start] + "\n// Auto-hoisted late reg decls for Vivado SV\n" + "\n".join(hoisted) + "\n" + "\n".join(new_lines) + patched[body_end:]
+    emu_out = os.path.join(out_dir, "emu_patched.sv")
+    open(emu_out, "w").write(patched)
+    has_ddram = "DDRAM_CLK" in port_names
+    has_sdram_phy = ("SDRAM_A" in port_names and "SDRAM_DQ" in port_names)
+    hps_w = port_widths.get("HPS_BUS", 49)
+    arx_w = port_widths.get("VIDEO_ARX", 13)
+    ary_w = port_widths.get("VIDEO_ARY", 13)
+    sig = sum(ord(c) * (i + 1) for i, c in enumerate(core_id)) & 0xFFFF
+    conns = [
+        "\t\t.CLK_50M(CLK_50M)", "\t\t.RESET(RESET)", "\t\t.HPS_BUS(emu_hps_bus)",
+        "\t\t.kv260_hps_in(kv260_hps_in)", "\t\t.kv260_hps_out(kv260_hps_out)",
+    ]
+    if "CLK_VIDEO" in port_names: conns.append("\t\t.CLK_VIDEO(CLK_VIDEO)")
+    elif "VGA_CLK" in port_names: conns.append("\t\t.VGA_CLK(CLK_VIDEO)")
+    if "CE_PIXEL" in port_names: conns.append("\t\t.CE_PIXEL(CE_PIXEL)")
+    elif "VGA_CE" in port_names: conns.append("\t\t.VGA_CE(CE_PIXEL)")
+    if "VIDEO_ARX" in port_names: conns.append("\t\t.VIDEO_ARX(emu_arx)")
+    if "VIDEO_ARY" in port_names: conns.append("\t\t.VIDEO_ARY(emu_ary)")
+    for p in ("VGA_R", "VGA_G", "VGA_B", "VGA_HS", "VGA_VS", "VGA_DE", "AUDIO_L", "AUDIO_R"):
+        if p in port_names: conns.append(f"\t\t.{p}({p})")
+    if has_ddram:
+        for p in ("DDRAM_CLK","DDRAM_BUSY","DDRAM_BURSTCNT","DDRAM_ADDR","DDRAM_DOUT","DDRAM_DOUT_READY","DDRAM_RD","DDRAM_DIN","DDRAM_BE","DDRAM_WE"):
+            if p in port_names: conns.append(f"\t\t.{p}({p})")
+    if has_sdram_phy:
+        for p, sn in [("SDRAM_CLK","phy_sdram_clk"),("SDRAM_CKE","phy_sdram_cke"),("SDRAM_A","phy_sdram_a"),("SDRAM_BA","phy_sdram_ba"),("SDRAM_DQ","phy_sdram_dq"),("SDRAM_DQML","phy_sdram_dqml"),("SDRAM_DQMH","phy_sdram_dqmh"),("SDRAM_nCS","phy_sdram_ncs"),("SDRAM_nCAS","phy_sdram_ncas"),("SDRAM_nRAS","phy_sdram_nras"),("SDRAM_nWE","phy_sdram_nwe")]:
+            if p in port_names: conns.append(f"\t\t.{p}({sn})")
+    for opt_in, val in [("UART_RXD","1'b1"),("UART_CTS","1'b0"),("UART_DSR","1'b0"),("OSD_STATUS","1'b0"),("USER_IN","7'd0"),("CLK_AUDIO","CLK_50M"),("AUDIO_IN","1'b0"),("TAPE_IN","1'b0"),("ADC_BUS","4'd0"),("SD_MISO","1'b1"),("SD_CD","1'b1")]:
+        if opt_in in port_names: conns.append(f"\t\t.{opt_in}({val})")
+    if has_sdram_phy:
+        sdram_block = """
+	wire phy_sdram_clk, phy_sdram_cke, phy_sdram_ncs, phy_sdram_nras, phy_sdram_ncas, phy_sdram_nwe, phy_sdram_dqml, phy_sdram_dqmh;
+	wire [1:0] phy_sdram_ba; wire [12:0] phy_sdram_a; wire [15:0] phy_sdram_dq; wire [15:0] phy_dq_out; wire phy_dq_oe;
+	assign phy_sdram_dq = phy_dq_oe ? phy_dq_out : 16'hZZZZ;
+	kv260_sdram_phy_bridge u_sdram_phy (
+		.clk(CLK_50M), .rst(RESET), .sdram_cke(phy_sdram_cke), .sdram_ncs(phy_sdram_ncs),
+		.sdram_nras(phy_sdram_nras), .sdram_ncas(phy_sdram_ncas), .sdram_nwe(phy_sdram_nwe),
+		.sdram_ba(phy_sdram_ba), .sdram_a(phy_sdram_a), .sdram_dqml(phy_sdram_dqml), .sdram_dqmh(phy_sdram_dqmh),
+		.sdram_dq_in(phy_sdram_dq), .sdram_dq_out(phy_dq_out), .sdram_dq_oe(phy_dq_oe),
+		.br_addr(SDRAM_ADDR), .br_din(SDRAM_DIN), .br_dout(SDRAM_DOUT), .br_rd(SDRAM_RD),
+		.br_wr(SDRAM_WR), .br_ds(SDRAM_DS), .br_ready(SDRAM_READY), .br_ack(SDRAM_ACK)
+	);"""
+    else:
+        sdram_block = "\tassign SDRAM_ADDR = 26'd0; assign SDRAM_DIN = 16'd0; assign SDRAM_RD = 1'b0; assign SDRAM_WR = 1'b0; assign SDRAM_DS = 2'b00;"
+    ddram_tie = "" if has_ddram else "\tassign DDRAM_CLK = CLK_50M; assign DDRAM_BURSTCNT = 8'd0; assign DDRAM_ADDR = 29'd0; assign DDRAM_RD = 1'b0; assign DDRAM_DIN = 64'd0; assign DDRAM_BE = 8'd0; assign DDRAM_WE = 1'b0;"
+    arx_assign = f"assign VIDEO_ARX = {{{13-arx_w}'d0, emu_arx}};" if ("VIDEO_ARX" in port_names and arx_w < 13) else ("assign VIDEO_ARX = emu_arx[12:0];" if "VIDEO_ARX" in port_names else "assign VIDEO_ARX = 13'd4;")
+    ary_assign = f"assign VIDEO_ARY = {{{13-ary_w}'d0, emu_ary}};" if ("VIDEO_ARY" in port_names and ary_w < 13) else ("assign VIDEO_ARY = emu_ary[12:0];" if "VIDEO_ARY" in port_names else "assign VIDEO_ARY = 13'd3;")
+    adapter_sv = f"""{bt}timescale 1ns / 1ps
+// Auto-generated KV260 emu adapter for MiSTer core: {core_id}
+/* verilator lint_off UNUSEDSIGNAL */
+module kv260_core_emu_adapter (
+	input wire CLK_50M, input wire RESET, inout wire [48:0] HPS_BUS,
+	input kv260_hps_pkg::kv260_hps_to_core_t kv260_hps_in,
+	output kv260_hps_pkg::kv260_core_to_hps_t kv260_hps_out,
+	output wire CLK_VIDEO, output wire CE_PIXEL,
+	output wire [12:0] VIDEO_ARX, output wire [12:0] VIDEO_ARY,
+	output wire [7:0] VGA_R, output wire [7:0] VGA_G, output wire [7:0] VGA_B,
+	output wire VGA_HS, output wire VGA_VS, output wire VGA_DE, output wire [1:0] VIDEO_ROTATE,
+	output wire signed [15:0] AUDIO_L, output wire signed [15:0] AUDIO_R,
+	output wire DDRAM_CLK, input wire DDRAM_BUSY, output wire [7:0] DDRAM_BURSTCNT,
+	output wire [28:0] DDRAM_ADDR, input wire [63:0] DDRAM_DOUT, input wire DDRAM_DOUT_READY,
+	output wire DDRAM_RD, output wire [63:0] DDRAM_DIN, output wire [7:0] DDRAM_BE, output wire DDRAM_WE,
+	output wire [25:0] SDRAM_ADDR, output wire [15:0] SDRAM_DIN, input wire [15:0] SDRAM_DOUT,
+	output wire SDRAM_RD, output wire SDRAM_WR, output wire [1:0] SDRAM_DS,
+	input wire SDRAM_READY, input wire SDRAM_ACK, output wire [31:0] DIAG_OUT
+);
+	wire [{hps_w-1}:0] emu_hps_bus = HPS_BUS[{hps_w-1}:0];
+	wire [{arx_w-1}:0] emu_arx; wire [{ary_w-1}:0] emu_ary;
+	{arx_assign}
+	{ary_assign}
+	assign VIDEO_ROTATE = 2'b00;
+	assign DIAG_OUT = 32'hA55A_{sig:04X};
+{ddram_tie}
+{sdram_block}
+	emu u_core_emu (
+{",\n".join(conns)}
+	);
+endmodule
+/* verilator lint_on UNUSEDSIGNAL */
+"""
+    adapter_out = os.path.join(out_dir, "kv260_core_emu_adapter.sv")
+    open(adapter_out, "w").write(adapter_sv)
+    return emu_out, adapter_out, n_sub
+
+def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files, inc_dirs, macros, jobs):
+    proj_name = f"mister_{core_id}_kv260"
+    kv_rtl = [
+        f"{dirtfox_dir}/rtl/kv260_clk_rst.sv",
+        f"{dirtfox_dir}/rtl/kv260_hps_io.sv",
+        f"{dirtfox_dir}/rtl/kv260_ddram_axi.sv",
+        f"{dirtfox_dir}/rtl/kv260_sdram_bridge.sv",
+        f"{dirtfox_dir}/rtl/kv260_ascal.sv",
+        f"{dirtfox_dir}/rtl/kv260_gamma_lut.sv",
+        f"{dirtfox_dir}/rtl/kv260_crt_filter.sv",
+        f"{dirtfox_dir}/rtl/kv260_osd_overlay.sv",
+        f"{dirtfox_dir}/rtl/kv260_audio_lpf.sv",
+        f"{dirtfox_dir}/rtl/kv260_sys/altera_mf_components.vhd",
+        f"{dirtfox_dir}/rtl/kv260_sys/mister_compat_shims.sv",
+        f"{dirtfox_dir}/rtl/kv260_sys/kv260_mister_bridge.sv",
+        f"{out_src_dir}/pll.sv",
+        f"{out_src_dir}/emu_patched.sv",
+        f"{out_src_dir}/kv260_core_emu_adapter.sv",
+        f"{dirtfox_dir}/rtl/kv260_sys/kv260_mister_sys_top.sv",
+        f"{dirtfox_dir}/rtl/kv260_sys/kv260_template_bd_top.sv",
+        f"{dirtfox_dir}/rtl/kv260_sys/kv260_template_bd_wrapper.v",
+    ]
+    all_files = kv_rtl + [fp for _, fp in rtl_files]
+    files_tcl = " \\\n  ".join([f'"{p}"' for p in all_files])
+    inc_tcl = " ".join([f'"{d}"' for d in ([out_src_dir] + inc_dirs)])
+    macro_list = [m for m in macros if m and ("=" in m or m.isidentifier())]
+    macro_tcl = f"set_property verilog_define [list {' '.join(macro_list)}] [current_fileset]" if macro_list else ""
+    tcl = f"""# Auto-generated Vivado 2024.1 KV260 Bitstream Build for MiSTer core: {core_id}
+set proj_name "{proj_name}"
+set build_dir "{build_dir}"
+set part_name "xck26-sfvc784-2LV-c"
+file mkdir $build_dir
+create_project -force $proj_name $build_dir -part $part_name
+catch {{ set_property board_part xilinx.com:kv260_som:part0:1.4 [current_project] }}
+set_param general.maxThreads {jobs}
+set rtl_files [list \\
+  {files_tcl} \\
+]
+add_files -norecurse $rtl_files
+foreach f [get_files -filter {{FILE_TYPE == Verilog && NAME !~ *bd_wrapper.v}}] {{
+  set fh [open $f r]; set ftxt [read $fh]; close $fh
+  if {{ ![regexp {{\mdo\M}} $ftxt] }} {{
+    set_property file_type SystemVerilog $f
+  }}
+}}
+catch {{ set_property library altera_mf [get_files *altera_mf_components.vhd] }}
+set_property include_dirs [list {inc_tcl}] [current_fileset]
+{macro_tcl}
+add_files -fileset constrs_1 -norecurse "{dirtfox_dir}/vivado/kv260_template.xdc"
+update_compile_order -fileset sources_1
+create_bd_design "{proj_name}_bd"
+set ps [create_bd_cell -type ip -vlnv xilinx.com:ip:zynq_ultra_ps_e:* zynq_ps]
+catch {{ apply_bd_automation -rule xilinx.com:bd_rule:zynq_ultra_ps_e -config {{apply_board_preset "1"}} $ps }}
+set_property -dict [list \\
+  CONFIG.PSU__DDRC__CWL {{12}} CONFIG.PSU__FPGA_PL0_ENABLE {{1}} CONFIG.PSU__CRL_APB__PL0_REF_CTRL__FREQMHZ {{100}} \\
+  CONFIG.PSU__FPGA_PL1_ENABLE {{1}} CONFIG.PSU__CRL_APB__PL1_REF_CTRL__FREQMHZ {{100}} \\
+  CONFIG.PSU__USE__M_AXI_GP0 {{0}} CONFIG.PSU__USE__M_AXI_GP1 {{0}} CONFIG.PSU__USE__M_AXI_GP2 {{1}} \\
+  CONFIG.PSU__USE__S_AXI_GP2 {{1}} CONFIG.PSU__USE__S_AXI_GP3 {{1}} CONFIG.PSU__USE__S_AXI_GP4 {{0}} CONFIG.PSU__USE__S_AXI_GP5 {{0}} \\
+  CONFIG.PSU__SAXIGP2__DATA_WIDTH {{64}} CONFIG.PSU__SAXIGP3__DATA_WIDTH {{64}} \\
+  CONFIG.PSU__DISPLAYPORT__PERIPHERAL__ENABLE {{1}} CONFIG.PSU__USE__VIDEO {{1}} CONFIG.PSU__USE__AUDIO {{1}} ] $ps
+set tmpl [create_bd_cell -type module -reference kv260_template_bd_wrapper template_0]
+set rst_ps [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:* rst_ps_100m]
+connect_bd_net [get_bd_pins zynq_ps/pl_clk0] [get_bd_pins rst_ps_100m/slowest_sync_clk]
+connect_bd_net [get_bd_pins zynq_ps/pl_resetn0] [get_bd_pins rst_ps_100m/ext_reset_in]
+connect_bd_net [get_bd_pins zynq_ps/pl_clk0] [get_bd_pins template_0/pl_clk0] [get_bd_pins zynq_ps/maxihpm0_lpd_aclk] [get_bd_pins zynq_ps/saxihp0_fpd_aclk] [get_bd_pins zynq_ps/saxihp1_fpd_aclk]
+connect_bd_net [get_bd_pins zynq_ps/pl_clk1] [get_bd_pins template_0/pl_clk1]
+connect_bd_net [get_bd_pins template_0/clk_dp_out] [get_bd_pins zynq_ps/dp_video_in_clk]
+connect_bd_net [get_bd_pins zynq_ps/pl_resetn0] [get_bd_pins template_0/pl_resetn]
+connect_bd_net [get_bd_pins template_0/dp_live_video_in_pixel1] [get_bd_pins zynq_ps/dp_live_video_in_pixel1]
+connect_bd_net [get_bd_pins template_0/dp_live_video_in_hsync] [get_bd_pins zynq_ps/dp_live_video_in_hsync]
+connect_bd_net [get_bd_pins template_0/dp_live_video_in_vsync] [get_bd_pins zynq_ps/dp_live_video_in_vsync]
+connect_bd_net [get_bd_pins template_0/dp_live_video_in_de] [get_bd_pins zynq_ps/dp_live_video_in_de]
+connect_bd_net [get_bd_pins template_0/clk_aud_out] [get_bd_pins zynq_ps/dp_s_axis_audio_clk]
+connect_bd_intf_net [get_bd_intf_pins template_0/dp_audio] [get_bd_intf_pins zynq_ps/S_AXIS_AUDIO]
+set sc_ctrl [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:* sc_ctrl]
+set_property -dict [list CONFIG.NUM_SI {{1}} CONFIG.NUM_MI {{1}} CONFIG.NUM_CLKS {{2}}] $sc_ctrl
+connect_bd_net [get_bd_pins zynq_ps/pl_clk0] [get_bd_pins sc_ctrl/aclk]
+connect_bd_net [get_bd_pins template_0/clk_sys_out] [get_bd_pins sc_ctrl/aclk1]
+connect_bd_net [get_bd_pins rst_ps_100m/peripheral_aresetn] [get_bd_pins sc_ctrl/aresetn]
+connect_bd_intf_net [get_bd_intf_pins zynq_ps/M_AXI_HPM0_LPD] [get_bd_intf_pins sc_ctrl/S00_AXI]
+connect_bd_intf_net [get_bd_intf_pins sc_ctrl/M00_AXI] [get_bd_intf_pins template_0/s_axi]
+set sc_ddram [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:* sc_ddram]
+set_property -dict [list CONFIG.NUM_SI {{1}} CONFIG.NUM_MI {{1}} CONFIG.NUM_CLKS {{2}}] $sc_ddram
+connect_bd_net [get_bd_pins zynq_ps/pl_clk0] [get_bd_pins sc_ddram/aclk]
+connect_bd_net [get_bd_pins template_0/clk_sys_out] [get_bd_pins sc_ddram/aclk1]
+connect_bd_net [get_bd_pins rst_ps_100m/peripheral_aresetn] [get_bd_pins sc_ddram/aresetn]
+connect_bd_intf_net [get_bd_intf_pins template_0/m_axi_ddram] [get_bd_intf_pins sc_ddram/S00_AXI]
+connect_bd_intf_net [get_bd_intf_pins sc_ddram/M00_AXI] [get_bd_intf_pins zynq_ps/S_AXI_HP0_FPD]
+set sc_sdram [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:* sc_sdram]
+set_property -dict [list CONFIG.NUM_SI {{1}} CONFIG.NUM_MI {{1}} CONFIG.NUM_CLKS {{2}}] $sc_sdram
+connect_bd_net [get_bd_pins zynq_ps/pl_clk0] [get_bd_pins sc_sdram/aclk]
+connect_bd_net [get_bd_pins template_0/clk_sys_out] [get_bd_pins sc_sdram/aclk1]
+connect_bd_net [get_bd_pins rst_ps_100m/peripheral_aresetn] [get_bd_pins sc_sdram/aresetn]
+connect_bd_intf_net [get_bd_intf_pins template_0/m_axi_sdram] [get_bd_intf_pins sc_sdram/S00_AXI]
+connect_bd_intf_net [get_bd_intf_pins sc_sdram/M00_AXI] [get_bd_intf_pins zynq_ps/S_AXI_HP1_FPD]
+assign_bd_address
+set ctrl_seg [get_bd_addr_segs -of_objects [get_bd_addr_spaces zynq_ps/Data] -filter {{NAME =~ *template_0*}}]
+if {{ [llength $ctrl_seg] > 0 }} {{ set_property offset 0x80000000 $ctrl_seg; set_property range 16K $ctrl_seg }}
+validate_bd_design
+save_bd_design
+make_wrapper -files [get_files $build_dir/$proj_name.srcs/sources_1/bd/{proj_name}_bd/{proj_name}_bd.bd] -top
+add_files -norecurse $build_dir/$proj_name.gen/sources_1/bd/{proj_name}_bd/hdl/{proj_name}_bd_wrapper.v
+set_property top {proj_name}_bd_wrapper [current_fileset]
+set xdc_clk "$build_dir/core_async_clks.xdc"
+set xfh [open $xdc_clk w]
+puts $xfh {{set_clock_groups -asynchronous -group [get_clocks -of_objects [get_pins -hier *u_clk_rst/u_mmcm/CLKOUT0]] -group [get_clocks -of_objects [get_pins -hier *u_clk_rst/u_mmcm_dp/CLKOUT0]]}}
+puts $xfh {{set core_clks [get_clocks -quiet -of_objects [get_pins -quiet -hier *u_core_emu*/u_mmcm/CLKOUT*]]}}
+puts $xfh {{if {{[llength $core_clks] > 0}} {{ set_clock_groups -asynchronous -group [get_clocks -of_objects [get_pins -hier *u_clk_rst/u_mmcm/CLKOUT0]] -group $core_clks }}}}
+puts $xfh {{if {{[llength $core_clks] > 0}} {{ set_clock_groups -asynchronous -group [get_clocks -of_objects [get_pins -hier *u_clk_rst/u_mmcm_dp/CLKOUT0]] -group $core_clks }}}}
+close $xfh
+add_files -fileset constrs_1 -norecurse $xdc_clk
+launch_runs synth_1 -jobs {jobs}
+wait_on_run synth_1
+if {{ [get_property PROGRESS [get_runs synth_1]] != "100%" }} {{ error "synth_1 failed for {core_id}" }}
+set_property STEPS.WRITE_BITSTREAM.ARGS.BIN_FILE true [get_runs impl_1]
+launch_runs impl_1 -to_step write_bitstream -jobs {jobs}
+wait_on_run impl_1
+if {{ [get_property PROGRESS [get_runs impl_1]] != "100%" }} {{ error "impl_1 failed for {core_id}" }}
+open_run impl_1
+report_utilization -file $build_dir/utilization_summary.rpt
+report_timing_summary -file $build_dir/timing_summary.rpt
+set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
+puts "KV260_BUILD_OK {core_id} WNS=${{wns}}"
+"""
+    tcl_path = os.path.join(out_src_dir, f"build_{core_id}_kv260.tcl")
+    open(tcl_path, "w").write(tcl)
+    return tcl_path
+
+def write_kvcore_manifest(core_id, category, out_path):
+    nice = core_id.replace("_", " ").title()
+    txt = f"""# KV260 Drop-In MiSTer Core Manifest: {nice}
+id={core_id}
+name={nice} (MiSTer KV260)
+category={category}
+description=Upstream MiSTer-devel {nice} core ported to AMD Kria KV260 (URAM288 0-BRAM kit)
+bitstream=/lib/firmware/mister-{core_id}/mister_{core_id}_kv260.bit.bin
+dtbo=/lib/firmware/mister-{core_id}/mister_{core_id}_kv260.dtbo
+overlay=mister-{core_id}
+launcher=/usr/local/bin/kv260-hps-daemon
+args=--base 0x80000000 --core {core_id}
+hps_daemon=1
+hps_base=0x80000000
+config_section={core_id}
+nvram_dir=/media/fat/config/nvram/{core_id}
+enabled=1
+"""
+    open(out_path, "w").write(txt)
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--core", required=True)
+    ap.add_argument("--category", default="Arcade")
+    ap.add_argument("--repo", required=True)
+    ap.add_argument("--dirtfox", default="/home/flynnsbit/dirtfox-kv260")
+    ap.add_argument("--out-root", default="/data/misterplex/kv260-cores/builds")
+    ap.add_argument("--jobs", type=int, default=6)
+    ap.add_argument("--prepare-only", action="store_true")
+    args = ap.parse_args()
+    out_src = os.path.join(args.out_root, args.core, "src")
+    build_dir = os.path.join(args.out_root, args.core, "vivado")
+    os.makedirs(out_src, exist_ok=True)
+    os.makedirs(build_dir, exist_ok=True)
+    qsf = find_qsf(args.repo)
+    files, macros, inc_dirs = parse_qsf_and_qip(qsf, args.repo)
+    emu_path = find_emu_file(files, args.repo)
+    files = [(k, p) for (k, p) in files if os.path.abspath(p) != os.path.abspath(emu_path)]
+    freqs = extract_pll_freqs(args.repo)
+    sol = solve_mmcm(freqs)
+    generate_pll_sv(sol, os.path.join(out_src, "pll.sv"))
+    _, _, n_hps = patch_emu_and_build_adapter(emu_path, args.repo, args.core, out_src)
+    tcl_path = generate_vivado_tcl(args.core, args.dirtfox, build_dir, out_src, files, inc_dirs, macros, args.jobs)
+    kvcore_path = os.path.join(args.out_root, args.core, f"{args.core}.kvcore")
+    write_kvcore_manifest(args.core, args.category, kvcore_path)
+    print(f"PREPARED {args.core:14s} cat={args.category:8s} files={len(files):3d} hps_sub={n_hps} pll_c0={freqs.get(0,50.0):.3f}MHz err={sol['err_pct']:.3f}%")
+    if args.prepare_only:
+        return 0
+    log_path = os.path.join(args.out_root, args.core, "vivado.log")
+    env = os.environ.copy()
+    env["LD_LIBRARY_PATH"] = "/data/misterplex/compat-lib:" + env.get("LD_LIBRARY_PATH", "")
+    rc = subprocess.call([VIVADO_BIN, "-mode", "batch", "-nojournal", "-log", log_path, "-source", tcl_path], cwd=args.dirtfox, env=env)
+    if rc != 0:
+        print(f"VIVADO_FAIL {args.core} rc={rc} log={log_path}", file=sys.stderr)
+        return rc
+    bit_file = os.path.join(build_dir, f"mister_{args.core}_kv260.runs", "impl_1", f"mister_{args.core}_kv260_bd_wrapper.bit")
+    bif_path = os.path.join(build_dir, f"{args.core}.bif")
+    open(bif_path, "w").write(f"all:\n{{\n  [destination_device = pl] {bit_file}\n}}\n")
+    bin_out = os.path.join(args.out_root, args.core, f"mister_{args.core}_kv260.bit.bin")
+    if not os.path.exists(bit_file):
+        print(f"BIT_MISSING {args.core} {bit_file}", file=sys.stderr)
+        return 1
+    rc2 = subprocess.call([BOOTGEN_BIN, "-image", bif_path, "-arch", "zynqmp", "-o", bin_out, "-w"], env=env)
+    if rc2 != 0:
+        print(f"BOOTGEN_FAIL {args.core} rc={rc2}", file=sys.stderr)
+        return rc2
+    print(f"BUILT_OK {args.core} -> {bin_out} ({os.path.getsize(bin_out)} bytes)")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
