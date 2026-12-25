@@ -439,7 +439,8 @@ set rtl_files [list \\
 add_files -norecurse $rtl_files
 foreach f [get_files -filter {{FILE_TYPE == Verilog && NAME !~ *bd_wrapper.v}}] {{
   set fh [open $f r]; set ftxt [read $fh]; close $fh
-  if {{ ![regexp {{\\mdo\\M}} $ftxt] }} {{
+  regsub -all -line {{//.*$}} $ftxt "" ftxt_nc
+  if {{ ![regexp {{\\mdo\\M}} $ftxt_nc] }} {{
     set_property file_type SystemVerilog $f
   }}
 }}
