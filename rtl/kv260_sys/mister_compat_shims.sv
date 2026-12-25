@@ -755,3 +755,86 @@ module kv260_pll_mmcm #(
 	assign outclk_5 = refclk;
 	assign locked   = !rst;
 `else
+	wire fb, fb_buf;
+	wire c0, c1, c2, c3, c4, c5;
+
+	MMCME4_ADV #(
+		.BANDWIDTH            ("OPTIMIZED"),
+		.CLKFBOUT_MULT_F      (MULT_F),
+		.CLKFBOUT_PHASE       (0.000),
+		.CLKFBOUT_USE_FINE_PS ("FALSE"),
+		.CLKIN1_PERIOD        (CLKIN_PERIOD_NS),
+		.CLKIN2_PERIOD        (0.000),
+		.CLKOUT0_DIVIDE_F     (CLK0_DIVIDE_F),
+		.CLKOUT0_DUTY_CYCLE   (0.500),
+		.CLKOUT0_PHASE        (CLK0_PHASE),
+		.CLKOUT1_DIVIDE       (CLK1_DIVIDE),
+		.CLKOUT1_DUTY_CYCLE   (0.500),
+		.CLKOUT1_PHASE        (CLK1_PHASE),
+		.CLKOUT2_DIVIDE       (CLK2_DIVIDE),
+		.CLKOUT2_DUTY_CYCLE   (0.500),
+		.CLKOUT2_PHASE        (CLK2_PHASE),
+		.CLKOUT3_DIVIDE       (CLK3_DIVIDE),
+		.CLKOUT3_DUTY_CYCLE   (0.500),
+		.CLKOUT3_PHASE        (CLK3_PHASE),
+		.CLKOUT4_DIVIDE       (CLK4_DIVIDE),
+		.CLKOUT4_DUTY_CYCLE   (0.500),
+		.CLKOUT5_DIVIDE       (CLK5_DIVIDE),
+		.CLKOUT5_DUTY_CYCLE   (0.500),
+		.COMPENSATION         ("AUTO"),
+		.DIVCLK_DIVIDE        (DIVCLK_DIVIDE),
+		.REF_JITTER1          (0.010),
+		.SS_EN                ("FALSE"),
+		.STARTUP_WAIT         ("FALSE")
+	) u_mmcm (
+		.CLKFBOUT     (fb),
+		.CLKFBOUTB    (),
+		.CLKFBSTOPPED (),
+		.CLKINSTOPPED (),
+		.CLKOUT0      (c0),
+		.CLKOUT0B     (),
+		.CLKOUT1      (c1),
+		.CLKOUT1B     (),
+		.CLKOUT2      (c2),
+		.CLKOUT2B     (),
+		.CLKOUT3      (c3),
+		.CLKOUT3B     (),
+		.CLKOUT4      (c4),
+		.CLKOUT5      (c5),
+		.CLKOUT6      (),
+		.DO           (),
+		.DRDY         (),
+		.LOCKED       (locked),
+		.PSDONE       (),
+		.CDDCREQ      (1'b0),
+		.CLKFBIN      (fb_buf),
+		.CLKIN1       (refclk),
+		.CLKIN2       (1'b0),
+		.CLKINSEL     (1'b1),
+		.DADDR        (7'd0),
+		.DCLK         (1'b0),
+		.DEN          (1'b0),
+		.DI           (16'd0),
+		.DWE          (1'b0),
+		.PSCLK        (1'b0),
+		.PSEN         (1'b0),
+		.PSINCDEC     (1'b0),
+		.PWRDWN       (1'b0),
+		.RST          (rst)
+	);
+
+	BUFG u_fb (.I(fb), .O(fb_buf));
+	BUFG u_c0 (.I(c0), .O(outclk_0));
+	BUFG u_c1 (.I(c1), .O(outclk_1));
+	BUFG u_c2 (.I(c2), .O(outclk_2));
+	BUFG u_c3 (.I(c3), .O(outclk_3));
+	BUFG u_c4 (.I(c4), .O(outclk_4));
+	BUFG u_c5 (.I(c5), .O(outclk_5));
+`endif
+endmodule
+
+/* verilator lint_on WIDTHTRUNC */
+/* verilator lint_on WIDTHEXPAND */
+/* verilator lint_on UNUSEDSIGNAL */
+/* verilator lint_on UNUSEDPARAM */
+/* verilator lint_on DECLFILENAME */
