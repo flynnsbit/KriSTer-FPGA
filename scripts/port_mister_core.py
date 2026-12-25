@@ -1094,11 +1094,29 @@ def patch_upstream_vhd(vtxt):
         if vnew2 != vnew:
             vnew = vnew2
             changed = True
-    # apple2 hdd.vhd: true dual-port RAM written by 2 processes must be shared variable in Vivado VHDL
+    # apple2 hdd.vhd: true dual-port RAM must use clean canonical 2-process shared variable template in Vivado VHDL
     if "signal sector_buf : sector_ram;" in vnew and "sector_buf(to_integer(ram_addr)) <= ram_di;" in vnew:
-        vnew = vnew.replace("signal sector_buf : sector_ram;", "shared variable sector_buf : sector_ram;")
-        vnew = vnew.replace("sector_buf(to_integer(sec_addr)) <= D_IN;", "sector_buf(to_integer(sec_addr)) := D_IN;")
+        vnew = vnew.replace(
+            "signal sector_buf : sector_ram;",
+            "shared variable sector_buf : sector_ram;\n  signal sec_buf_dout : unsigned(7 downto 0);\n  signal sec_buf_we : std_logic;"
+        )
+        vnew = vnew.replace("D_OUT <= sector_buf(to_integer(sec_addr));", "D_OUT <= sec_buf_dout;")
+        vnew = vnew.replace("sector_buf(to_integer(sec_addr)) <= D_IN;", "-- written by sec_port_a")
         vnew = vnew.replace("sector_buf(to_integer(ram_addr)) <= ram_di;", "sector_buf(to_integer(ram_addr)) := ram_di;")
+        vnew = vnew.replace(
+            "sec_storage : process (CLK_14M)",
+            "sec_buf_we <= '1' when (reset = '0' and DEVICE_SELECT = '1' and RD = '0' and A(3 downto 0) = X\"8\") else '0';\n"
+            "  sec_port_a : process (CLK_14M)\n"
+            "  begin\n"
+            "    if rising_edge(CLK_14M) then\n"
+            "      if sec_buf_we = '1' then\n"
+            "        sector_buf(to_integer(sec_addr)) := D_IN;\n"
+            "      end if;\n"
+            "      sec_buf_dout <= sector_buf(to_integer(sec_addr));\n"
+            "    end if;\n"
+            "  end process;\n\n"
+            "  sec_storage : process (CLK_14M)"
+        )
         changed = True
     # psx joypad_pad.vhd: VHDL-2008 implicit boolean on joypad.WheelMap + read from out port isActive
     if "entity joypad_pad is" in vnew:
