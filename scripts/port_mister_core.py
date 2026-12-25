@@ -295,7 +295,11 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
     lp_re = re.compile(r"^\s*localparam\b.*;\s*(?://.*)?$")
     reg_decl_re = re.compile(r"^\s*(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?)*)\s*;\s*(?://.*)?$")
     wire_decl_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)(\s*;\s*(?://.*)?)$")
+    blk_depth = 0
     for ln in body.splitlines():
+        nc = re.sub(r"//.*", "", ln)
+        n_beg = len(re.findall(r"\bbegin\b", nc))
+        n_end = len(re.findall(r"\bend\b", nc))
         wm = wire_decl_re.match(ln)
         if wm:
             wnames = [w.strip() for w in wm.group(3).split(",")]
@@ -304,7 +308,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
         if lp_re.match(ln):
             hoisted_lp.append(ln.strip())
             continue
-        rm = reg_decl_re.match(ln)
+        rm = reg_decl_re.match(ln) if blk_depth == 0 else None
         if rm:
             rnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip()).group(1) for p in rm.group(1).split(",") if re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip())]
             if any(re.search(r"\b" + re.escape(rn) + r"\b", seen_text) for rn in rnames):
@@ -312,6 +316,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
                 continue
         new_lines.append(ln)
         seen_text += "\n" + ln
+        blk_depth = max(0, blk_depth + n_beg - n_end)
     hoisted = hoisted_lp + hoisted_reg
     if hoisted:
         patched = patched[:body_start] + "\n// Auto-hoisted late localparam/reg decls for Vivado SV\n" + "\n".join(hoisted) + "\n" + "\n".join(new_lines) + patched[body_end:]
