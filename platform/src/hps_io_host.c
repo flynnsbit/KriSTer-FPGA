@@ -232,6 +232,47 @@ int hps_io_unmount_slot(hps_io_host_t *h, unsigned slot) {
     return 0;
 }
 
+void hps_io_notify_mount(hps_io_host_t *h, unsigned slot, uint64_t size_bytes, bool readonly) {
+    if (!h || slot >= HPS_MAX_VD_SLOTS) return;
+    if (readonly) h->ro_mask |= (uint8_t)(1u << slot);
+    else          h->ro_mask &= (uint8_t)~(1u << slot);
+    reg_wr(h, HPS_REG_IMG_SIZE_LO, (uint32_t)(size_bytes & 0xFFFFFFFFULL));
+    reg_wr(h, HPS_REG_IMG_SIZE_HI, (uint32_t)(size_bytes >> 32));
+    reg_wr(h, HPS_REG_IMG_MOUNT, ((uint32_t)h->ro_mask << 4) | (1u << slot));
+}
+
+void hps_io_ext_begin(hps_io_host_t *h, bool fpga) {
+    if (!h) return;
+    uint32_t ctrl = 1u | (fpga ? 2u : 0u);
+    reg_wr(h, HPS_REG_EXT_CTRL, ctrl);
+    /* Dummy reads allow 2-FF CDC ext_enable to settle in core clk_sys before first strobe */
+    (void)reg_rd(h, HPS_REG_EXT_CTRL);
+    (void)reg_rd(h, HPS_REG_EXT_CTRL);
+}
+
+int hps_io_ext_xfer(hps_io_host_t *h, uint16_t din, uint16_t *dout) {
+    if (!h) return -EINVAL;
+    unsigned tries = 0;
+    while ((reg_rd(h, HPS_REG_EXT_CTRL) & 4u) != 0u) {
+        if (++tries > 200000u) return -ETIMEDOUT;
+    }
+    reg_wr(h, HPS_REG_EXT_DATA, (uint32_t)din);
+    tries = 0;
+    while ((reg_rd(h, HPS_REG_EXT_CTRL) & 4u) != 0u) {
+        if (++tries > 200000u) return -ETIMEDOUT;
+    }
+    uint32_t v = reg_rd(h, HPS_REG_EXT_DATA);
+    if (dout) *dout = (uint16_t)(v & 0xFFFFu);
+    return 0;
+}
+
+void hps_io_ext_end(hps_io_host_t *h) {
+    if (!h) return;
+    reg_wr(h, HPS_REG_EXT_CTRL, 0u);
+    (void)reg_rd(h, HPS_REG_EXT_CTRL);
+    (void)reg_rd(h, HPS_REG_EXT_CTRL);
+}
+
 int hps_io_poll_sd(hps_io_host_t *h) {
     if (!h) return -EINVAL;
     uint32_t st = reg_rd(h, HPS_REG_SD_STATUS);

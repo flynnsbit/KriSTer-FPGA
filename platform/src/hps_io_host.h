@@ -45,6 +45,8 @@
 #define HPS_REG_UART_DATA      0x088u
 #define HPS_REG_UART_STATUS    0x08Cu
 #define HPS_REG_INFO_BK        0x090u
+#define HPS_REG_EXT_CTRL       0x094u
+#define HPS_REG_EXT_DATA       0x098u
 #define HPS_REG_SD_BUFF_BASE   0x200u
 #define HPS_SD_SECTOR_BYTES    512u
 #define HPS_MAX_VD_SLOTS       4u
@@ -88,7 +90,13 @@ int  hps_io_autoload_boot_roms(hps_io_host_t *h, const char *root_dir, const cha
 /* Multi-slot Virtual Block Storage (VD=4) */
 int  hps_io_mount_slot(hps_io_host_t *h, unsigned slot, const char *path, bool readonly);
 int  hps_io_unmount_slot(hps_io_host_t *h, unsigned slot);
+void hps_io_notify_mount(hps_io_host_t *h, unsigned slot, uint64_t size_bytes, bool readonly);
 int  hps_io_poll_sd(hps_io_host_t *h);
+
+/* 36-bit MiSTer EXT_BUS 4-phase CDC bridge (CD-ROM / hps_ext) */
+void hps_io_ext_begin(hps_io_host_t *h, bool fpga);
+int  hps_io_ext_xfer(hps_io_host_t *h, uint16_t din, uint16_t *dout);
+void hps_io_ext_end(hps_io_host_t *h);
 
 /* Atomic Backup RAM / NVRAM / Memory Card persistence */
 int  hps_io_sram_save_atomic(const char *saves_root, const char *core_name,

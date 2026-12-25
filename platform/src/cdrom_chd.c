@@ -194,7 +194,7 @@ int cdrom_chd_inflate_raw(const uint8_t *src, size_t src_len, uint8_t *dst, size
             uint16_t blen  = (uint16_t)(b.src[b.pos] | ((uint16_t)b.src[b.pos + 1] << 8));
             uint16_t nblen = (uint16_t)(b.src[b.pos + 2] | ((uint16_t)b.src[b.pos + 3] << 8));
             b.pos += 4;
-            if ((uint16_t)(~blen) != nblen) return -1;
+            if ((((unsigned)blen ^ (unsigned)nblen) & 0xFFFFu) != 0xFFFFu) return -1;
             if (b.pos + blen > b.len || out_pos + blen > dst_cap) return -1;
             memcpy(dst + out_pos, b.src + b.pos, blen);
             b.pos += blen;
