@@ -373,9 +373,8 @@ module kv260_sdram_phy_bridge #(
 
 	wire [12:0] cur_row = bank_row[sdram_ba];
 	wire [18:0] row_low_addr = {
-		sdram_a[7] ^ sdram_ba[1],
-		sdram_a[6] ^ sdram_a[4] ^ sdram_ba[0],
-		sdram_a[3:0],
+		sdram_a[5] ^ sdram_ba[0] ^ sdram_ba[1],
+		sdram_a[4:0],
 		cur_row[12:0]
 	};
 	wire [18:0] col_low_addr = {

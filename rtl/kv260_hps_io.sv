@@ -460,6 +460,7 @@ module kv260_hps_io #(
 							if (wr_strb[0]) begin
 								ioctl_download <= wr_data[0];
 								ioctl_wide     <= wr_data[1];
+								if (!wr_data[0]) ioctl_addr <= ioctl_addr_next;
 							end
 							if (wr_strb[1]) ioctl_index    <= wr_data[15:8];
 						end
