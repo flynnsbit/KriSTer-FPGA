@@ -436,7 +436,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
 	wire [1:0] phy_sdram_ba; wire [12:0] phy_sdram_a; wire [15:0] phy_sdram_dq; wire [15:0] phy_dq_out; wire phy_dq_oe;
 	assign phy_sdram_dq = phy_dq_oe ? phy_dq_out : 16'hZZZZ;
 	kv260_sdram_phy_bridge u_sdram_phy (
-		.clk(CLK_50M), .rst(RESET), .sdram_cke(phy_sdram_cke), .sdram_ncs(phy_sdram_ncs),
+		.clk(phy_sdram_clk), .rst(RESET), .sdram_cke(phy_sdram_cke), .sdram_ncs(phy_sdram_ncs),
 		.sdram_nras(phy_sdram_nras), .sdram_ncas(phy_sdram_ncas), .sdram_nwe(phy_sdram_nwe),
 		.sdram_ba(phy_sdram_ba), .sdram_a(phy_sdram_a), .sdram_dqml(phy_sdram_dqml), .sdram_dqmh(phy_sdram_dqmh),
 		.sdram_dq_in(phy_sdram_dq), .sdram_dq_out(phy_dq_out), .sdram_dq_oe(phy_dq_oe),

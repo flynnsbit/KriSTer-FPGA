@@ -59,29 +59,54 @@ int hps_io_feed_rtc(hps_io_host_t *h, time_t now) {
     return 0;
 }
 
-int hps_io_ioctl_stream_buf(hps_io_host_t *h, uint8_t index, const uint8_t *data, size_t len) {
-    if (!h || (!data && len > 0)) return -1;
-    reg_wr(h, HPS_REG_IOCTL_ADDR, 0u);
-    reg_wr(h, HPS_REG_IOCTL_CTRL, ((uint32_t)index << 8) | 1u);
-
-    for (size_t i = 0; i < len; i += 2) {
-        unsigned tries = 0;
-        while ((reg_rd(h, HPS_REG_IOCTL_WAIT) & 1u) != 0u) {
-            if (++tries > 100000u) {
-                reg_wr(h, HPS_REG_IOCTL_CTRL, (uint32_t)index << 8);
-                return -ETIMEDOUT;
-            }
+static int ioctl_wait_ready(hps_io_host_t *h, uint32_t ctrl_idle) {
+    unsigned tries = 0;
+    /* Poll both bit 0 (core ioctl_wait) and bit 1 (4-phase CDC ioctl_busy) */
+    while ((reg_rd(h, HPS_REG_IOCTL_WAIT) & 3u) != 0u) {
+        if (++tries > 500000u) {
+            reg_wr(h, HPS_REG_IOCTL_CTRL, ctrl_idle);
+            return -ETIMEDOUT;
         }
-        uint16_t word = (uint16_t)data[i];
-        if (i + 1 < len) word |= (uint16_t)((uint16_t)data[i + 1] << 8);
-        reg_wr(h, HPS_REG_IOCTL_DATA, (uint32_t)word);
     }
-
-    reg_wr(h, HPS_REG_IOCTL_CTRL, (uint32_t)index << 8);
     return 0;
 }
 
-int hps_io_ioctl_stream_file(hps_io_host_t *h, uint8_t index, const char *path) {
+int hps_io_ioctl_stream_buf_ex(hps_io_host_t *h, uint8_t index, const uint8_t *data, size_t len, bool wide) {
+    if (!h || (!data && len > 0)) return -1;
+    uint32_t wide_bit  = wide ? 2u : 0u;
+    uint32_t ctrl_dl   = ((uint32_t)index << 8) | wide_bit | 1u;
+    uint32_t ctrl_idle = ((uint32_t)index << 8) | wide_bit;
+
+    reg_wr(h, HPS_REG_IOCTL_ADDR, 0u);
+    reg_wr(h, HPS_REG_IOCTL_CTRL, ctrl_dl);
+
+    if (!wide) {
+        for (size_t i = 0; i < len; i++) {
+            int rc = ioctl_wait_ready(h, ctrl_idle);
+            if (rc != 0) return rc;
+            reg_wr(h, HPS_REG_IOCTL_DATA, (uint32_t)data[i]);
+        }
+    } else {
+        for (size_t i = 0; i < len; i += 2) {
+            int rc = ioctl_wait_ready(h, ctrl_idle);
+            if (rc != 0) return rc;
+            uint16_t word = (uint16_t)data[i];
+            if (i + 1 < len) word |= (uint16_t)((uint16_t)data[i + 1] << 8);
+            reg_wr(h, HPS_REG_IOCTL_DATA, (uint32_t)word);
+        }
+    }
+
+    /* Ensure final byte/word is committed in core clk_sys before dropping ioctl_download */
+    (void)ioctl_wait_ready(h, ctrl_idle);
+    reg_wr(h, HPS_REG_IOCTL_CTRL, ctrl_idle);
+    return 0;
+}
+
+int hps_io_ioctl_stream_buf(hps_io_host_t *h, uint8_t index, const uint8_t *data, size_t len) {
+    return hps_io_ioctl_stream_buf_ex(h, index, data, len, true);
+}
+
+int hps_io_ioctl_stream_file_ex(hps_io_host_t *h, uint8_t index, const char *path, bool wide) {
     FILE *fp = fopen(path, "rb");
     if (!fp) return -ENOENT;
     if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return -EIO; }
@@ -98,9 +123,13 @@ int hps_io_ioctl_stream_file(hps_io_host_t *h, uint8_t index, const char *path) 
         }
     }
     fclose(fp);
-    int rc = hps_io_ioctl_stream_buf(h, index, buf, (size_t)sz);
+    int rc = hps_io_ioctl_stream_buf_ex(h, index, buf, (size_t)sz, wide);
     free(buf);
     return rc;
+}
+
+int hps_io_ioctl_stream_file(hps_io_host_t *h, uint8_t index, const char *path) {
+    return hps_io_ioctl_stream_file_ex(h, index, path, true);
 }
 
 static bool file_exists(const char *path) {

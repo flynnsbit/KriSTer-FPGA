@@ -79,6 +79,8 @@ void hps_io_encode_rtc_bcd(const struct tm *tm_val, uint32_t *rtc_lo, uint32_t *
 int  hps_io_feed_rtc(hps_io_host_t *h, time_t now);
 
 /* IOCTL ROM/Asset streaming & boot.rom / boot0..3.rom auto-loader */
+int  hps_io_ioctl_stream_buf_ex(hps_io_host_t *h, uint8_t index, const uint8_t *data, size_t len, bool wide);
+int  hps_io_ioctl_stream_file_ex(hps_io_host_t *h, uint8_t index, const char *path, bool wide);
 int  hps_io_ioctl_stream_buf(hps_io_host_t *h, uint8_t index, const uint8_t *data, size_t len);
 int  hps_io_ioctl_stream_file(hps_io_host_t *h, uint8_t index, const char *path);
 int  hps_io_autoload_boot_roms(hps_io_host_t *h, const char *root_dir, const char *core_name);

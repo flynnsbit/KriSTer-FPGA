@@ -32,6 +32,7 @@ package kv260_hps_pkg;
 		logic [26:0] ioctl_addr;
 		logic [15:0] ioctl_dout;
 		logic        ioctl_wr;
+		logic        ioctl_wr_tog;
 		logic [3:0]  img_mounted;
 		logic [3:0]  img_readonly;
 		logic [63:0] img_size;
@@ -45,6 +46,7 @@ package kv260_hps_pkg;
 
 	typedef struct packed {
 		logic        ioctl_wait;
+		logic        ioctl_wr_ack;
 		logic [31:0] sd_lba_0;
 		logic [31:0] sd_lba_1;
 		logic [3:0]  sd_rd;
@@ -59,6 +61,7 @@ endpackage
 /* verilator lint_off UNUSEDSIGNAL */
 /* verilator lint_off WIDTHEXPAND */
 /* verilator lint_off WIDTHTRUNC */
+/* verilator lint_off SELRANGE */
 
 // =============================================================================
 // Drop-in MiSTer hps_io module (bridged to kv260_hps_io v2 via kv260_hps_pkg)
@@ -205,17 +208,24 @@ module hps_io #(
 		ps2k_s0   <= kv260_hps_in.ps2_key;    ps2k_s1   <= ps2k_s0;
 	end
 
-	// Toggle-based pulse CDC for ioctl_wr (safe across any core clk_sys vs 50 MHz AXI clk)
-	// Note: ioctl_addr/ioctl_dout are stable for many AXI cycles per PS write.
-	(* ASYNC_REG = "TRUE" *) reg wr_s0, wr_s1, wr_s2;
+	// 4-phase toggle/ack CDC for ioctl_wr (safe across ANY core clk_sys vs 50 MHz AXI clk).
+	// ioctl_addr / ioctl_dout / ioctl_index stay 100% static while (ioctl_wr_tog != ioctl_wr_ack).
+	(* ASYNC_REG = "TRUE" *) reg tog_s0, tog_s1;
+	reg tog_s2;
+	reg ioctl_wr_r;
 	always @(posedge clk_sys) begin
-		wr_s0 <= kv260_hps_in.ioctl_wr;
-		wr_s1 <= wr_s0;
-		wr_s2 <= wr_s1;
+		tog_s0     <= kv260_hps_in.ioctl_wr_tog;
+		tog_s1     <= tog_s0;
+		ioctl_wr_r <= 1'b0;
+		if ((tog_s1 != tog_s2) && !ioctl_wait) begin
+			ioctl_wr_r <= 1'b1;
+			tog_s2     <= tog_s1;
+		end
 	end
-	wire ioctl_wr_pulse = wr_s1 & ~wr_s2;
+	wire ioctl_wr_pulse = ioctl_wr_r;
 
-	assign sdram_sz = 16'd0;
+	// Report SDRAM present to MiSTer cores (bit 15 = valid/present, [1:0] = 2 -> 64 MB class)
+	assign sdram_sz = 16'h8002;
 	assign buttons            = 2'b00;
 	assign forced_scandoubler = 1'b0;
 	assign direct_video       = 1'b0;
@@ -291,6 +301,7 @@ module hps_io #(
 	always_comb begin
 		kv260_hps_out             = '0;
 		kv260_hps_out.ioctl_wait  = ioctl_wait;
+		kv260_hps_out.ioctl_wr_ack = tog_s2;
 		kv260_hps_out.sd_lba_0    = sd_lba[0];
 		kv260_hps_out.sd_lba_1    = (VDNUM > 1) ? sd_lba[1] : 32'd0;
 		kv260_hps_out.sd_rd       = {{(4-VDNUM){1'b0}}, sd_rd};
@@ -306,7 +317,10 @@ endmodule
 // Models IS42S16320 / W9825G6KH (4 banks x 8192 rows x 1024 cols x 16-bit = 64 MB)
 // Maps directly onto KV260 HP1 AXI4 DDR4 via kv260_sdram_bridge!
 // =============================================================================
-module kv260_sdram_phy_bridge (
+module kv260_sdram_phy_bridge #(
+	// 16-bit word address bits: 19 -> 512K x 16-bit = 1 MB = 32 URAM288 (packed 4x16b = 64b wide!)
+	parameter int MEM_AW = 19
+) (
 	input  wire        clk,        // SDRAM_CLK from core
 	input  wire        rst,
 	input  wire        sdram_cke,
@@ -322,20 +336,31 @@ module kv260_sdram_phy_bridge (
 	output reg  [15:0] sdram_dq_out,
 	output reg         sdram_dq_oe,
 
-	// To kv260_sdram_bridge (in clk_sys domain, synced here or same clock)
-	output reg  [25:0] br_addr,
-	output reg  [15:0] br_din,
+	// Legacy bridge ports (tied idle; zero-miss URAM288 array serves reads/writes deterministically)
+	output wire [25:0] br_addr,
+	output wire [15:0] br_din,
 	input  wire [15:0] br_dout,
-	output reg         br_rd,
-	output reg         br_wr,
-	output reg  [1:0]  br_ds,
+	output wire        br_rd,
+	output wire        br_wr,
+	output wire [1:0]  br_ds,
 	input  wire        br_ready,
 	input  wire        br_ack
 );
-	// Active row per bank (4 banks x 13-bit row)
+	assign br_addr = 26'd0;
+	assign br_din  = 16'd0;
+	assign br_rd   = 1'b0;
+	assign br_wr   = 1'b0;
+	assign br_ds   = 2'b00;
+
+	localparam int URAM_AW = MEM_AW - 2; // 64-bit entries = 4 x 16-bit words
+	localparam int URAM_DEPTH = 1 << URAM_AW;
+
+	// Packed 64-bit URAM288 array with native 8-byte write enables (1 MB = 32 URAM288)
+	(* ram_style = "ultra" *) reg [63:0] uram [0:URAM_DEPTH-1];
+
 	reg [12:0] bank_row [0:3];
 	reg [2:0]  cas_lat;
-	reg [2:0]  rd_pipe_v;
+	reg [3:0]  burst_len;
 
 	wire [3:0] cmd = {sdram_ncs, sdram_nras, sdram_ncas, sdram_nwe};
 	localparam [3:0] CMD_ACTIVE = 4'b0011;
@@ -343,57 +368,118 @@ module kv260_sdram_phy_bridge (
 	localparam [3:0] CMD_WRITE  = 4'b0100;
 	localparam [3:0] CMD_LMR    = 4'b0000;
 
-	wire [25:0] word_addr = {sdram_ba, bank_row[sdram_ba], sdram_a[9:0], 1'b0};
+	wire [24:0] full_word_addr = {sdram_ba, bank_row[sdram_ba], sdram_a[9:0]};
+	wire [MEM_AW-1:0] cur_word_addr = full_word_addr[MEM_AW-1:0];
+
+	// Burst read state (supports BL=1, 2, 4, 8)
+	reg [3:0]        rd_burst_rem;
+	reg [MEM_AW-1:0] rd_burst_addr;
+
+	wire cmd_rd = sdram_cke && (cmd == CMD_READ);
+	wire cmd_wr = sdram_cke && (cmd == CMD_WRITE);
+	wire do_rd  = cmd_rd || (rd_burst_rem != 4'd0);
+
+	wire [MEM_AW-1:0] eff_addr = (cmd_rd || cmd_wr) ? cur_word_addr : rd_burst_addr;
+	wire [URAM_AW-1:0] ram_idx = eff_addr[MEM_AW-1:2];
+	wire [1:0]         sub_sel = eff_addr[1:0];
+
+	// Byte write enables for 64-bit URAM entry
+	reg [7:0]  wr_be;
+	reg [63:0] wr_data64;
+	always_comb begin
+		wr_be     = 8'h00;
+		wr_data64 = {4{sdram_dq_in}};
+		if (cmd_wr) begin
+			case (sub_sel)
+				2'd0: wr_be[1:0] = {~sdram_dqmh, ~sdram_dqml};
+				2'd1: wr_be[3:2] = {~sdram_dqmh, ~sdram_dqml};
+				2'd2: wr_be[5:4] = {~sdram_dqmh, ~sdram_dqml};
+				2'd3: wr_be[7:6] = {~sdram_dqmh, ~sdram_dqml};
+			endcase
+		end
+	end
+
+	// Single-port synchronous URAM288 read/write with byte-enables
+	reg [63:0] uram_q;
+	integer bi;
+	always @(posedge clk) begin
+		for (bi = 0; bi < 8; bi = bi + 1) begin
+			if (wr_be[bi])
+				uram[ram_idx][bi*8 +: 8] <= wr_data64[bi*8 +: 8];
+		end
+		uram_q <= uram[ram_idx];
+	end
+
+	// CAS latency pipeline (CAS=2 -> 2 cycles from CMD_READ to valid DQ; CAS=3 -> 3 cycles)
+	reg        rd_v1, rd_v2;
+	reg [1:0]  rd_sub1;
+	reg [15:0] rd_d2;
+
+	wire [15:0] uram_word = (rd_sub1 == 2'd0) ? uram_q[15:0]  :
+	                        (rd_sub1 == 2'd1) ? uram_q[31:16] :
+	                        (rd_sub1 == 2'd2) ? uram_q[47:32] :
+	                                            uram_q[63:48];
 
 	always @(posedge clk) begin
 		if (rst) begin
-			bank_row[0] <= 13'd0;
-			bank_row[1] <= 13'd0;
-			bank_row[2] <= 13'd0;
-			bank_row[3] <= 13'd0;
-			cas_lat     <= 3'd2;
-			br_addr     <= 26'd0;
-			br_din      <= 16'd0;
-			br_rd       <= 1'b0;
-			br_wr       <= 1'b0;
-			br_ds       <= 2'b11;
-			rd_pipe_v   <= 3'd0;
-			sdram_dq_out<= 16'd0;
-			sdram_dq_oe <= 1'b0;
+			bank_row[0]   <= 13'd0;
+			bank_row[1]   <= 13'd0;
+			bank_row[2]   <= 13'd0;
+			bank_row[3]   <= 13'd0;
+			cas_lat       <= 3'd2;
+			burst_len     <= 4'd1;
+			rd_burst_rem  <= 4'd0;
+			rd_burst_addr <= '0;
+			rd_v1         <= 1'b0;
+			rd_v2         <= 1'b0;
+			rd_sub1       <= 2'd0;
+			rd_d2         <= 16'd0;
+			sdram_dq_out  <= 16'd0;
+			sdram_dq_oe   <= 1'b0;
 		end else begin
-			br_rd <= 1'b0;
-			br_wr <= 1'b0;
-			rd_pipe_v <= {rd_pipe_v[1:0], 1'b0};
-
 			if (sdram_cke) begin
 				case (cmd)
 					CMD_LMR: begin
 						cas_lat <= (sdram_a[6:4] >= 3'd2 && sdram_a[6:4] <= 3'd3) ? sdram_a[6:4] : 3'd2;
+						case (sdram_a[2:0])
+							3'd0: burst_len <= 4'd1;
+							3'd1: burst_len <= 4'd2;
+							3'd2: burst_len <= 4'd4;
+							3'd3: burst_len <= 4'd8;
+							default: burst_len <= 4'd1;
+						endcase
 					end
 					CMD_ACTIVE: begin
 						bank_row[sdram_ba] <= sdram_a;
-					end
-					CMD_READ: begin
-						br_addr      <= word_addr;
-						br_ds        <= {~sdram_dqmh, ~sdram_dqml};
-						br_rd        <= 1'b1;
-						rd_pipe_v[0] <= 1'b1;
-					end
-					CMD_WRITE: begin
-						br_addr <= word_addr;
-						br_din  <= sdram_dq_in;
-						br_ds   <= {~sdram_dqmh, ~sdram_dqml};
-						br_wr   <= 1'b1;
 					end
 					default: ;
 				endcase
 			end
 
-			if (br_ack || ((cas_lat == 3'd2) ? rd_pipe_v[0] : rd_pipe_v[1])) begin
-				sdram_dq_out <= br_dout;
-				sdram_dq_oe  <= 1'b1;
+			if (cmd_rd) begin
+				rd_burst_rem  <= (burst_len > 4'd1) ? (burst_len - 4'd1) : 4'd0;
+				rd_burst_addr <= cur_word_addr + {{(MEM_AW-1){1'b0}}, 1'b1};
+			end else if (cmd_wr) begin
+				rd_burst_rem  <= 4'd0;
+			end else if (rd_burst_rem != 4'd0) begin
+				rd_burst_rem  <= rd_burst_rem - 4'd1;
+				rd_burst_addr <= rd_burst_addr + {{(MEM_AW-1){1'b0}}, 1'b1};
+			end
+
+			// Stage 1: URAM output ready 1 cycle after do_rd
+			rd_v1   <= do_rd;
+			rd_sub1 <= sub_sel;
+
+			// Stage 2: CAS=2 drives DQ here; CAS=3 registers once more
+			rd_v2 <= rd_v1;
+			rd_d2 <= uram_word;
+
+			if (cas_lat == 3'd3) begin
+				sdram_dq_out <= rd_d2;
+				sdram_dq_oe  <= rd_v2;
 			end else begin
-				sdram_dq_oe  <= 1'b0;
+				sdram_dq_out <= uram_word;
+				sdram_dq_oe  <= rd_v1;
 			end
 		end
 	end

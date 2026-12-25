@@ -494,7 +494,7 @@ module kv260_sys_top #(
 	wire [10:0] hps_ps2_key;
 	wire [24:0] hps_ps2_mouse;
 	wire        hps_ps2_mouse_strobe;
-	wire        hps_ioctl_download, hps_ioctl_wr;
+	wire        hps_ioctl_download, hps_ioctl_wr, hps_ioctl_wr_tog;
 	wire [7:0]  hps_ioctl_index;
 	wire [26:0] hps_ioctl_addr;
 	wire [15:0] hps_ioctl_dout;
@@ -552,6 +552,8 @@ module kv260_sys_top #(
 		.ioctl_addr        (hps_ioctl_addr),
 		.ioctl_dout        (hps_ioctl_dout),
 		.ioctl_wr          (hps_ioctl_wr),
+		.ioctl_wr_tog      (hps_ioctl_wr_tog),
+		.ioctl_wr_ack      (core_to_hps.ioctl_wr_ack),
 		.ioctl_wait        (core_to_hps.ioctl_wait),
 		.img_mounted       (hps_img_mounted),
 		.img_readonly      (hps_img_readonly),
@@ -772,6 +774,7 @@ module kv260_sys_top #(
 		hps_to_core.ioctl_addr          = hps_ioctl_addr;
 		hps_to_core.ioctl_dout          = hps_ioctl_dout;
 		hps_to_core.ioctl_wr            = hps_ioctl_wr;
+		hps_to_core.ioctl_wr_tog        = hps_ioctl_wr_tog;
 		hps_to_core.img_mounted         = hps_img_mounted;
 		hps_to_core.img_readonly        = hps_img_readonly;
 		hps_to_core.img_size            = hps_img_size;
