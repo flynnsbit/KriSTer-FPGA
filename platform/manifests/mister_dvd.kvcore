@@ -1,0 +1,15 @@
+# KV260 Drop-In Core Manifest: MiSTer_DVD v0.12.0 Hardware DVD-Video Player Core
+id=mister_dvd
+name=MiSTer DVD Player (v0.12.0)
+category=Utility
+description=Full Hardware MPEG-2 + AC-3/DTS/MP2/LPCM + DVD-VM + SPU Player (owenb321/MiSTer_DVD v0.12.0)
+bitstream=/lib/firmware/mister-dvd/mister_dvd_kv260.bit.bin
+dtbo=/lib/firmware/mister-dvd/mister_dvd_kv260.dtbo
+overlay=mister-dvd
+launcher=/usr/local/bin/kv260-dvd-daemon
+args=--base 0x80000000
+hps_daemon=1
+hps_base=0x80000000
+config_section=mister_dvd
+nvram_dir=/media/fat/config/nvram/mister_dvd
+enabled=1

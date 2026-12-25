@@ -1,0 +1,10 @@
+/dts-v1/;
+/plugin/;
+/ {
+    fragment@0 {
+        target = <&fpga_full>;
+        __overlay__ {
+            firmware-name = "mister-dvd/mister_dvd_kv260.bit.bin";
+        };
+    };
+};
