@@ -507,12 +507,18 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
         f"{dirtfox_dir}/rtl/kv260_sys/kv260_template_bd_top.sv",
         f"{dirtfox_dir}/rtl/kv260_sys/kv260_template_bd_wrapper.v",
     ]
-    # Auto-add local .vh include files referenced by RTL (fixes apple2 filemgmt 56-591)
+    # Auto-add local include files recursively (fixes apple2, ao486 autogen/defines.v, atarist HD63701_defs.i)
     extra_vh = []
     seen_all = set(os.path.abspath(f[1] if isinstance(f, tuple) else f) for f in rtl_files)
-    for item in list(rtl_files) + [("SYSTEMVERILOG", f"{out_src_dir}/emu_patched.sv")]:
+    worklist = list(rtl_files) + [("SYSTEMVERILOG", f"{out_src_dir}/emu_patched.sv")]
+    scanned_inc = set()
+    while worklist:
+        item = worklist.pop(0)
         f = item[1] if isinstance(item, tuple) else item
-        if f.endswith(('.v', '.sv')) and os.path.exists(f):
+        if f in scanned_inc:
+            continue
+        scanned_inc.add(f)
+        if f.endswith(('.v', '.sv', '.vh', '.svh', '.inc', '.i')) and os.path.exists(f):
             try:
                 ft = open(f, errors='ignore').read()
             except Exception:
@@ -524,7 +530,9 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
                     ap = os.path.abspath(cp)
                     if os.path.exists(ap) and ap not in seen_all:
                         seen_all.add(ap)
-                        extra_vh.append(('VERILOG_FILE', ap) if isinstance(item, tuple) else ap)
+                        new_item = ('VERILOG_FILE', ap) if isinstance(item, tuple) else ap
+                        extra_vh.append(new_item)
+                        worklist.append(new_item)
                         break
     # Auto-add sys/sd_card.sv if core instantiates sd_card (fixes zxspectrum)
     _emu_p = os.path.join(out_src_dir, "emu_patched.sv")
@@ -881,6 +889,28 @@ def patch_upstream_sv(vtxt, is_v):
     if "module mouse_axis" in vnew and "output[1:0] dir" in vnew:
         vnew = vnew.replace("output[1:0] dir", "output reg [1:0] dir")
         changed = True
+    # atari7800 cpu_phase_controller: initial block + always_ff on output logic -> inline init
+    if "module cpu_phase_controller" in vnew and "active_tia = 1'b0;" in vnew and "phase_valid = 1'b0;" in vnew:
+        vnew2 = re.sub(
+            r"initial\s+begin\s+active_tia\s*=\s*1'b0;\s+phase_valid\s*=\s*1'b0;\s+end",
+            "// [kv260] moved init to port decl to satisfy Vivado always_ff single-driver rule",
+            vnew, count=1, flags=re.S
+        )
+        if vnew2 != vnew:
+            vnew2 = vnew2.replace("output logic active_tia,", "output logic active_tia = 1'b0,", 1)
+            vnew2 = vnew2.replace("output logic phase_valid", "output logic phase_valid = 1'b0", 1)
+            vnew = vnew2
+            changed = True
+    # msx rtl/package.sv: package MSX cannot reference $unit::device_t / DEV_* in IEEE 1800-2017 Vivado SV
+    if "package MSX;" in vnew and "function automatic logic [2:0] dev_slots(input device_t d);" in vnew:
+        vnew = vnew.replace(
+            "function automatic logic [2:0] dev_slots(input device_t d);",
+            "function automatic logic [2:0] dev_slots(input logic [4:0] d);\n"
+            "        localparam logic [4:0] DEV_OPLL = 5'd1, DEV_SCC = 5'd2, DEV_WD2793 = 5'd3, DEV_MSX2_RAM = 5'd4,\n"
+            "            DEV_LATCH_PORT = 5'd5, DEV_PSG = 5'd11, DEV_RESET_STATUS = 5'd13, DEV_TC8566AF = 5'd14,\n"
+            "            DEV_OPM = 5'd15, DEV_DAC = 5'd17, DEV_OPL4 = 5'd22;"
+        )
+        changed = True
     return vnew, changed
 
 def patch_upstream_vhd(vtxt):
@@ -1070,6 +1100,13 @@ def patch_upstream_vhd(vtxt):
         vnew = vnew.replace("sector_buf(to_integer(sec_addr)) <= D_IN;", "sector_buf(to_integer(sec_addr)) := D_IN;")
         vnew = vnew.replace("sector_buf(to_integer(ram_addr)) <= ram_di;", "sector_buf(to_integer(ram_addr)) := ram_di;")
         changed = True
+    # psx joypad_pad.vhd: VHDL-2008 implicit boolean on joypad.WheelMap + read from out port isActive
+    if "entity joypad_pad is" in vnew:
+        vnew2 = re.sub(r"\bisActive\s*:\s*out\s+std_logic\s*:=\s*'0'\s*;", "isActive             : buffer std_logic := '0';", vnew)
+        vnew2 = vnew2.replace("(joypad.WheelMap)", "(joypad.WheelMap = '1')")
+        if vnew2 != vnew:
+            vnew = vnew2
+            changed = True
     return vnew, changed
 
 def main():
