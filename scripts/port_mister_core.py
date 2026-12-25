@@ -439,7 +439,7 @@ set rtl_files [list \\
 add_files -norecurse $rtl_files
 foreach f [get_files -filter {{FILE_TYPE == Verilog && NAME !~ *bd_wrapper.v}}] {{
   set fh [open $f r]; set ftxt [read $fh]; close $fh
-  if {{ ![regexp {{\mdo\M}} $ftxt] }} {{
+  if {{ ![regexp {{\\mdo\\M}} $ftxt] }} {{
     set_property file_type SystemVerilog $f
   }}
 }}
@@ -565,14 +565,25 @@ def main():
     emu_path = find_emu_file(files, args.repo)
     files = [(k, p) for (k, p) in files if os.path.abspath(p) != os.path.abspath(emu_path)]
     # Patch Quartus-style VHDL instantiations ("u_x : work.Foo" -> "u_x : entity work.Foo")
+    # and neutralize Quartus-permissive `default_nettype none in upstream Verilog/SV files
     vhdl_inst_re = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*)(work\.[A-Za-z_][A-Za-z0-9_]*)(\s*(?:--.*)?)$", re.M)
+    nettype_re = re.compile(r"^(\s*)`default_nettype\s+none\b", re.M)
     patched_files = []
-    for k, p in files:
-        if p.lower().endswith((".vhd", ".vhdl")):
+    for idx, (k, p) in enumerate(files):
+        pl = p.lower()
+        if pl.endswith((".vhd", ".vhdl")):
             vtxt = open(p, "r", errors="ignore").read()
             if vhdl_inst_re.search(vtxt):
                 vnew = vhdl_inst_re.sub(r"\1entity \2\3", vtxt)
-                out_v = os.path.join(out_src, "patched_" + os.path.basename(p))
+                out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
+                open(out_v, "w").write(vnew)
+                patched_files.append((k, out_v))
+                continue
+        elif pl.endswith((".v", ".sv")):
+            vtxt = open(p, "r", errors="ignore").read()
+            if nettype_re.search(vtxt):
+                vnew = nettype_re.sub(r"\1// default_nettype none (disabled for Vivado)", vtxt)
+                out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
                 open(out_v, "w").write(vnew)
                 patched_files.append((k, out_v))
                 continue
