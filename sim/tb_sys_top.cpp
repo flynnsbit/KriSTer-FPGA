@@ -250,7 +250,78 @@ int main(int argc, char **argv) {
     assert(brr == 0xF0 && brg == 0xF0);
     printf("[PASS] Test 2: Live video chain (emu -> video_mixer -> ascal -> gamma -> crt -> osd -> DP) verified\n");
 
-    printf("ALL tb_sys_top TESTS PASSED (2/2)\n");
+    // 4. Verify registered AXI4-Lite router (W-before-AW, AW-before-W, gamma 0x1000, DECERR 0x3000) & sticky flush_done
+    auto axi_wr_ordered = [&](uint16_t addr, uint32_t data, bool w_first, uint8_t exp_bresp) {
+        dut->s_axi_bready = 1;
+        if (w_first) {
+            dut->s_axi_wdata = data; dut->s_axi_wstrb = 0xF; dut->s_axi_wvalid = 1; dut->eval();
+            while (!dut->s_axi_wready) tick_both(dut);
+            tick_both(dut); dut->s_axi_wvalid = 0;
+            tick_both(dut); // 1-cycle gap between W and AW
+            dut->s_axi_awaddr = addr; dut->s_axi_awvalid = 1; dut->eval();
+            while (!dut->s_axi_awready) tick_both(dut);
+            tick_both(dut); dut->s_axi_awvalid = 0;
+        } else {
+            dut->s_axi_awaddr = addr; dut->s_axi_awvalid = 1; dut->eval();
+            while (!dut->s_axi_awready) tick_both(dut);
+            tick_both(dut); dut->s_axi_awvalid = 0;
+            tick_both(dut); // 1-cycle gap between AW and W
+            dut->s_axi_wdata = data; dut->s_axi_wstrb = 0xF; dut->s_axi_wvalid = 1; dut->eval();
+            while (!dut->s_axi_wready) tick_both(dut);
+            tick_both(dut); dut->s_axi_wvalid = 0;
+        }
+        int guard = 0;
+        while (!dut->s_axi_bvalid && guard++ < 50) tick_both(dut);
+        assert(dut->s_axi_bvalid && dut->s_axi_bresp == exp_bresp);
+        tick_both(dut);
+        dut->s_axi_bready = 0;
+    };
+    auto axi_rd_resp = [&](uint16_t addr, uint8_t &resp) -> uint32_t {
+        dut->s_axi_araddr = addr; dut->s_axi_arvalid = 1; dut->s_axi_rready = 1;
+        int guard = 0;
+        while (!dut->s_axi_arready && guard++ < 50) tick_both(dut);
+        tick_both(dut);
+        dut->s_axi_arvalid = 0;
+        guard = 0;
+        while (!dut->s_axi_rvalid && guard++ < 50) tick_both(dut);
+        assert(dut->s_axi_rvalid);
+        resp = dut->s_axi_rresp;
+        uint32_t v = dut->s_axi_rdata;
+        tick_both(dut);
+        dut->s_axi_rready = 0;
+        return v;
+    };
+
+    // W-before-AW write to gamma 0x1000 + readback 0x100C ("GAM" + en=1)
+    axi_wr_ordered(0x1000, 1u, true, 0);
+    uint8_t rresp = 0;
+    uint32_t gam_st = axi_rd_resp(0x100C, rresp);
+    assert(rresp == 0 && gam_st == 0x47414D01u);
+    axi_wr_ordered(0x1000, 0u, false, 0);
+
+    // AW-before-W write to CRT 0x2000 + readback
+    axi_wr_ordered(0x2000, 0x02u, false, 0);
+    assert(axi_rd_resp(0x2000, rresp) == 0x02u && rresp == 0);
+
+    // Unmapped 0x3000 returns clean DECERR (2'b11) on both write & read
+    axi_wr_ordered(0x3000, 0x12345678u, true, 3);
+    (void)axi_rd_resp(0x3000, rresp);
+    assert(rresp == 3);
+
+    // SDRAM flush via 0x201C sets sticky sdram_flush_done bit 0
+    axi_wr_ordered(0x201C, 1u, false, 0);
+    uint32_t fl = 0;
+    for (int i = 0; i < 4000; i++) {
+        tick_both(dut);
+        if ((i & 63) == 63) {
+            fl = axi_rd_resp(0x201C, rresp);
+            if (fl & 1u) break;
+        }
+    }
+    assert((fl & 1u) == 1u);
+    printf("[PASS] Test 3: Registered AXI4-Lite router (W-before-AW, AW-before-W, dual-clk gamma, 0x3000 DECERR) + sticky flush_done verified\n");
+
+    printf("ALL tb_sys_top TESTS PASSED (3/3)\n");
     delete dut;
     return 0;
 }

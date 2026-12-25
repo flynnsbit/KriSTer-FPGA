@@ -44,7 +44,7 @@ module kv260_ascal #(
 	output reg  [7:0]  out_r,
 	output reg  [7:0]  out_g,
 	output reg  [7:0]  out_b,
-	output reg         out_valid,   // 1-cycle delayed out_de
+	output reg         out_valid,   // 6-cycle delayed out_de
 	output reg         out_in_vp,   // 1 when delayed pixel is inside scaled viewport
 
 	// Measured source & computed viewport status (clk_out domain)
@@ -176,25 +176,49 @@ module kv260_ascal #(
 	end
 
 	// =========================================================================
-	// 2. CDC to clk_out domain & viewport / scale-factor solver
+	// 2. CDC to clk_out domain & viewport / scale-factor solver (tear-free VBlank commit)
 	// =========================================================================
-	reg [2:0]  toggle_sync;
-	reg        rd_bank;
+	(* ASYNC_REG = "TRUE" *) reg [1:0] toggle_sync;
+	reg        toggle_prev;
+
+	// Pending (shadow) solver registers updated on CDC / divider completion
+	reg        pend_rd_bank;
+	reg [1:0]  pend_fb_rd_idx;
+	reg [11:0] pend_meas_w;
+	reg [11:0] pend_meas_h;
 	reg [12:0] lat_arx;
 	reg [12:0] lat_ary;
-	reg [1:0]  lat_rotate;
+	reg [1:0]  pend_rotate;
 	reg [11:0] lat_out_w;
 	reg [11:0] lat_out_h;
+	reg [11:0] pend_vp_x0, pend_vp_y0, pend_vp_w, pend_vp_h;
+	reg [27:0] pend_step_x, pend_step_y;
+	reg        pend_cfg_ready;
 
-	// Effective rotated source dimensions & aspect ratio
-	wire [11:0] eff_sw  = lat_rotate[0] ? meas_src_h : meas_src_w;
-	wire [11:0] eff_sh  = lat_rotate[0] ? meas_src_w : meas_src_h;
-	wire [12:0] eff_arx = lat_rotate[0] ? lat_ary    : lat_arx;
-	wire [12:0] eff_ary = lat_rotate[0] ? lat_arx    : lat_ary;
-
-	// 16.16 fixed-point scale steps: step_x = (eff_sw << 16) / vp_w, step_y = (eff_sh << 16) / vp_h
+	// Active (committed at VBlank / frame-start) readout registers
+	reg        rd_bank;
+	reg [1:0]  act_rotate;
 	reg [27:0] step_x;
 	reg [27:0] step_y;
+
+	// Clamp CDC-measured source dims to framebuffer bounds
+	wire [11:0] cdc_src_w_c = (cdc_src_w > FB_W_U12) ? FB_W_U12 : cdc_src_w;
+	wire [11:0] cdc_src_h_c = (cdc_src_h > FB_H_U12) ? FB_H_U12 : cdc_src_h;
+
+	// Pending rotated source dims/AR for iterative divider
+	wire [11:0] div_eff_sw  = pend_rotate[0] ? pend_meas_h : pend_meas_w;
+	wire [11:0] div_eff_sh  = pend_rotate[0] ? pend_meas_w : pend_meas_h;
+	wire [12:0] div_eff_arx = pend_rotate[0] ? lat_ary     : lat_arx;
+	wire [12:0] div_eff_ary = pend_rotate[0] ? lat_arx     : lat_ary;
+
+	// Active rotated source dims for Stage 3 readout
+	wire [11:0] eff_sw = act_rotate[0] ? meas_src_h : meas_src_w;
+	wire [11:0] eff_sh = act_rotate[0] ? meas_src_w : meas_src_h;
+
+	// Track parked raster (testbench idle) vs live raster for tear-free VBlank commit
+	reg [11:0] out_x_d, out_y_d;
+	wire vblank_commit = (!out_de && (out_y == 12'd0 || out_y >= lat_out_h || (out_x == out_x_d && out_y == out_y_d))) ||
+	                     (out_x == 12'd0 && out_y == 12'd0);
 
 	// Iterative 32-bit unsigned restoring divider (3 sequential divisions: vp_dim, step_x, step_y)
 	localparam [2:0] DIV_IDLE   = 3'd0;
@@ -218,84 +242,102 @@ module kv260_ascal #(
 	wire [31:0] div_rem_after = div_ge ? (div_rem_next - div_den) : div_rem_next;
 	wire [31:0] div_quot_next = {div_quot[30:0], div_ge};
 
-	wire [24:0] lhs_ar = {13'd0, lat_out_w} * {12'd0, eff_ary};
-	wire [24:0] rhs_ar = {13'd0, lat_out_h} * {12'd0, eff_arx};
+	wire [24:0] lhs_ar = {13'd0, lat_out_w} * {12'd0, div_eff_ary};
+	wire [24:0] rhs_ar = {13'd0, lat_out_h} * {12'd0, div_eff_arx};
 
 	always @(posedge clk_out) begin
 		if (rst_out) begin
-			toggle_sync <= 3'd0;
-			rd_bank     <= 1'b0;
-			fb_rd_idx   <= 2'd0;
-			meas_src_w  <= 12'd0;
-			meas_src_h  <= 12'd0;
-			lat_arx     <= 13'd4;
-			lat_ary     <= 13'd3;
-			lat_rotate  <= 2'd0;
-			lat_out_w   <= 12'd640;
-			lat_out_h   <= 12'd480;
-			vp_x0       <= 12'd0;
-			vp_y0       <= 12'd0;
-			vp_w        <= 12'd640;
-			vp_h        <= 12'd480;
-			step_x      <= 28'h001_0000;
-			step_y      <= 28'h001_0000;
-			cfg_ready   <= 1'b0;
-			div_state   <= DIV_IDLE;
-			div_cnt     <= 6'd0;
-			div_rem     <= 32'd0;
-			div_quot    <= 32'd0;
-			div_num     <= 32'd0;
-			div_den     <= 32'd1;
-			div_pillar  <= 1'b0;
-			recalc_req  <= 1'b0;
+			toggle_sync    <= 2'd0;
+			toggle_prev    <= 1'b0;
+			out_x_d        <= 12'd0;
+			out_y_d        <= 12'd0;
+			pend_rd_bank   <= 1'b0;
+			pend_fb_rd_idx <= 2'd0;
+			pend_meas_w    <= 12'd0;
+			pend_meas_h    <= 12'd0;
+			lat_arx        <= 13'd4;
+			lat_ary        <= 13'd3;
+			pend_rotate    <= 2'd0;
+			lat_out_w      <= 12'd640;
+			lat_out_h      <= 12'd480;
+			pend_vp_x0     <= 12'd0;
+			pend_vp_y0     <= 12'd0;
+			pend_vp_w      <= 12'd640;
+			pend_vp_h      <= 12'd480;
+			pend_step_x    <= 28'h001_0000;
+			pend_step_y    <= 28'h001_0000;
+			pend_cfg_ready <= 1'b0;
+			rd_bank        <= 1'b0;
+			fb_rd_idx      <= 2'd0;
+			meas_src_w     <= 12'd0;
+			meas_src_h     <= 12'd0;
+			act_rotate     <= 2'd0;
+			vp_x0          <= 12'd0;
+			vp_y0          <= 12'd0;
+			vp_w           <= 12'd640;
+			vp_h           <= 12'd480;
+			step_x         <= 28'h001_0000;
+			step_y         <= 28'h001_0000;
+			cfg_ready      <= 1'b0;
+			div_state      <= DIV_IDLE;
+			div_cnt        <= 6'd0;
+			div_rem        <= 32'd0;
+			div_quot       <= 32'd0;
+			div_num        <= 32'd0;
+			div_den        <= 32'd1;
+			div_pillar     <= 1'b0;
+			recalc_req     <= 1'b0;
 		end else begin
-			toggle_sync <= {toggle_sync[1:0], cdc_frame_toggle};
+			out_x_d     <= out_x;
+			out_y_d     <= out_y;
+			toggle_sync <= {toggle_sync[0], cdc_frame_toggle};
+			toggle_prev <= toggle_sync[1];
 
 			// Detect new completed frame from clk_video domain
-			if (toggle_sync[2] != toggle_sync[1]) begin
-				rd_bank   <= cdc_rd_bank;
-				fb_rd_idx <= cdc_rd_idx;
+			if (toggle_prev != toggle_sync[1]) begin
+				pend_rd_bank   <= cdc_rd_bank;
+				pend_fb_rd_idx <= cdc_rd_idx;
 
-				if (cdc_src_w != meas_src_w || cdc_src_h != meas_src_h ||
+				if (cdc_src_w_c != pend_meas_w || cdc_src_h_c != pend_meas_h ||
 				    cdc_arx != lat_arx || cdc_ary != lat_ary ||
-				    cdc_rotate != lat_rotate || !cfg_ready) begin
-					meas_src_w <= cdc_src_w;
-					meas_src_h <= cdc_src_h;
-					lat_arx    <= cdc_arx;
-					lat_ary    <= cdc_ary;
-					lat_rotate <= cdc_rotate;
-					recalc_req <= 1'b1;
+				    cdc_rotate != pend_rotate || !pend_cfg_ready) begin
+					pend_meas_w <= cdc_src_w_c;
+					pend_meas_h <= cdc_src_h_c;
+					lat_arx     <= cdc_arx;
+					lat_ary     <= cdc_ary;
+					pend_rotate <= cdc_rotate;
+					recalc_req  <= 1'b1;
 				end
 			end
 
 			// Also recalculate if output raster dimensions change
 			if (out_w != lat_out_w || out_h != lat_out_h) begin
-				lat_out_w  <= out_w;
-				lat_out_h  <= out_h;
-				if (meas_src_w > 12'd0 && meas_src_h > 12'd0)
+				lat_out_w <= out_w;
+				lat_out_h <= out_h;
+				if (pend_meas_w > 12'd0 && pend_meas_h > 12'd0)
 					recalc_req <= 1'b1;
 			end
 
-			// Iterative divider FSM
+			// Iterative divider FSM (runs in ~99 clk_out cycles on config change)
 			case (div_state)
 				DIV_IDLE: begin
-					if (recalc_req && meas_src_w > 12'd0 && meas_src_h > 12'd0 &&
-					    lat_out_w > 12'd0 && lat_out_h > 12'd0) begin
+					if (recalc_req && pend_meas_w > 12'd0 && pend_meas_h > 12'd0 && lat_out_w > 12'd0 && lat_out_h > 12'd0) begin
 						recalc_req <= 1'b0;
-						cfg_ready  <= 1'b0;
 						div_rem    <= 32'd0;
 						div_quot   <= 32'd0;
 						div_cnt    <= 6'd32;
-						if (lhs_ar > rhs_ar) begin
-							// Pillarbox: vp_h = out_h, vp_w = (out_h * eff_arx) / eff_ary
+						if (lhs_ar >= rhs_ar) begin
+							// Pillarbox: vp_h = out_h, vp_w = (out_h * div_eff_arx) / div_eff_ary
 							div_pillar <= 1'b1;
 							div_num    <= {7'd0, rhs_ar};
-							div_den    <= {19'd0, (eff_ary == 13'd0) ? 13'd1 : eff_ary};
+							div_den    <= (div_eff_ary == 13'd0) ? 32'd1 : {19'd0, div_eff_ary};
+							pend_vp_h  <= lat_out_h;
 						end else begin
-							// Letterbox: vp_w = out_w, vp_h = (out_w * eff_ary) / eff_arx
+							// Letterbox: vp_w = out_w, vp_h = (out_w * div_eff_ary) / div_eff_arx
 							div_pillar <= 1'b0;
 							div_num    <= {7'd0, lhs_ar};
-							div_den    <= {19'd0, (eff_arx == 13'd0) ? 13'd1 : eff_arx};
+							div_den    <= (div_eff_arx == 13'd0) ? 32'd1 : {19'd0, div_eff_arx};
+							pend_vp_w  <= lat_out_w;
 						end
 						div_state <= DIV_VP;
 					end
@@ -306,28 +348,26 @@ module kv260_ascal #(
 					div_quot <= div_quot_next;
 					div_num  <= {div_num[30:0], 1'b0};
 					if (div_cnt == 6'd1) begin
-						// Latch viewport dimensions & start step_x = (eff_sw << 16) / vp_w
 						if (div_pillar) begin
-							vp_h  <= lat_out_h;
-							vp_w  <= (div_quot_next[11:0] == 12'd0) ? 12'd1 :
-							         (div_quot_next[11:0] > lat_out_w) ? lat_out_w : div_quot_next[11:0];
-							vp_y0 <= 12'd0;
-							vp_x0 <= (div_quot_next[11:0] >= lat_out_w) ? 12'd0 :
-							         ((lat_out_w - div_quot_next[11:0]) >> 1);
+							pend_vp_w  <= (div_quot_next[11:0] == 12'd0) ? 12'd1 :
+							              (div_quot_next[11:0] > lat_out_w) ? lat_out_w : div_quot_next[11:0];
+							pend_vp_y0 <= 12'd0;
+							pend_vp_x0 <= (div_quot_next[11:0] >= lat_out_w) ? 12'd0 :
+							              ((lat_out_w - div_quot_next[11:0]) >> 1);
 							div_den <= {20'd0, (div_quot_next[11:0] == 12'd0) ? 12'd1 :
 							                   (div_quot_next[11:0] > lat_out_w) ? lat_out_w : div_quot_next[11:0]};
 						end else begin
-							vp_w  <= lat_out_w;
-							vp_h  <= (div_quot_next[11:0] == 12'd0) ? 12'd1 :
-							         (div_quot_next[11:0] > lat_out_h) ? lat_out_h : div_quot_next[11:0];
-							vp_x0 <= 12'd0;
-							vp_y0 <= (div_quot_next[11:0] >= lat_out_h) ? 12'd0 :
-							         ((lat_out_h - div_quot_next[11:0]) >> 1);
+							pend_vp_w  <= lat_out_w;
+							pend_vp_h  <= (div_quot_next[11:0] == 12'd0) ? 12'd1 :
+							              (div_quot_next[11:0] > lat_out_h) ? lat_out_h : div_quot_next[11:0];
+							pend_vp_x0 <= 12'd0;
+							pend_vp_y0 <= (div_quot_next[11:0] >= lat_out_h) ? 12'd0 :
+							              ((lat_out_h - div_quot_next[11:0]) >> 1);
 							div_den <= {20'd0, lat_out_w};
 						end
 						div_rem   <= 32'd0;
 						div_quot  <= 32'd0;
-						div_num   <= {4'd0, eff_sw, 16'd0};
+						div_num   <= {4'd0, div_eff_sw, 16'd0};
 						div_cnt   <= 6'd32;
 						div_state <= DIV_STEP_X;
 					end else begin
@@ -340,13 +380,13 @@ module kv260_ascal #(
 					div_quot <= div_quot_next;
 					div_num  <= {div_num[30:0], 1'b0};
 					if (div_cnt == 6'd1) begin
-						step_x    <= div_quot_next[27:0];
-						div_rem   <= 32'd0;
-						div_quot  <= 32'd0;
-						div_num   <= {4'd0, eff_sh, 16'd0};
-						div_den   <= {20'd0, (vp_h == 12'd0) ? 12'd1 : vp_h};
-						div_cnt   <= 6'd32;
-						div_state <= DIV_STEP_Y;
+						pend_step_x <= div_quot_next[27:0];
+						div_rem     <= 32'd0;
+						div_quot    <= 32'd0;
+						div_num     <= {4'd0, div_eff_sh, 16'd0};
+						div_den     <= {20'd0, (pend_vp_h == 12'd0) ? 12'd1 : pend_vp_h};
+						div_cnt     <= 6'd32;
+						div_state   <= DIV_STEP_Y;
 					end else begin
 						div_cnt <= div_cnt - 6'd1;
 					end
@@ -357,9 +397,9 @@ module kv260_ascal #(
 					div_quot <= div_quot_next;
 					div_num  <= {div_num[30:0], 1'b0};
 					if (div_cnt == 6'd1) begin
-						step_y    <= div_quot_next[27:0];
-						cfg_ready <= 1'b1;
-						div_state <= DIV_IDLE;
+						pend_step_y    <= div_quot_next[27:0];
+						pend_cfg_ready <= 1'b1;
+						div_state      <= DIV_IDLE;
 					end else begin
 						div_cnt <= div_cnt - 6'd1;
 					end
@@ -367,11 +407,29 @@ module kv260_ascal #(
 
 				default: div_state <= DIV_IDLE;
 			endcase
+
+			// Tear-free atomic commit of bank, viewport, steps, and rotation at VBlank / frame-start
+			if (vblank_commit && div_state == DIV_IDLE && !recalc_req) begin
+				rd_bank    <= pend_rd_bank;
+				fb_rd_idx  <= pend_fb_rd_idx;
+				if (pend_cfg_ready) begin
+					meas_src_w <= pend_meas_w;
+					meas_src_h <= pend_meas_h;
+					act_rotate <= pend_rotate;
+					vp_x0      <= pend_vp_x0;
+					vp_y0      <= pend_vp_y0;
+					vp_w       <= pend_vp_w;
+					vp_h       <= pend_vp_h;
+					step_x     <= pend_step_x;
+					step_y     <= pend_step_y;
+					cfg_ready  <= 1'b1;
+				end
+			end
 		end
 	end
 
 	// =========================================================================
-	// 3. 5-Stage Pipelined Coordinate Mapping, TATE Rotation & SDP BRAM Readout
+	// 3. 6-Stage Pipelined Coordinate Mapping, TATE Rotation & SDP BRAM Readout
 	//    Closes 148.5 MHz clk_out timing cleanly on XCK26 (-2LV).
 	// =========================================================================
 	wire in_vp_x = (out_x >= vp_x0) && (out_x < (vp_x0 + vp_w));
@@ -420,7 +478,7 @@ module kv260_ascal #(
 
 	reg [11:0] sx, sy;
 	always @(*) begin
-		case (lat_rotate)
+		case (act_rotate)
 			2'b00: begin
 				sx = u_clamped;
 				sy = v_clamped;

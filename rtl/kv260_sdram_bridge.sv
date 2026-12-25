@@ -12,7 +12,8 @@
 //   - addr[25:0]: 26-bit byte address (64 MB range, addr[0] ignored for 16-bit access)
 
 module kv260_sdram_bridge #(
-	parameter [31:0] BASE_ADDR   = 32'h5000_0000,
+	parameter [31:0] BASE_ADDR     = 32'h4200_0000,
+	parameter [31:0] APERTURE_MASK = 32'h01FF_FFFF,
 	parameter        CACHE_LINES = 1024,
 	parameter        INDEX_BITS  = 10,
 	parameter [3:0]  AXI_ID      = 4'h1
@@ -134,6 +135,7 @@ module kv260_sdram_bridge #(
 	reg [INDEX_BITS-1:0] init_cnt;
 	reg [INDEX_BITS-1:0] flush_idx;
 	reg                  flush_active;
+	reg                  flush_pending;
 	reg [INDEX_BITS-1:0] req_idx;
 	reg [TAG_BITS-1:0]   req_tag;
 	reg [TAG_BITS-1:0]   evict_tag;
@@ -318,6 +320,7 @@ module kv260_sdram_bridge #(
 			init_cnt      <= {INDEX_BITS{1'b0}};
 			flush_idx     <= {INDEX_BITS{1'b0}};
 			flush_active  <= 1'b0;
+			flush_pending <= 1'b0;
 			flush_done    <= 1'b0;
 			axi_err       <= 1'b0;
 			beat_cnt      <= 3'd0;
@@ -345,6 +348,8 @@ module kv260_sdram_bridge #(
 		end else begin
 			ack        <= 1'b0;
 			flush_done <= 1'b0;
+			if (flush_req && !flush_active)
+				flush_pending <= 1'b1;
 
 			case (state)
 				S_INIT: begin
@@ -356,7 +361,8 @@ module kv260_sdram_bridge #(
 				end
 
 				S_IDLE: begin
-					if (flush_req) begin
+					if (flush_req || flush_pending) begin
+						flush_pending <= 1'b0;
 						flush_active <= 1'b1;
 						flush_idx    <= {INDEX_BITS{1'b0}};
 						state        <= S_FLUSH_RD;
@@ -384,7 +390,7 @@ module kv260_sdram_bridge #(
 							evict_tag <= m_tag;
 							state     <= S_WB_PREP;
 						end else begin
-							m_axi_araddr  <= BASE_ADDR + {6'd0, req_tag, req_idx, 6'd0};
+							m_axi_araddr  <= BASE_ADDR + ({6'd0, req_tag, req_idx, 6'd0} & APERTURE_MASK);
 							m_axi_arvalid <= 1'b1;
 							state         <= S_REFILL_AR;
 						end
@@ -392,7 +398,7 @@ module kv260_sdram_bridge #(
 				end
 
 				S_WB_PREP: begin
-					m_axi_awaddr  <= BASE_ADDR + {6'd0, evict_tag, req_idx, 6'd0};
+					m_axi_awaddr  <= BASE_ADDR + ({6'd0, evict_tag, req_idx, 6'd0} & APERTURE_MASK);
 					m_axi_awvalid <= 1'b1;
 					state         <= S_WB_AW;
 				end
@@ -437,7 +443,7 @@ module kv260_sdram_bridge #(
 								state     <= S_FLUSH_RD;
 							end
 						end else begin
-							m_axi_araddr  <= BASE_ADDR + {6'd0, req_tag, req_idx, 6'd0};
+							m_axi_araddr  <= BASE_ADDR + ({6'd0, req_tag, req_idx, 6'd0} & APERTURE_MASK);
 							m_axi_arvalid <= 1'b1;
 							state         <= S_REFILL_AR;
 						end

@@ -74,11 +74,13 @@ int main(int argc, char **argv) {
     axi_write(d, 0x04, (1u << 10) | (3u << 8) | 0u); // auto_inc=1, ch=ALL, idx=0
     for (int i = 0; i < 256; i++) axi_write(d, 0x08, (uint32_t)(255 - i));
     axi_write(d, 0x00, 1u); // gamma_en = 1
+    tick(d); tick(d); // 2-FF CDC sync into pixel domain
     d->in_valid = 1; d->in_r = 10; d->in_g = 128; d->in_b = 250;
     tick(d);
     assert(d->out_valid == 1 && d->out_r == 245 && d->out_g == 127 && d->out_b == 5);
     // Disable bypass restores original
     axi_write(d, 0x00, 0u);
+    tick(d); tick(d); // 2-FF CDC sync
     tick(d);
     assert(d->out_r == 10 && d->out_g == 128 && d->out_b == 250);
     printf("PASS 2: inverted LUT + live enable/bypass toggle\n");
@@ -107,6 +109,7 @@ int main(int argc, char **argv) {
 
     // Sweep all 256 values through video pipeline
     axi_write(d, 0x00, 1u);
+    tick(d); tick(d); // 2-FF CDC sync
     for (int i = 0; i < 256; i++) {
         d->in_valid = 1; d->in_r = i; d->in_g = i; d->in_b = i;
         tick(d);

@@ -27,5 +27,9 @@ module tb_gamma_lut (
     output wire [7:0]  out_g,
     output wire [7:0]  out_b
 );
-    kv260_gamma_lut dut (.*);
+    kv260_gamma_lut dut (
+        .s_axi_clk(clk),
+        .s_axi_rst(rst),
+        .*
+    );
 endmodule

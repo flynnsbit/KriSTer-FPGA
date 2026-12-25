@@ -14,8 +14,12 @@
 //   - Standard MiSTer 'emu' module instantiated directly!
 
 module kv260_sys_top #(
-	parameter int FB_W = 320,
-	parameter int FB_H = 240
+	parameter int        FB_W                = 320,
+	parameter int        FB_H                = 240,
+	parameter [31:0]     DDRAM_BASE_ADDR     = 32'h4000_0000,
+	parameter [31:0]     DDRAM_APERTURE_MASK = 32'h01FF_FFFF,
+	parameter [31:0]     SDRAM_BASE_ADDR     = 32'h4200_0000,
+	parameter [31:0]     SDRAM_APERTURE_MASK = 32'h01FF_FFFF
 ) (
 	// Clocks & Resets
 	input  wire        clk_sys,         // 50 MHz system/AXI-Lite clock (drives emu CLK_50M)
@@ -139,20 +143,9 @@ module kv260_sys_top #(
 );
 
 	// =========================================================================
-	// 1. AXI4-Lite 3-way address decoder (0x0000 hps_io, 0x1000 gamma, 0x2000 sys)
+	// 1. Registered AXI4-Lite 3-way router (0x0000 hps_io, 0x1000 gamma, 0x2000 sys, 0x3000 DECERR)
+	//    Deadlock-free for AW-before-W, W-before-AW, and simultaneous AW+W; all 3 slaves in clk_sys.
 	// =========================================================================
-	wire wr_sel_hps   = (s_axi_awaddr[13:12] == 2'b00);
-	wire wr_sel_gamma = (s_axi_awaddr[13:12] == 2'b01);
-	wire wr_sel_sys   = (s_axi_awaddr[13:12] == 2'b10);
-
-	wire rd_sel_hps   = (s_axi_araddr[13:12] == 2'b00);
-	wire rd_sel_gamma = (s_axi_araddr[13:12] == 2'b01);
-	wire rd_sel_sys   = (s_axi_araddr[13:12] == 2'b10);
-
-	// Track active write/read slave so B/R responses route back cleanly
-	reg [1:0] wr_active_sel;
-	reg [1:0] rd_active_sel;
-
 	wire        hps_awready, hps_wready, hps_bvalid, hps_arready, hps_rvalid;
 	wire [1:0]  hps_bresp, hps_rresp;
 	wire [31:0] hps_rdata;
@@ -165,32 +158,146 @@ module kv260_sys_top #(
 	wire        sys_arready = !sys_rvalid;
 	reg  [31:0] sys_rdata;
 
+	// Registered write channel router
+	reg        wr_aw_lat, wr_w_lat;
+	reg [13:0] wr_aw_addr_r;
+	reg [31:0] wr_w_data_r;
+	reg [3:0]  wr_w_strb_r;
+	reg        wr_in_flight;
+	reg [1:0]  wr_sel;
+	reg        wr_sub_aw_done, wr_sub_w_done;
+	reg        wr_decerr_bvalid;
+
+	assign s_axi_awready = !wr_aw_lat && !wr_in_flight;
+	assign s_axi_wready  = !wr_w_lat  && !wr_in_flight;
+
+	wire sub_wr_hps_awvalid   = wr_in_flight && (wr_sel == 2'b00) && !wr_sub_aw_done;
+	wire sub_wr_hps_wvalid    = wr_in_flight && (wr_sel == 2'b00) && !wr_sub_w_done;
+	wire sub_wr_gam_awvalid   = wr_in_flight && (wr_sel == 2'b01) && !wr_sub_aw_done;
+	wire sub_wr_gam_wvalid    = wr_in_flight && (wr_sel == 2'b01) && !wr_sub_w_done;
+	wire sub_wr_sys_awvalid   = wr_in_flight && (wr_sel == 2'b10) && !wr_sub_aw_done;
+	wire sub_wr_sys_wvalid    = wr_in_flight && (wr_sel == 2'b10) && !wr_sub_w_done;
+
+	wire cur_wr_awready = (wr_sel == 2'b00) ? hps_awready :
+	                      (wr_sel == 2'b01) ? gam_awready :
+	                      (wr_sel == 2'b10) ? sys_awready : 1'b1;
+	wire cur_wr_wready  = (wr_sel == 2'b00) ? hps_wready  :
+	                      (wr_sel == 2'b01) ? gam_wready  :
+	                      (wr_sel == 2'b10) ? sys_wready  : 1'b1;
+
+	assign s_axi_bvalid = wr_in_flight ? (
+	                      (wr_sel == 2'b00) ? hps_bvalid :
+	                      (wr_sel == 2'b01) ? gam_bvalid :
+	                      (wr_sel == 2'b10) ? sys_bvalid : wr_decerr_bvalid) : 1'b0;
+	assign s_axi_bresp  = (wr_sel == 2'b00) ? hps_bresp  :
+	                      (wr_sel == 2'b01) ? gam_bresp  :
+	                      (wr_sel == 2'b10) ? 2'b00      : 2'b11; // DECERR on 0x3000..0x3FFF
+
+	// Registered read channel router
+	reg        rd_in_flight;
+	reg [1:0]  rd_sel;
+	reg [11:0] rd_ar_addr_r;
+	reg        rd_sub_ar_done;
+	reg        rd_decerr_rvalid;
+
+	assign s_axi_arready = !rd_in_flight;
+
+	wire sub_rd_hps_arvalid = rd_in_flight && (rd_sel == 2'b00) && !rd_sub_ar_done;
+	wire sub_rd_gam_arvalid = rd_in_flight && (rd_sel == 2'b01) && !rd_sub_ar_done;
+	wire sub_rd_sys_arvalid = rd_in_flight && (rd_sel == 2'b10) && !rd_sub_ar_done;
+
+	wire cur_rd_arready = (rd_sel == 2'b00) ? hps_arready :
+	                      (rd_sel == 2'b01) ? gam_arready :
+	                      (rd_sel == 2'b10) ? sys_arready : 1'b1;
+
+	assign s_axi_rvalid = rd_in_flight ? (
+	                      (rd_sel == 2'b00) ? hps_rvalid :
+	                      (rd_sel == 2'b01) ? gam_rvalid :
+	                      (rd_sel == 2'b10) ? sys_rvalid : rd_decerr_rvalid) : 1'b0;
+	assign s_axi_rdata  = (rd_sel == 2'b00) ? hps_rdata  :
+	                      (rd_sel == 2'b01) ? gam_rdata  :
+	                      (rd_sel == 2'b10) ? sys_rdata  : 32'h0000_0000;
+	assign s_axi_rresp  = (rd_sel == 2'b00) ? hps_rresp  :
+	                      (rd_sel == 2'b01) ? gam_rresp  :
+	                      (rd_sel == 2'b10) ? 2'b00      : 2'b11; // DECERR on 0x3000..0x3FFF
+
 	always @(posedge clk_sys) begin
 		if (rst_sys) begin
-			wr_active_sel <= 2'b00;
-			rd_active_sel <= 2'b00;
+			wr_aw_lat        <= 1'b0;
+			wr_w_lat         <= 1'b0;
+			wr_aw_addr_r     <= 14'd0;
+			wr_w_data_r      <= 32'd0;
+			wr_w_strb_r      <= 4'd0;
+			wr_in_flight     <= 1'b0;
+			wr_sel           <= 2'b00;
+			wr_sub_aw_done   <= 1'b0;
+			wr_sub_w_done    <= 1'b0;
+			wr_decerr_bvalid <= 1'b0;
+
+			rd_in_flight     <= 1'b0;
+			rd_sel           <= 2'b00;
+			rd_ar_addr_r     <= 12'd0;
+			rd_sub_ar_done   <= 1'b0;
+			rd_decerr_rvalid <= 1'b0;
 		end else begin
-			if (s_axi_awvalid && !s_axi_bvalid)
-				wr_active_sel <= s_axi_awaddr[13:12];
-			if (s_axi_arvalid && s_axi_arready)
-				rd_active_sel <= s_axi_araddr[13:12];
+			// Write router FSM
+			if (!wr_in_flight) begin
+				if (s_axi_awvalid && s_axi_awready) begin
+					wr_aw_lat    <= 1'b1;
+					wr_aw_addr_r <= s_axi_awaddr;
+				end
+				if (s_axi_wvalid && s_axi_wready) begin
+					wr_w_lat    <= 1'b1;
+					wr_w_data_r <= s_axi_wdata;
+					wr_w_strb_r <= s_axi_wstrb;
+				end
+				if ((wr_aw_lat || (s_axi_awvalid && s_axi_awready)) &&
+				    (wr_w_lat  || (s_axi_wvalid  && s_axi_wready))) begin
+					wr_aw_lat      <= 1'b0;
+					wr_w_lat       <= 1'b0;
+					wr_in_flight   <= 1'b1;
+					wr_sel         <= wr_aw_lat ? wr_aw_addr_r[13:12] : s_axi_awaddr[13:12];
+					wr_sub_aw_done <= 1'b0;
+					wr_sub_w_done  <= 1'b0;
+					if ((wr_aw_lat ? wr_aw_addr_r[13:12] : s_axi_awaddr[13:12]) == 2'b11) begin
+						wr_sub_aw_done   <= 1'b1;
+						wr_sub_w_done    <= 1'b1;
+						wr_decerr_bvalid <= 1'b1;
+					end
+				end
+			end else begin
+				if (!wr_sub_aw_done && cur_wr_awready)
+					wr_sub_aw_done <= 1'b1;
+				if (!wr_sub_w_done && cur_wr_wready)
+					wr_sub_w_done <= 1'b1;
+				if (s_axi_bvalid && s_axi_bready) begin
+					wr_in_flight     <= 1'b0;
+					wr_decerr_bvalid <= 1'b0;
+				end
+			end
+
+			// Read router FSM
+			if (!rd_in_flight) begin
+				if (s_axi_arvalid && s_axi_arready) begin
+					rd_in_flight   <= 1'b1;
+					rd_sel         <= s_axi_araddr[13:12];
+					rd_ar_addr_r   <= s_axi_araddr[11:0];
+					rd_sub_ar_done <= 1'b0;
+					if (s_axi_araddr[13:12] == 2'b11) begin
+						rd_sub_ar_done   <= 1'b1;
+						rd_decerr_rvalid <= 1'b1;
+					end
+				end
+			end else begin
+				if (!rd_sub_ar_done && cur_rd_arready)
+					rd_sub_ar_done <= 1'b1;
+				if (s_axi_rvalid && s_axi_rready) begin
+					rd_in_flight     <= 1'b0;
+					rd_decerr_rvalid <= 1'b0;
+				end
+			end
 		end
 	end
-
-	assign s_axi_awready = wr_sel_hps ? hps_awready : (wr_sel_gamma ? gam_awready : sys_awready);
-	assign s_axi_wready  = wr_sel_hps ? hps_wready  : (wr_sel_gamma ? gam_wready  : sys_wready);
-	assign s_axi_bvalid  = (wr_active_sel == 2'b00) ? hps_bvalid :
-	                       (wr_active_sel == 2'b01) ? gam_bvalid : sys_bvalid;
-	assign s_axi_bresp   = (wr_active_sel == 2'b00) ? hps_bresp  :
-	                       (wr_active_sel == 2'b01) ? gam_bresp  : 2'b00;
-
-	assign s_axi_arready = rd_sel_hps ? hps_arready : (rd_sel_gamma ? gam_arready : sys_arready);
-	assign s_axi_rvalid  = (rd_active_sel == 2'b00) ? hps_rvalid :
-	                       (rd_active_sel == 2'b01) ? gam_rvalid : sys_rvalid;
-	assign s_axi_rdata   = (rd_active_sel == 2'b00) ? hps_rdata  :
-	                       (rd_active_sel == 2'b01) ? gam_rdata  : sys_rdata;
-	assign s_axi_rresp   = (rd_active_sel == 2'b00) ? hps_rresp  :
-	                       (rd_active_sel == 2'b01) ? gam_rresp  : 2'b00;
 
 	// =========================================================================
 	// 2. Platform Control Registers (0x2000..0x20FF)
@@ -207,11 +314,26 @@ module kv260_sys_top #(
 	reg [15:0] aud_vol_r_reg;
 	reg [2:0]  ascal_ctrl_reg;
 	reg        sdram_flush_req_reg;
+	reg        sdram_flush_done_lat;
 	wire       sdram_flush_done;
 	wire       ddram_axi_err;
 	wire       sdram_axi_err;
 
 	wire [11:0] ascal_meas_w, ascal_meas_h;
+	// 2-FF CDC for ascal_meas_w / ascal_meas_h (clk_dp -> clk_sys)
+	(* ASYNC_REG = "TRUE" *) reg [11:0] ascal_meas_w_s0, ascal_meas_w_s1;
+	(* ASYNC_REG = "TRUE" *) reg [11:0] ascal_meas_h_s0, ascal_meas_h_s1;
+	always @(posedge clk_sys) begin
+		if (rst_sys) begin
+			ascal_meas_w_s0 <= 12'd0; ascal_meas_w_s1 <= 12'd0;
+			ascal_meas_h_s0 <= 12'd0; ascal_meas_h_s1 <= 12'd0;
+		end else begin
+			ascal_meas_w_s0 <= ascal_meas_w;
+			ascal_meas_w_s1 <= ascal_meas_w_s0;
+			ascal_meas_h_s0 <= ascal_meas_h;
+			ascal_meas_h_s1 <= ascal_meas_h_s0;
+		end
+	end
 
 	reg        sys_aw_seen, sys_w_seen;
 	reg [7:0]  sys_aw_addr_lat;
@@ -221,42 +343,46 @@ module kv260_sys_top #(
 
 	always @(posedge clk_sys) begin
 		if (rst_sys) begin
-			sys_awready      <= 1'b0;
-			sys_wready       <= 1'b0;
-			sys_bvalid       <= 1'b0;
-			sys_rvalid       <= 1'b0;
-			sys_rdata        <= 32'd0;
-			sys_aw_seen      <= 1'b0;
-			sys_w_seen       <= 1'b0;
-			sys_aw_addr_lat  <= 8'd0;
-			sys_w_data_lat   <= 32'd0;
-			crt_ctrl_reg     <= 8'd0;
-			osd_ctrl_reg     <= 8'd0;
-			osd_wr_en_reg    <= 1'b0;
-			osd_wr_addr_reg  <= 10'd0;
-			osd_wr_data_reg  <= 16'd0;
-			aud_lpf_mode_reg <= 2'd0;
-			aud_mono_reg     <= 1'b0;
-			aud_mute_reg     <= 1'b0;
-			aud_vol_l_reg    <= 16'h8000; // Unity Q1.15
-			aud_vol_r_reg    <= 16'h8000;
-			ascal_ctrl_reg      <= 3'd0;
-			sdram_flush_req_reg <= 1'b0;
+			sys_awready          <= 1'b0;
+			sys_wready           <= 1'b0;
+			sys_bvalid           <= 1'b0;
+			sys_rvalid           <= 1'b0;
+			sys_rdata            <= 32'd0;
+			sys_aw_seen          <= 1'b0;
+			sys_w_seen           <= 1'b0;
+			sys_aw_addr_lat      <= 8'd0;
+			sys_w_data_lat       <= 32'd0;
+			crt_ctrl_reg         <= 8'd0;
+			osd_ctrl_reg         <= 8'd0;
+			osd_wr_en_reg        <= 1'b0;
+			osd_wr_addr_reg      <= 10'd0;
+			osd_wr_data_reg      <= 16'd0;
+			aud_lpf_mode_reg     <= 2'd0;
+			aud_mono_reg         <= 1'b0;
+			aud_mute_reg         <= 1'b0;
+			aud_vol_l_reg        <= 16'h8000; // Unity Q1.15
+			aud_vol_r_reg        <= 16'h8000;
+			ascal_ctrl_reg       <= 3'd0;
+			sdram_flush_req_reg  <= 1'b0;
+			sdram_flush_done_lat <= 1'b0;
 		end else begin
 			osd_wr_en_reg       <= 1'b0;
 			sdram_flush_req_reg <= 1'b0;
-			sys_awready   <= 1'b0;
-			sys_wready    <= 1'b0;
+			sys_awready         <= 1'b0;
+			sys_wready          <= 1'b0;
 
-			if (wr_sel_sys && s_axi_awvalid && !sys_aw_seen && !sys_bvalid) begin
+			if (sdram_flush_done)
+				sdram_flush_done_lat <= 1'b1;
+
+			if (sub_wr_sys_awvalid && !sys_aw_seen && !sys_bvalid) begin
 				sys_awready     <= 1'b1;
 				sys_aw_seen     <= 1'b1;
-				sys_aw_addr_lat <= s_axi_awaddr[7:0];
+				sys_aw_addr_lat <= wr_aw_addr_r[7:0];
 			end
-			if (wr_sel_sys && s_axi_wvalid && !sys_w_seen && !sys_bvalid) begin
+			if (sub_wr_sys_wvalid && !sys_w_seen && !sys_bvalid) begin
 				sys_wready     <= 1'b1;
 				sys_w_seen     <= 1'b1;
-				sys_w_data_lat <= s_axi_wdata;
+				sys_w_data_lat <= wr_w_data_r;
 			end
 			if (sys_aw_seen && sys_w_seen) begin
 				sys_aw_seen <= 1'b0;
@@ -280,27 +406,31 @@ module kv260_sys_top #(
 							aud_vol_r_reg <= {sys_w_data_lat[23:16], 8'h00};
 					end
 					8'h10: ascal_ctrl_reg <= sys_w_data_lat[2:0];
-					8'h1C: sdram_flush_req_reg <= sys_w_data_lat[0];
+					8'h1C: begin
+						sdram_flush_req_reg <= sys_w_data_lat[0];
+						if (sys_w_data_lat[0])
+							sdram_flush_done_lat <= 1'b0;
+					end
 					default: ;
 				endcase
 			end
-			if (sys_bvalid && s_axi_bready)
+			if (sys_bvalid && (wr_sel == 2'b10) && s_axi_bready)
 				sys_bvalid <= 1'b0;
 
-			if (rd_sel_sys && s_axi_arvalid && sys_arready) begin
+			if (sub_rd_sys_arvalid && sys_arready) begin
 				sys_rvalid  <= 1'b1;
-				case (s_axi_araddr[7:0])
+				case (rd_ar_addr_r[7:0])
 					8'h00: sys_rdata <= {24'd0, crt_ctrl_reg};
 					8'h04: sys_rdata <= {24'd0, osd_ctrl_reg};
 					8'h0C: sys_rdata <= {8'd0, aud_vol_r_reg[15:8], aud_vol_l_reg[15:8], 4'd0, aud_mute_reg, aud_mono_reg, aud_lpf_mode_reg};
 					8'h10: sys_rdata <= {29'd0, ascal_ctrl_reg};
-					8'h14: sys_rdata <= {8'd0, ascal_meas_h, ascal_meas_w};
+					8'h14: sys_rdata <= {8'd0, ascal_meas_h_s1, ascal_meas_w_s1};
 					8'h18: sys_rdata <= emu_diag;
-					8'h1C: sys_rdata <= {29'd0, sdram_axi_err, ddram_axi_err, sdram_flush_done};
+					8'h1C: sys_rdata <= {29'd0, sdram_axi_err, ddram_axi_err, sdram_flush_done_lat};
 					default: sys_rdata <= 32'h0;
 				endcase
 			end
-			if (sys_rvalid && s_axi_rready)
+			if (sys_rvalid && (rd_sel == 2'b10) && s_axi_rready)
 				sys_rvalid <= 1'b0;
 		end
 	end
@@ -339,23 +469,23 @@ module kv260_sys_top #(
 	kv260_hps_io u_hps_io (
 		.clk               (clk_sys),
 		.rst               (rst_sys),
-		.s_axi_awaddr      (s_axi_awaddr[11:0]),
-		.s_axi_awvalid     (wr_sel_hps & s_axi_awvalid),
+		.s_axi_awaddr      (wr_aw_addr_r[11:0]),
+		.s_axi_awvalid     (sub_wr_hps_awvalid),
 		.s_axi_awready     (hps_awready),
-		.s_axi_wdata       (s_axi_wdata),
-		.s_axi_wstrb       (s_axi_wstrb),
-		.s_axi_wvalid      (wr_sel_hps & s_axi_wvalid),
+		.s_axi_wdata       (wr_w_data_r),
+		.s_axi_wstrb       (wr_w_strb_r),
+		.s_axi_wvalid      (sub_wr_hps_wvalid),
 		.s_axi_wready      (hps_wready),
 		.s_axi_bresp       (hps_bresp),
 		.s_axi_bvalid      (hps_bvalid),
-		.s_axi_bready      ((wr_active_sel == 2'b00) & s_axi_bready),
-		.s_axi_araddr      (s_axi_araddr[11:0]),
-		.s_axi_arvalid     (rd_sel_hps & s_axi_arvalid),
+		.s_axi_bready      (wr_in_flight && (wr_sel == 2'b00) && s_axi_bready),
+		.s_axi_araddr      (rd_ar_addr_r[11:0]),
+		.s_axi_arvalid     (sub_rd_hps_arvalid),
 		.s_axi_arready     (hps_arready),
 		.s_axi_rdata       (hps_rdata),
 		.s_axi_rresp       (hps_rresp),
 		.s_axi_rvalid      (hps_rvalid),
-		.s_axi_rready      ((rd_active_sel == 2'b00) & s_axi_rready),
+		.s_axi_rready      (rd_in_flight && (rd_sel == 2'b00) && s_axi_rready),
 		.status            (hps_status),
 		.joystick_0        (hps_joy0),
 		.joystick_1        (hps_joy1),
@@ -434,9 +564,18 @@ module kv260_sys_top #(
 	wire [7:0]  ddram_be;
 	wire        ddram_we;
 
-	kv260_ddram_axi u_ddram_axi (
+	// 2-FF synchronous reset synchronizer for ddram_clk domain (Xilinx UltraScale+ recommended)
+	(* ASYNC_REG = "TRUE" *) reg [1:0] rst_ddram_sync;
+	always @(posedge ddram_clk) begin
+		rst_ddram_sync <= {rst_ddram_sync[0], rst_sys};
+	end
+
+	kv260_ddram_axi #(
+		.BASE_ADDR     (DDRAM_BASE_ADDR),
+		.APERTURE_MASK (DDRAM_APERTURE_MASK)
+	) u_ddram_axi (
 		.DDRAM_CLK       (ddram_clk),
-		.rst             (rst_sys),
+		.rst             (rst_ddram_sync[1]),
 		.DDRAM_BUSY      (ddram_busy),
 		.DDRAM_BURSTCNT  (ddram_burstcnt),
 		.DDRAM_ADDR      (ddram_addr),
@@ -491,7 +630,10 @@ module kv260_sys_top #(
 	wire        sdram_ready;
 	wire        sdram_ack;
 
-	kv260_sdram_bridge u_sdram_bridge (
+	kv260_sdram_bridge #(
+		.BASE_ADDR     (SDRAM_BASE_ADDR),
+		.APERTURE_MASK (SDRAM_APERTURE_MASK)
+	) u_sdram_bridge (
 		.clk          (clk_sys),
 		.rst          (rst_sys),
 		.addr         (sdram_addr),
@@ -605,7 +747,24 @@ module kv260_sys_top #(
 	// =========================================================================
 	// 6. Video Pipeline: kv260_ascal -> kv260_gamma_lut -> kv260_crt_filter -> kv260_osd_overlay
 	// =========================================================================
-	wire [1:0] eff_rotate = ascal_ctrl_reg[2] ? ascal_ctrl_reg[1:0] : core_rotate;
+	// Reset synchronizer for core_clk_video domain + 2-FF CDC for ascal_ctrl_reg (clk_sys -> core_clk_video)
+	(* ASYNC_REG = "TRUE" *) reg [1:0] rst_video_sync;
+	always @(posedge core_clk_video) begin
+		rst_video_sync <= {rst_video_sync[0], rst_sys};
+	end
+	wire rst_video = rst_video_sync[1];
+
+	(* ASYNC_REG = "TRUE" *) reg [2:0] ascal_ctrl_vid_s0, ascal_ctrl_vid_s1;
+	always @(posedge core_clk_video) begin
+		if (rst_video) begin
+			ascal_ctrl_vid_s0 <= 3'd0;
+			ascal_ctrl_vid_s1 <= 3'd0;
+		end else begin
+			ascal_ctrl_vid_s0 <= ascal_ctrl_reg;
+			ascal_ctrl_vid_s1 <= ascal_ctrl_vid_s0;
+		end
+	end
+	wire [1:0] eff_rotate = ascal_ctrl_vid_s1[2] ? ascal_ctrl_vid_s1[1:0] : core_rotate;
 
 	wire [7:0] ascal_r, ascal_g, ascal_b;
 	wire       ascal_valid, ascal_in_vp;
@@ -622,7 +781,7 @@ module kv260_sys_top #(
 		.FB_H(FB_H)
 	) u_ascal (
 		.clk_video     (core_clk_video),
-		.rst_video     (rst_sys),
+		.rst_video     (rst_video),
 		.ce_pixel      (core_ce_pixel),
 		.vga_r         (core_vga_r),
 		.vga_g         (core_vga_g),
@@ -660,27 +819,30 @@ module kv260_sys_top #(
 		.ddr_wr_rgb    (ascal_ddr_wr_rgb)
 	);
 
+	// Dual-clock gamma LUT: AXI4-Lite strictly in clk_sys, video lookup in clk_dp
 	wire [7:0] gam_r, gam_g, gam_b;
 	kv260_gamma_lut u_gamma_lut (
+		.s_axi_clk    (clk_sys),
+		.s_axi_rst    (rst_sys),
 		.clk          (clk_dp),
 		.rst          (rst_dp),
-		.s_axi_awaddr (s_axi_awaddr[7:0]),
-		.s_axi_awvalid(wr_sel_gamma & s_axi_awvalid),
+		.s_axi_awaddr (wr_aw_addr_r[7:0]),
+		.s_axi_awvalid(sub_wr_gam_awvalid),
 		.s_axi_awready(gam_awready),
-		.s_axi_wdata  (s_axi_wdata),
-		.s_axi_wstrb  (s_axi_wstrb),
-		.s_axi_wvalid (wr_sel_gamma & s_axi_wvalid),
+		.s_axi_wdata  (wr_w_data_r),
+		.s_axi_wstrb  (wr_w_strb_r),
+		.s_axi_wvalid (sub_wr_gam_wvalid),
 		.s_axi_wready (gam_wready),
 		.s_axi_bresp  (gam_bresp),
 		.s_axi_bvalid (gam_bvalid),
-		.s_axi_bready ((wr_active_sel == 2'b01) & s_axi_bready),
-		.s_axi_araddr (s_axi_araddr[7:0]),
-		.s_axi_arvalid(rd_sel_gamma & s_axi_arvalid),
+		.s_axi_bready (wr_in_flight && (wr_sel == 2'b01) && s_axi_bready),
+		.s_axi_araddr (rd_ar_addr_r[7:0]),
+		.s_axi_arvalid(sub_rd_gam_arvalid),
 		.s_axi_arready(gam_arready),
 		.s_axi_rdata  (gam_rdata),
 		.s_axi_rresp  (gam_rresp),
 		.s_axi_rvalid (gam_rvalid),
-		.s_axi_rready ((rd_active_sel == 2'b01) & s_axi_rready),
+		.s_axi_rready (rd_in_flight && (rd_sel == 2'b01) && s_axi_rready),
 		.in_valid     (ascal_valid),
 		.in_r         (ascal_r),
 		.in_g         (ascal_g),
@@ -691,7 +853,50 @@ module kv260_sys_top #(
 		.out_b        (gam_b)
 	);
 
-	// 1-cycle delayed viewport flag aligned with gamma output
+	// Shift-register delay for dp_hcnt/dp_vcnt/dp_h_last/dp_v_last:
+	//   ascal = 6 cycles, gamma = 1 cycle => total 7 cycles to gam_r/g/b (crt_r/g/b is 0-cycle comb)
+	//   u_osd_overlay has a 2-cycle BRAM+font pipeline => feed stage 5 (idx 4) so 5+2 = 7 cycles exact!
+	//   u_crt_filter & x_mod3/y_sub use stage 7 (idx 6) for exact 7-cycle alignment!
+	reg [11:0] dp_hcnt_d   [0:6];
+	reg [10:0] dp_vcnt_d   [0:6];
+	reg        dp_h_last_d [0:6];
+	reg        dp_v_last_d [0:6];
+	integer di;
+	always @(posedge clk_dp) begin
+		if (rst_dp) begin
+			for (di = 0; di < 7; di = di + 1) begin
+				dp_hcnt_d[di]   <= 12'd0;
+				dp_vcnt_d[di]   <= 11'd0;
+				dp_h_last_d[di] <= 1'b0;
+				dp_v_last_d[di] <= 1'b0;
+			end
+		end else begin
+			dp_hcnt_d[0]   <= dp_hcnt;
+			dp_vcnt_d[0]   <= dp_vcnt;
+			dp_h_last_d[0] <= dp_h_last;
+			dp_v_last_d[0] <= dp_v_last;
+			for (di = 1; di < 7; di = di + 1) begin
+				dp_hcnt_d[di]   <= dp_hcnt_d[di-1];
+				dp_vcnt_d[di]   <= dp_vcnt_d[di-1];
+				dp_h_last_d[di] <= dp_h_last_d[di-1];
+				dp_v_last_d[di] <= dp_v_last_d[di-1];
+			end
+		end
+	end
+
+	// 2-FF CDC for crt_ctrl_reg (clk_sys -> clk_dp)
+	(* ASYNC_REG = "TRUE" *) reg [7:0] crt_ctrl_dp_s0, crt_ctrl_dp_s1;
+	always @(posedge clk_dp) begin
+		if (rst_dp) begin
+			crt_ctrl_dp_s0 <= 8'd0;
+			crt_ctrl_dp_s1 <= 8'd0;
+		end else begin
+			crt_ctrl_dp_s0 <= crt_ctrl_reg;
+			crt_ctrl_dp_s1 <= crt_ctrl_dp_s0;
+		end
+	end
+
+	// 1-cycle delayed viewport flag aligned with gamma output (7 cycles total)
 	reg gam_in_vp;
 	reg [1:0] x_mod3_cnt;
 	reg [1:0] y_sub_cnt;
@@ -702,13 +907,13 @@ module kv260_sys_top #(
 			y_sub_cnt  <= 2'd0;
 		end else begin
 			gam_in_vp <= ascal_in_vp;
-			if (dp_h_last) begin
+			if (dp_h_last_d[5]) begin
 				x_mod3_cnt <= 2'd0;
 				y_sub_cnt  <= (y_sub_cnt == 2'd2) ? 2'd0 : (y_sub_cnt + 2'd1);
 			end else begin
 				x_mod3_cnt <= (x_mod3_cnt == 2'd2) ? 2'd0 : (x_mod3_cnt + 2'd1);
 			end
-			if (dp_v_last)
+			if (dp_v_last_d[5])
 				y_sub_cnt <= 2'd0;
 		end
 	end
@@ -717,11 +922,11 @@ module kv260_sys_top #(
 	kv260_crt_filter u_crt_filter (
 		.clk_dp  (clk_dp),
 		.rst_dp  (rst_dp),
-		.crt_ctrl(crt_ctrl_reg),
+		.crt_ctrl(crt_ctrl_dp_s1),
 		.active  (gam_in_vp),
 		.x_mod3  (x_mod3_cnt),
 		.y_sub   (y_sub_cnt),
-		.vcnt_low(dp_vcnt[1:0]),
+		.vcnt_low(dp_vcnt_d[6][1:0]),
 		.in_r    (gam_r),
 		.in_g    (gam_g),
 		.in_b    (gam_b),
@@ -739,10 +944,10 @@ module kv260_sys_top #(
 		.osd_ctrl   (osd_ctrl_reg),
 		.clk_dp     (clk_dp),
 		.rst_dp     (rst_dp),
-		.hcnt       (dp_hcnt),
-		.vcnt       (dp_vcnt),
-		.h_last     (dp_h_last),
-		.v_last     (dp_v_last),
+		.hcnt       (dp_hcnt_d[4]),
+		.vcnt       (dp_vcnt_d[4]),
+		.h_last     (dp_h_last_d[4]),
+		.v_last     (dp_v_last_d[4]),
 		.in_r       (crt_r),
 		.in_g       (crt_g),
 		.in_b       (crt_b),
