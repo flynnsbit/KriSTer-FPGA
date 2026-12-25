@@ -319,7 +319,10 @@ endmodule
 // =============================================================================
 module kv260_sdram_phy_bridge #(
 	// 16-bit word address bits: 19 -> 512K x 16-bit = 1 MB = 32 URAM288 (packed 4x16b = 64b wide!)
-	parameter int MEM_AW = 19
+	parameter int MEM_AW  = 19,
+	// 0 = col-low (SMS/TG16: ROW=a[21:9], COL={a[22],a[8:1]})
+	// 1 = row-low (NES/Gameboy/Genesis/SNES: ROW=a[13:1], COL=a[22:14])
+	parameter int ROW_LOW = 0
 ) (
 	input  wire        clk,        // SDRAM_CLK from core
 	input  wire        rst,
@@ -368,8 +371,19 @@ module kv260_sdram_phy_bridge #(
 	localparam [3:0] CMD_WRITE  = 4'b0100;
 	localparam [3:0] CMD_LMR    = 4'b0000;
 
-	wire [24:0] full_word_addr = {sdram_ba, bank_row[sdram_ba], sdram_a[9:0]};
-	wire [MEM_AW-1:0] cur_word_addr = full_word_addr[MEM_AW-1:0];
+	wire [12:0] cur_row = bank_row[sdram_ba];
+	wire [18:0] row_low_addr = {
+		sdram_a[7] ^ sdram_ba[1],
+		sdram_a[6] ^ sdram_a[4] ^ sdram_ba[0],
+		sdram_a[3:0],
+		cur_row[12:0]
+	};
+	wire [18:0] col_low_addr = {
+		sdram_ba[0] ^ cur_row[10],
+		cur_row[9:0],
+		sdram_a[7:0]
+	};
+	wire [MEM_AW-1:0] cur_word_addr = ROW_LOW ? row_low_addr[MEM_AW-1:0] : col_low_addr[MEM_AW-1:0];
 
 	// Burst read state (supports BL=1, 2, 4, 8)
 	reg [3:0]        rd_burst_rem;

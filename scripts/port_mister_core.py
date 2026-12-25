@@ -284,7 +284,7 @@ def convert_altsyncram_defparam(txt):
             txt = txt.replace(m.group(0), "// [kv260] defparam converted to #() above", 1)
     return txt
 
-def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
+def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, sdram_row_low=0):
     bt = "`"
     txt = open(emu_path, "r", errors="ignore").read()
     inc_m = re.search(bt + r'include\s+"([^"]*emu_ports\.vh)"', txt)
@@ -431,11 +431,11 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
     for opt_in, val in [("UART_RXD","1'b1"),("UART_CTS","1'b0"),("UART_DSR","1'b0"),("OSD_STATUS","1'b0"),("USER_IN","7'd0"),("CLK_AUDIO","CLK_50M"),("AUDIO_IN","1'b0"),("TAPE_IN","1'b0"),("ADC_BUS","4'd0"),("SD_MISO","1'b1"),("SD_CD","1'b1")]:
         if opt_in in port_names: conns.append(f"\t\t.{opt_in}({val})")
     if has_sdram_phy:
-        sdram_block = """
+        sdram_block = f"""
 	wire phy_sdram_clk, phy_sdram_cke, phy_sdram_ncs, phy_sdram_nras, phy_sdram_ncas, phy_sdram_nwe, phy_sdram_dqml, phy_sdram_dqmh;
 	wire [1:0] phy_sdram_ba; wire [12:0] phy_sdram_a; wire [15:0] phy_sdram_dq; wire [15:0] phy_dq_out; wire phy_dq_oe;
 	assign phy_sdram_dq = phy_dq_oe ? phy_dq_out : 16'hZZZZ;
-	kv260_sdram_phy_bridge u_sdram_phy (
+	kv260_sdram_phy_bridge #(.ROW_LOW({sdram_row_low})) u_sdram_phy (
 		.clk(phy_sdram_clk), .rst(RESET), .sdram_cke(phy_sdram_cke), .sdram_ncs(phy_sdram_ncs),
 		.sdram_nras(phy_sdram_nras), .sdram_ncas(phy_sdram_ncas), .sdram_nwe(phy_sdram_nwe),
 		.sdram_ba(phy_sdram_ba), .sdram_a(phy_sdram_a), .sdram_dqml(phy_sdram_dqml), .sdram_dqmh(phy_sdram_dqmh),
@@ -655,7 +655,7 @@ connect_bd_intf_net [get_bd_intf_pins sc_ctrl/M00_AXI] [get_bd_intf_pins templat
 set sc_ddram [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:* sc_ddram]
 set_property -dict [list CONFIG.NUM_SI {{1}} CONFIG.NUM_MI {{1}} CONFIG.NUM_CLKS {{2}}] $sc_ddram
 connect_bd_net [get_bd_pins zynq_ps/pl_clk0] [get_bd_pins sc_ddram/aclk]
-connect_bd_net [get_bd_pins template_0/clk_sys_out] [get_bd_pins sc_ddram/aclk1]
+connect_bd_net [get_bd_pins template_0/ddram_clk_out] [get_bd_pins sc_ddram/aclk1]
 connect_bd_net [get_bd_pins rst_ps_100m/peripheral_aresetn] [get_bd_pins sc_ddram/aresetn]
 connect_bd_intf_net [get_bd_intf_pins template_0/m_axi_ddram] [get_bd_intf_pins sc_ddram/S00_AXI]
 connect_bd_intf_net [get_bd_intf_pins sc_ddram/M00_AXI] [get_bd_intf_pins zynq_ps/S_AXI_HP0_FPD]
@@ -1128,32 +1128,154 @@ def patch_upstream_vhd(vtxt):
     return vnew, changed
 
 
+def convert_mif_to_hex(mif_path, hex_path):
+    """Convert an Altera .mif file to a Vivado $readmemh-compatible .hex file."""
+    txt = open(mif_path, "r", errors="ignore").read()
+    txt = re.sub(r"--[^\n]*", "", txt)
+    txt = re.sub(r"%[^%]*%", "", txt)
+    dm = re.search(r"\bDEPTH\s*=\s*(\d+)", txt, re.I)
+    wm = re.search(r"\bWIDTH\s*=\s*(\d+)", txt, re.I)
+    am = re.search(r"\bADDRESS_RADIX\s*=\s*([A-Z]+)", txt, re.I)
+    rm = re.search(r"\bDATA_RADIX\s*=\s*([A-Z]+)", txt, re.I)
+    depth = int(dm.group(1)) if dm else 0
+    width = int(wm.group(1)) if wm else 8
+    base_map = {"HEX": 16, "DEC": 10, "UNS": 10, "BIN": 2, "OCT": 8}
+    abase = base_map.get(am.group(1).upper(), 16) if am else 16
+    dbase = base_map.get(rm.group(1).upper(), 16) if rm else 16
+    cm = re.search(r"\bCONTENT\s+BEGIN\b(.*?)\bEND\s*;", txt, re.I | re.S)
+    if not cm or depth <= 0:
+        return False
+    mem = [0] * depth
+    mask = (1 << width) - 1
+    for stmt in cm.group(1).split(";"):
+        stmt = stmt.strip()
+        if not stmt or ":" not in stmt:
+            continue
+        lhs, rhs = stmt.split(":", 1)
+        lhs, rhs = lhs.strip(), rhs.strip()
+        vals = [int(tok, dbase) & mask for tok in rhs.split() if tok]
+        if not vals:
+            continue
+        rng = re.match(r"^\[\s*([0-9A-Fa-f]+)\s*\.\.\s*([0-9A-Fa-f]+)\s*\]$", lhs)
+        if rng:
+            lo, hi = int(rng.group(1), abase), int(rng.group(2), abase)
+            for a in range(lo, min(hi + 1, depth)):
+                mem[a] = vals[(a - lo) % len(vals)]
+        else:
+            a0 = int(lhs, abase)
+            for i, v in enumerate(vals):
+                if 0 <= a0 + i < depth:
+                    mem[a0 + i] = v
+    ndig = (width + 3) // 4
+    with open(hex_path, "w") as fh:
+        for v in mem:
+            fh.write(f"{v:0{ndig}X}\n")
+    return True
+
+def build_mif_hex_map(repo_dir, out_src):
+    """Convert all .mif files in repo_dir to Vivado .hex files in out_src."""
+    mif_map = {}
+    idx = 0
+    for rt, _ds, fs in os.walk(repo_dir):
+        for fn in sorted(fs):
+            if fn.lower().endswith(".mif"):
+                full = os.path.join(rt, fn)
+                rel = os.path.relpath(full, repo_dir).replace("\\", "/")
+                hex_p = os.path.join(out_src, f"mif{idx}_" + os.path.splitext(fn)[0] + ".hex")
+                idx += 1
+                if convert_mif_to_hex(full, hex_p):
+                    mif_map[rel.lower()] = hex_p
+                    mif_map[fn.lower()] = hex_p
+    return mif_map
+
+def build_mem_file_map(repo_dir):
+    """Index .mem/.hex/.bin/.rom/.dat files in repo_dir for $readmemh/$readmemb path resolution."""
+    mem_map = {}
+    exts = (".mem", ".hex", ".bin", ".rom", ".dat")
+    for rt, ds, fs in os.walk(repo_dir):
+        ds[:] = [d for d in ds if d != ".git"]
+        for fn in sorted(fs):
+            if fn.lower().endswith(exts):
+                full = os.path.abspath(os.path.join(rt, fn))
+                rel = os.path.relpath(full, repo_dir).replace("\\", "/")
+                mem_map[rel.lower()] = full
+                mem_map.setdefault(fn.lower(), full)
+    return mem_map
+
+def rewrite_mem_refs(txt, mem_map):
+    """Rewrite relative $readmemh/$readmemb file paths to absolute repo paths so patched files in out_src find them."""
+    if not mem_map or "$readmem" not in txt.lower():
+        return txt, False
+    changed = False
+    def _sub(m):
+        nonlocal changed
+        raw = m.group(2).replace("\\", "/").lstrip("./")
+        hit = mem_map.get(raw.lower()) or mem_map.get(os.path.basename(raw).lower())
+        if hit and hit != m.group(2):
+            changed = True
+            return f'{m.group(1)}"{hit}"'
+        return m.group(0)
+    out = re.sub(r'(\$readmem[bh]\s*\(\s*)"([^"]+)"', _sub, txt, flags=re.I)
+    return out, changed
+
+def rewrite_mif_refs(txt, mif_map):
+    if not mif_map or ".mif" not in txt.lower():
+        return txt, False
+    changed = False
+    def _sub(m):
+        nonlocal changed
+        raw = m.group(1).replace("\\", "/").lstrip("./")
+        hit = mif_map.get(raw.lower()) or mif_map.get(os.path.basename(raw).lower())
+        if hit:
+            changed = True
+            return f'"{hit}"'
+        return m.group(0)
+    out = re.sub(r'"([^"]+\.mif)"', _sub, txt, flags=re.I)
+    return out, changed
+
 def collect_vhdl_default_one_ports(files):
-    """Find VHDL entities whose IN STD_LOGIC ports default to '1' (e.g. dpram enable_a/enable_b).
-    Vivado ties omitted Verilog->VHDL input ports to 1'b0 instead of honoring VHDL := '1'."""
+    """Scan VHDL entities for: (1) IN STD_LOGIC ports defaulting to '1', and (2) exact port-name casing.
+    Vivado ties omitted Verilog->VHDL := '1' ports to 0 and matches Verilog->VHDL port names case-sensitively."""
     out = {}
-    ent_re = re.compile(r"\bentity\s+([A-Za-z_][A-Za-z0-9_]*)\s+is\b(.*?)\bend\s+(?:entity\s+)?\1\s*;", re.I | re.S)
-    port_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*in\s+std_logic\s*:=\s*'1'", re.I)
+    ent_re = re.compile(r"\bentity\s+([A-Za-z_][A-Za-z0-9_]*)\s+is\b(.*?)\bend\s+(?:entity\s*)?(?:\1\s*)?;", re.I | re.S)
+    def1_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*in\s+std_logic\s*:=\s*'1'", re.I)
+    any_port_re = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*:\s*(?:in|out|inout|buffer)\b", re.I | re.M)
     for _k, p in files:
         if not p.lower().endswith((".vhd", ".vhdl")):
             continue
         txt = open(p, "r", errors="ignore").read()
-        for m in ent_re.finditer(txt):
+        txt_nc = re.sub(r"--[^\n]*", "", txt)
+        for m in ent_re.finditer(txt_nc):
             ename = m.group(1)
-            ports = [pm.group(1) for pm in port_re.finditer(m.group(2)) if not pm.group(1).lower().startswith("clock")]
-            if ports:
-                out[ename] = ports
+            body = m.group(2)
+            pm_sec = re.search(r"\bport\s*\(", body, re.I)
+            if not pm_sec:
+                continue
+            port_body = body[pm_sec.end():]
+            def1 = [pm.group(1) for pm in def1_re.finditer(port_body) if not pm.group(1).lower().startswith("clock")]
+            cmap = {}
+            for am in any_port_re.finditer(port_body):
+                for tok in am.group(1).split(","):
+                    tok = tok.strip()
+                    if tok:
+                        cmap[tok.lower()] = tok
+            if def1 or cmap:
+                out[ename] = {"def1": def1, "cmap": cmap}
     return out
 
-def inject_vhdl_default_ones(vtxt, vhdl_def1):
-    """Inject .port(1'b1) on Verilog/SV named-port instantiations of VHDL entities that omit := '1' inputs."""
-    if not vhdl_def1:
+def inject_vhdl_default_ones(vtxt, vhdl_info):
+    """On Verilog/SV named-port instantiations of VHDL entities:
+    1. Canonicalize .port( casing to match VHDL entity declaration (fixes Vivado case-sensitive Verilog->VHDL binding).
+    2. Inject .port(1'b1) for omitted IN STD_LOGIC := '1' inputs."""
+    if not vhdl_info:
         return vtxt, False
     changed = False
     vnew = vtxt
-    for ename, ports in vhdl_def1.items():
+    for ename, info in vhdl_info.items():
         if ename not in vnew:
             continue
+        ports = info["def1"]
+        cmap = info["cmap"]
         inst_re = re.compile(
             r"(\b" + re.escape(ename) + r"\b\s*(?:#\s*\([^;]*?\)\s*)?[A-Za-z_][A-Za-z0-9_]*\s*\()([^;]*?)(\)\s*;)",
             re.S,
@@ -1163,12 +1285,25 @@ def inject_vhdl_default_ones(vtxt, vhdl_def1):
             head, body, tail = m.group(1), m.group(2), m.group(3)
             if "." not in body:
                 return m.group(0)
-            missing = [pt for pt in ports if not re.search(r"\." + re.escape(pt) + r"\s*\(", body, re.I)]
-            if not missing:
-                return m.group(0)
-            changed = True
-            inj = "".join(f".{pt}(1'b1), " for pt in missing)
-            return head + inj + body + tail
+            # 1. Canonicalize port name casing (including escaped .\do -> .DO when VHDL port is uppercase)
+            def _fix_case(pm):
+                nonlocal changed
+                raw_p = pm.group(1).lstrip("\\").strip()
+                exact = cmap.get(raw_p.lower())
+                if exact and exact != raw_p:
+                    changed = True
+                    # Re-escape only if exact VHDL name is lowercase 'do'
+                    rep_name = "\\do " if exact == "do" else exact
+                    return "." + rep_name + pm.group(2)
+                return pm.group(0)
+            body2 = re.sub(r"\.(\\[A-Za-z_][A-Za-z0-9_]*\s+|[A-Za-z_][A-Za-z0-9_]*)(\s*\()", _fix_case, body)
+            # 2. Inject omitted := '1' ports
+            missing = [pt for pt in ports if not re.search(r"\." + re.escape(pt) + r"\s*\(", body2, re.I)]
+            if missing:
+                changed = True
+                inj = "".join(f".{pt}(1'b1), " for pt in missing)
+                body2 = inj + body2
+            return head + body2 + tail
         vnew = inst_re.sub(_repl, vnew)
     return vnew, changed
 
@@ -1191,6 +1326,8 @@ def main():
     emu_path = find_emu_file(files, args.repo)
     files = [(k, p) for (k, p) in files if os.path.abspath(p) != os.path.abspath(emu_path)]
     vhdl_def1 = collect_vhdl_default_one_ports(files)
+    mif_map = build_mif_hex_map(args.repo, out_src)
+    mem_map = build_mem_file_map(args.repo)
     # Patch Quartus-permissive VHDL/SV/V idioms for Vivado 2024.1
     patched_files = []
     for idx, (k, p) in enumerate(files):
@@ -1198,6 +1335,8 @@ def main():
         if pl.endswith((".vhd", ".vhdl")):
             vtxt = open(p, "r", errors="ignore").read()
             vnew, changed = patch_upstream_vhd(vtxt)
+            vnew, c_mif = rewrite_mif_refs(vnew, mif_map)
+            changed = changed or c_mif
             if changed:
                 out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
                 open(out_v, "w").write(vnew)
@@ -1207,7 +1346,9 @@ def main():
             vtxt = open(p, "r", errors="ignore").read()
             vnew, changed = patch_upstream_sv(vtxt, pl.endswith(".v"))
             vnew, c_def1 = inject_vhdl_default_ones(vnew, vhdl_def1)
-            changed = changed or c_def1
+            vnew, c_mif = rewrite_mif_refs(vnew, mif_map)
+            vnew, c_mem = rewrite_mem_refs(vnew, mem_map)
+            changed = changed or c_def1 or c_mif or c_mem
             if changed:
                 out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
                 open(out_v, "w").write(vnew)
@@ -1218,11 +1359,30 @@ def main():
     freqs = extract_pll_freqs(args.repo)
     sol = solve_mmcm(freqs)
     generate_pll_sv(sol, os.path.join(out_src, "pll.sv"))
-    _, _, n_hps = patch_emu_and_build_adapter(emu_path, args.repo, args.core, out_src)
-    if vhdl_def1:
+    sdram_row_low = 0
+    for _rt, _ds, _fs in os.walk(args.repo):
+        if "/sys" in _rt:
+            continue
+        for _fn in _fs:
+            if "sdram" in _fn.lower() and _fn.endswith((".sv", ".v")):
+                try:
+                    _stxt = open(os.path.join(_rt, _fn), "r", errors="ignore").read()
+                    if re.search(r"SDRAM_A\s*<=\s*a\[13:1\]", _stxt):
+                        sdram_row_low = 1
+                        break
+                except OSError:
+                    pass
+        if sdram_row_low:
+            break
+    print(f"SDRAM_PHY {args.core}: ROW_LOW={sdram_row_low}")
+    _, _, n_hps = patch_emu_and_build_adapter(emu_path, args.repo, args.core, out_src, sdram_row_low=sdram_row_low)
+    if vhdl_def1 or mif_map or mem_map:
         _ep = os.path.join(out_src, "emu_patched.sv")
-        _et, _ec = inject_vhdl_default_ones(open(_ep, "r", errors="ignore").read(), vhdl_def1)
-        if _ec:
+        _et = open(_ep, "r", errors="ignore").read()
+        _et, _ec1 = inject_vhdl_default_ones(_et, vhdl_def1)
+        _et, _ec2 = rewrite_mif_refs(_et, mif_map)
+        _et, _ec3 = rewrite_mem_refs(_et, mem_map)
+        if _ec1 or _ec2 or _ec3:
             open(_ep, "w").write(_et)
     tcl_path = generate_vivado_tcl(args.core, args.dirtfox, build_dir, out_src, files, inc_dirs, macros, args.jobs)
     kvcore_path = os.path.join(args.out_root, args.core, f"{args.core}.kvcore")

@@ -17,6 +17,7 @@ module kv260_template_bd_top #(
 	input  wire        pl_resetn,
 
 	output wire        clk_sys_out,
+	output wire        ddram_clk_out,
 	output wire        rst_sys_n_out,
 	output wire        clk_dp_out,
 	output wire        clk_aud_out,
@@ -241,6 +242,7 @@ module kv260_template_bd_top #(
 		.clk_dp              (clk_dp),
 		.rst_dp              (rst_dp),
 		.aud_sample_en       (aud_sample_en),
+		.ddram_clk_out       (ddram_clk_out),
 
 		.s_axi_awaddr        (s_axi_awaddr),
 		.s_axi_awvalid       (s_axi_awvalid),

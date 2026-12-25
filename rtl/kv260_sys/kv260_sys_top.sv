@@ -27,6 +27,7 @@ module kv260_sys_top #(
 	input  wire        clk_dp,          // DisplayPort / HDMI pixel clock
 	input  wire        rst_dp,
 	input  wire        aud_sample_en,   // 48 kHz audio sample strobe in clk_sys domain
+	output wire        ddram_clk_out,   // Core DDRAM_CLK for SmartConnect async CDC
 
 	// ZynqMP PS AXI4-Lite Slave (14-bit byte address = 16 KB window)
 	input  wire [13:0] s_axi_awaddr,
@@ -622,6 +623,7 @@ module kv260_sys_top #(
 	// 4. MiSTer DDRAM & SDRAM AXI4 Bridges
 	// =========================================================================
 	wire        ddram_clk;
+	assign ddram_clk_out = ddram_clk;
 	wire        ddram_busy;
 	wire [7:0]  ddram_burstcnt;
 	wire [28:0] ddram_addr;
