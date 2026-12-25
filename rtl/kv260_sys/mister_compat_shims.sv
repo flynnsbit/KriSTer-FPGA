@@ -96,10 +96,17 @@ module altsyncram #(
 
 	// Use single-clock when Port B is configured to CLOCK0 or SINGLE_PORT/ROM
 	wire clk_a = clock0;
-	wire clk_b = (address_reg_b == "CLOCK0") ? clock0 : clock1;
-	wire ce_a  = (clock_enable_input_a == "BYPASS") ? 1'b1 : clocken0;
-	wire ce_b  = (clock_enable_input_b == "BYPASS") ? 1'b1 :
-	             (address_reg_b == "CLOCK0")        ? clocken0 : clocken1;
+	localparam bit P_ADDR_B_CLK0 = (address_reg_b == "CLOCK0");
+	localparam bit P_CE_A_BYPASS = (clock_enable_input_a == "BYPASS");
+	localparam bit P_CE_B_BYPASS = (clock_enable_input_b == "BYPASS");
+	localparam bit P_NOT_ROM     = (operation_mode != "ROM");
+	localparam bit P_IS_BIDIR    = (operation_mode == "BIDIR_DUAL_PORT");
+	localparam bit P_OUTREG_A    = (outdata_reg_a == "CLOCK0");
+	localparam bit P_OUTREG_B    = (outdata_reg_b == "CLOCK0") || (outdata_reg_b == "CLOCK1");
+
+	wire clk_b = P_ADDR_B_CLK0 ? clock0 : clock1;
+	wire ce_a  = P_CE_A_BYPASS ? 1'b1 : clocken0;
+	wire ce_b  = P_CE_B_BYPASS ? 1'b1 : (P_ADDR_B_CLK0 ? clocken0 : clocken1);
 
 	(* ram_style = "auto" *) reg [width_a-1:0] mem [0:DEPTH_A-1];
 
@@ -120,7 +127,7 @@ module altsyncram #(
 	integer bi;
 	always @(posedge clk_a) begin
 		if (ce_a) begin
-			if (wren_a && (operation_mode != "ROM")) begin
+			if (wren_a && P_NOT_ROM) begin
 				if (width_byteena_a > 1) begin
 					for (bi = 0; bi < width_byteena_a; bi = bi + 1) begin
 						if (byteena_a[bi]) begin
@@ -139,7 +146,7 @@ module altsyncram #(
 		if (ce_a) qa_reg <= qa_r;
 	end
 
-	assign q_a = (outdata_reg_a == "CLOCK0") ? qa_reg : qa_r;
+	assign q_a = P_OUTREG_A ? qa_reg : qa_r;
 
 	// Port B synchronous read (and optional write for BIDIR_DUAL_PORT)
 	generate
@@ -148,7 +155,7 @@ module altsyncram #(
 				integer bj;
 				always @(posedge clk_b) begin
 					if (ce_b) begin
-						if (wren_b && (operation_mode == "BIDIR_DUAL_PORT")) begin
+						if (wren_b && P_IS_BIDIR) begin
 							if (width_byteena_b > 1) begin
 								for (bj = 0; bj < width_byteena_b; bj = bj + 1) begin
 									if (byteena_b[bj]) begin
@@ -184,7 +191,7 @@ module altsyncram #(
 			always @(posedge clk_b) begin
 				if (ce_b) qb_reg <= qb_r;
 			end
-			assign q_b = (outdata_reg_b == "CLOCK0" || outdata_reg_b == "CLOCK1") ? qb_reg : qb_r;
+			assign q_b = P_OUTREG_B ? qb_reg : qb_r;
 		end else begin : g_no_port_b
 			assign q_b = '0;
 		end
@@ -748,86 +755,3 @@ module kv260_pll_mmcm #(
 	assign outclk_5 = refclk;
 	assign locked   = !rst;
 `else
-	wire fb, fb_buf;
-	wire c0, c1, c2, c3, c4, c5;
-
-	MMCME4_ADV #(
-		.BANDWIDTH            ("OPTIMIZED"),
-		.CLKFBOUT_MULT_F      (MULT_F),
-		.CLKFBOUT_PHASE       (0.000),
-		.CLKFBOUT_USE_FINE_PS ("FALSE"),
-		.CLKIN1_PERIOD        (CLKIN_PERIOD_NS),
-		.CLKIN2_PERIOD        (0.000),
-		.CLKOUT0_DIVIDE_F     (CLK0_DIVIDE_F),
-		.CLKOUT0_DUTY_CYCLE   (0.500),
-		.CLKOUT0_PHASE        (CLK0_PHASE),
-		.CLKOUT1_DIVIDE       (CLK1_DIVIDE),
-		.CLKOUT1_DUTY_CYCLE   (0.500),
-		.CLKOUT1_PHASE        (CLK1_PHASE),
-		.CLKOUT2_DIVIDE       (CLK2_DIVIDE),
-		.CLKOUT2_DUTY_CYCLE   (0.500),
-		.CLKOUT2_PHASE        (CLK2_PHASE),
-		.CLKOUT3_DIVIDE       (CLK3_DIVIDE),
-		.CLKOUT3_DUTY_CYCLE   (0.500),
-		.CLKOUT3_PHASE        (CLK3_PHASE),
-		.CLKOUT4_DIVIDE       (CLK4_DIVIDE),
-		.CLKOUT4_DUTY_CYCLE   (0.500),
-		.CLKOUT5_DIVIDE       (CLK5_DIVIDE),
-		.CLKOUT5_DUTY_CYCLE   (0.500),
-		.COMPENSATION         ("AUTO"),
-		.DIVCLK_DIVIDE        (DIVCLK_DIVIDE),
-		.REF_JITTER1          (0.010),
-		.SS_EN                ("FALSE"),
-		.STARTUP_WAIT         ("FALSE")
-	) u_mmcm (
-		.CLKFBOUT     (fb),
-		.CLKFBOUTB    (),
-		.CLKFBSTOPPED (),
-		.CLKINSTOPPED (),
-		.CLKOUT0      (c0),
-		.CLKOUT0B     (),
-		.CLKOUT1      (c1),
-		.CLKOUT1B     (),
-		.CLKOUT2      (c2),
-		.CLKOUT2B     (),
-		.CLKOUT3      (c3),
-		.CLKOUT3B     (),
-		.CLKOUT4      (c4),
-		.CLKOUT5      (c5),
-		.CLKOUT6      (),
-		.DO           (),
-		.DRDY         (),
-		.LOCKED       (locked),
-		.PSDONE       (),
-		.CDDCREQ      (1'b0),
-		.CLKFBIN      (fb_buf),
-		.CLKIN1       (refclk),
-		.CLKIN2       (1'b0),
-		.CLKINSEL     (1'b1),
-		.DADDR        (7'd0),
-		.DCLK         (1'b0),
-		.DEN          (1'b0),
-		.DI           (16'd0),
-		.DWE          (1'b0),
-		.PSCLK        (1'b0),
-		.PSEN         (1'b0),
-		.PSINCDEC     (1'b0),
-		.PWRDWN       (1'b0),
-		.RST          (rst)
-	);
-
-	BUFG u_fb (.I(fb), .O(fb_buf));
-	BUFG u_c0 (.I(c0), .O(outclk_0));
-	BUFG u_c1 (.I(c1), .O(outclk_1));
-	BUFG u_c2 (.I(c2), .O(outclk_2));
-	BUFG u_c3 (.I(c3), .O(outclk_3));
-	BUFG u_c4 (.I(c4), .O(outclk_4));
-	BUFG u_c5 (.I(c5), .O(outclk_5));
-`endif
-endmodule
-
-/* verilator lint_on WIDTHTRUNC */
-/* verilator lint_on WIDTHEXPAND */
-/* verilator lint_on UNUSEDSIGNAL */
-/* verilator lint_on UNUSEDPARAM */
-/* verilator lint_on DECLFILENAME */

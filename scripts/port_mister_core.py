@@ -582,8 +582,15 @@ def main():
                 continue
         elif pl.endswith((".v", ".sv")):
             vtxt = open(p, "r", errors="ignore").read()
-            if nettype_re.search(vtxt):
-                vnew = nettype_re.sub(r"\1// default_nettype none (disabled for Vivado)", vtxt)
+            vnew = vtxt
+            changed = False
+            if nettype_re.search(vnew):
+                vnew = nettype_re.sub(r"\1// default_nettype none (disabled for Vivado)", vnew)
+                changed = True
+            if pl.endswith(".v") and re.search(r"\.do\s*\(", vnew):
+                vnew = re.sub(r"\.do(\s*\()", r".\\do \1", vnew)
+                changed = True
+            if changed:
                 out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
                 open(out_v, "w").write(vnew)
                 patched_files.append((k, out_v))
