@@ -11,7 +11,7 @@ module kv260_gamma_lut (
     input  wire        clk,
     input  wire        rst,
 
-    // AXI4-Lite Slave interface (8-bit byte address)
+    // AXI4-Lite Slave interface (8-bit byte address, ARM AMBA A3.3.1 compliant)
     input  wire [7:0]  s_axi_awaddr,
     input  wire        s_axi_awvalid,
     output reg         s_axi_awready,
@@ -25,7 +25,7 @@ module kv260_gamma_lut (
 
     input  wire [7:0]  s_axi_araddr,
     input  wire        s_axi_arvalid,
-    output reg         s_axi_arready,
+    output wire        s_axi_arready,
     output reg  [31:0] s_axi_rdata,
     output wire [1:0]  s_axi_rresp,
     output reg         s_axi_rvalid,
@@ -43,13 +43,23 @@ module kv260_gamma_lut (
     output reg  [7:0]  out_b
 );
 
-    assign s_axi_bresp = 2'b00;
-    assign s_axi_rresp = 2'b00;
+    assign s_axi_bresp   = 2'b00;
+    assign s_axi_rresp   = 2'b00;
+    assign s_axi_arready = !s_axi_rvalid;
 
-    // 256x8 per-channel LUT memories
-    reg [7:0] r_lut [0:255];
-    reg [7:0] g_lut [0:255];
-    reg [7:0] b_lut [0:255];
+    // 256x8 per-channel LUTRAM memories (NO sync reset loop -> infers distributed RAM, 0 FFs)
+    (* ram_style = "distributed" *) reg [7:0] r_lut [0:255];
+    (* ram_style = "distributed" *) reg [7:0] g_lut [0:255];
+    (* ram_style = "distributed" *) reg [7:0] b_lut [0:255];
+
+    integer init_i;
+    initial begin
+        for (init_i = 0; init_i < 256; init_i = init_i + 1) begin
+            r_lut[init_i] = init_i[7:0];
+            g_lut[init_i] = init_i[7:0];
+            b_lut[init_i] = init_i[7:0];
+        end
+    end
 
     reg       gamma_en;
     reg [7:0] lut_idx;
@@ -57,16 +67,15 @@ module kv260_gamma_lut (
     reg       lut_auto_inc;
 
     // AXI-Lite write channel latches
-    reg       aw_latched;
-    reg [1:0] aw_addr_r;
-    reg       w_latched;
+    reg        aw_latched;
+    reg [1:0]  aw_addr_r;
+    reg        w_latched;
     reg [10:0] w_data_r;
-    reg [1:0] w_strb_r;
+    reg [1:0]  w_strb_r;
     wire _unused_ok = &{1'b0, s_axi_awaddr[7:4], s_axi_awaddr[1:0], s_axi_araddr[7:4], s_axi_araddr[1:0], s_axi_wdata[31:11], s_axi_wstrb[3:2]};
 
     wire do_write = aw_latched && w_latched && !s_axi_bvalid;
-
-    integer i;
+    wire do_read  = s_axi_arvalid && s_axi_arready;
 
     always @(posedge clk) begin
         if (rst) begin
@@ -84,15 +93,8 @@ module kv260_gamma_lut (
             w_data_r      <= 11'd0;
             w_strb_r      <= 2'd0;
 
-            s_axi_arready <= 1'b0;
             s_axi_rvalid  <= 1'b0;
             s_axi_rdata   <= 32'd0;
-
-            for (i = 0; i < 256; i = i + 1) begin
-                r_lut[i] <= i[7:0];
-                g_lut[i] <= i[7:0];
-                b_lut[i] <= i[7:0];
-            end
         end else begin
             // Write address handshake
             if (!aw_latched && s_axi_awvalid && !s_axi_awready) begin
@@ -144,19 +146,17 @@ module kv260_gamma_lut (
                 s_axi_bvalid <= 1'b0;
             end
 
-            // Read channel
-            if (s_axi_arvalid && !s_axi_arready && !s_axi_rvalid) begin
-                s_axi_arready <= 1'b1;
-                s_axi_rvalid  <= 1'b1;
+            // Read channel (strict A3.3.1: fires only on arvalid && arready)
+            if (do_read) begin
+                s_axi_rvalid <= 1'b1;
                 case (s_axi_araddr[3:2])
                     2'd0: s_axi_rdata <= {31'd0, gamma_en};
                     2'd1: s_axi_rdata <= {21'd0, lut_auto_inc, lut_ch, lut_idx};
                     2'd2: s_axi_rdata <= {8'd0, b_lut[lut_idx], g_lut[lut_idx], r_lut[lut_idx]};
                     2'd3: s_axi_rdata <= {24'h47414D, 7'd0, gamma_en};
                 endcase
-            end else begin
-                s_axi_arready <= 1'b0;
-                if (s_axi_rvalid && s_axi_rready) s_axi_rvalid <= 1'b0;
+            end else if (s_axi_rvalid && s_axi_rready) begin
+                s_axi_rvalid <= 1'b0;
             end
         end
     end

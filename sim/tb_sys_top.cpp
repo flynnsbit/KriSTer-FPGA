@@ -236,8 +236,7 @@ int main(int argc, char **argv) {
         dut->dp_hcnt = x;
         dut->dp_vcnt = y;
         dut->dp_de   = 1;
-        tick_both(dut);
-        tick_both(dut);
+        for (int p = 0; p < 7; p++) tick_both(dut);
         return std::tuple<uint8_t, uint8_t, uint8_t>(dut->dp_r, dut->dp_g, dut->dp_b);
     };
 

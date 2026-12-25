@@ -118,7 +118,9 @@ static void step(Vtb_ddram_axi *d, AxiSlaveModel &s) {
 
     // Update slave state using pre-edge sampled handshakes
     if (aw_hs) {
-        assert(awaddr >= BASE_ADDR);
+        assert(awaddr >= BASE_ADDR && awaddr < BASE_ADDR + 0x01000000u);
+        assert(((awaddr & 0xFFFu) + ((uint32_t)(d->m_axi_awlen + 1u) * 8u)) <= 4096u);
+        assert(d->m_axi_awcache == 0x3 && d->m_axi_awprot == 0);
         s.aw_active = true; s.w_done = false;
         s.aw_word = (awaddr - BASE_ADDR) >> 3; s.aw_len = awlen;
     }
@@ -132,7 +134,9 @@ static void step(Vtb_ddram_axi *d, AxiSlaveModel &s) {
     }
     if (b_hs) s.b_pending = false;
     if (ar_hs) {
-        assert(araddr >= BASE_ADDR);
+        assert(araddr >= BASE_ADDR && araddr < BASE_ADDR + 0x01000000u);
+        assert(((araddr & 0xFFFu) + ((uint32_t)(d->m_axi_arlen + 1u) * 8u)) <= 4096u);
+        assert(d->m_axi_arcache == 0x3 && d->m_axi_arprot == 0);
         s.ar_active = true; s.ar_word = (araddr - BASE_ADDR) >> 3; s.ar_rem = arlen;
     }
     if (r_hs) {
@@ -228,7 +232,37 @@ int main(int argc, char **argv) {
     }
     printf("PASS 4: Back-to-back R/W turnaround (32x) exact\n");
 
-    printf("ALL 4/4 tb_ddram_axi TESTS PASSED!\n");
+    // 5. AXI4 4 KB boundary-crossing write & read bursts (start at byte 0xFF0 = word 0x1FE, 8 beats)
+    {
+        std::vector<uint64_t> wr8(8);
+        std::vector<uint8_t>  be8(8, 0xFFu);
+        for (int i = 0; i < 8; i++) wr8[i] = 0x4B00000000000000ULL | (uint64_t)(0x100 + i);
+        ddram_write_burst(d, slave, 0x1FEu, wr8, be8); // crosses 0x1000 after 2 beats!
+        auto rd8 = ddram_read_burst(d, slave, 0x1FEu, 8);
+        assert(rd8.size() == 8);
+        for (int i = 0; i < 8; i++) assert(rd8[i] == wr8[i]);
+        // Also test 16-beat crossing at 0xFF8 (1 beat + 15 beats)
+        std::vector<uint64_t> wr16(16);
+        std::vector<uint8_t>  be16(16, 0xFFu);
+        for (int i = 0; i < 16; i++) wr16[i] = 0xA341000000000000ULL | (uint64_t)(0x200 + i);
+        ddram_write_burst(d, slave, 0x1FFu, wr16, be16);
+        auto rd16 = ddram_read_burst(d, slave, 0x1FFu, 16);
+        assert(rd16.size() == 16);
+        for (int i = 0; i < 16; i++) assert(rd16[i] == wr16[i]);
+        printf("PASS 5: AXI4 4 KB boundary-crossing R/W bursts split cleanly (A3.4.1 verified)\n");
+    }
+
+    // 6. APERTURE_MASK wrap protection (word_addr >= 16MB/8 wraps inside aperture)
+    {
+        uint32_t hi_word = (1u << 21) + 0x42u; // 16 MB + 0x210 bytes -> wraps to word 0x42
+        ddram_write_burst(d, slave, hi_word, {0x5AFEC0DE12345678ULL}, {0xFFu});
+        auto rb = ddram_read_burst(d, slave, 0x42u, 1);
+        assert(rb[0] == 0x5AFEC0DE12345678ULL);
+        assert(d->axi_err == 0);
+        printf("PASS 6: APERTURE_MASK protects Linux DDR4 & prevents 32-bit wrap\n");
+    }
+
+    printf("ALL 6/6 tb_ddram_axi TESTS PASSED!\n");
     delete d;
     return 0;
 }

@@ -36,12 +36,16 @@ static uint32_t axi_read(Vtb_gamma_lut *d, uint8_t addr) {
     d->s_axi_araddr  = addr;
     d->s_axi_arvalid = 1;
     d->s_axi_rready  = 1;
+    bool ar_hs = false;
     int guard = 0;
     while (!d->s_axi_rvalid && guard++ < 20) {
-        tick(d);
-        if (d->s_axi_arready) d->s_axi_arvalid = 0;
+        d->clk = 0; d->eval();
+        bool ar_now = d->s_axi_arvalid && d->s_axi_arready;
+        if (!ar_hs) assert(!d->s_axi_rvalid);
+        d->clk = 1; d->eval();
+        if (ar_now) { ar_hs = true; d->s_axi_arvalid = 0; }
     }
-    assert(d->s_axi_rvalid && d->s_axi_rresp == 0);
+    assert(ar_hs && d->s_axi_rvalid && d->s_axi_rresp == 0);
     uint32_t v = d->s_axi_rdata;
     tick(d);
     d->s_axi_rready = 0;

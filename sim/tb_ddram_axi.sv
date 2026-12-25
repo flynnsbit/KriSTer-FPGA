@@ -10,11 +10,14 @@ module tb_ddram_axi (
 	input  wire [63:0] DDRAM_DIN,
 	input  wire [7:0]  DDRAM_BE,
 	input  wire        DDRAM_WE,
+	output wire        axi_err,
 	output wire [3:0]  m_axi_awid,
 	output wire [31:0] m_axi_awaddr,
 	output wire [7:0]  m_axi_awlen,
 	output wire [2:0]  m_axi_awsize,
 	output wire [1:0]  m_axi_awburst,
+	output wire [3:0]  m_axi_awcache,
+	output wire [2:0]  m_axi_awprot,
 	output wire        m_axi_awvalid,
 	input  wire        m_axi_awready,
 	output wire [63:0] m_axi_wdata,
@@ -31,6 +34,8 @@ module tb_ddram_axi (
 	output wire [7:0]  m_axi_arlen,
 	output wire [2:0]  m_axi_arsize,
 	output wire [1:0]  m_axi_arburst,
+	output wire [3:0]  m_axi_arcache,
+	output wire [2:0]  m_axi_arprot,
 	output wire        m_axi_arvalid,
 	input  wire        m_axi_arready,
 	input  wire [3:0]  m_axi_rid,
@@ -42,6 +47,7 @@ module tb_ddram_axi (
 );
 	kv260_ddram_axi #(
 		.BASE_ADDR(32'h4000_0000),
+		.APERTURE_MASK(32'h00FF_FFFF), // 16 MB aperture in TB to test wrap protection
 		.AXI_ID(4'h2)
 	) dut (.*);
 endmodule

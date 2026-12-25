@@ -14,8 +14,8 @@
 //   - Standard MiSTer 'emu' module instantiated directly!
 
 module kv260_sys_top #(
-	parameter int FB_W = 640,
-	parameter int FB_H = 480
+	parameter int FB_W = 320,
+	parameter int FB_H = 240
 ) (
 	// Clocks & Resets
 	input  wire        clk_sys,         // 50 MHz system/AXI-Lite clock (drives emu CLK_50M)
@@ -49,6 +49,8 @@ module kv260_sys_top #(
 	output wire [7:0]  m_axi_ddram_awlen,
 	output wire [2:0]  m_axi_ddram_awsize,
 	output wire [1:0]  m_axi_ddram_awburst,
+	output wire [3:0]  m_axi_ddram_awcache,
+	output wire [2:0]  m_axi_ddram_awprot,
 	output wire        m_axi_ddram_awvalid,
 	input  wire        m_axi_ddram_awready,
 	output wire [63:0] m_axi_ddram_wdata,
@@ -65,6 +67,8 @@ module kv260_sys_top #(
 	output wire [7:0]  m_axi_ddram_arlen,
 	output wire [2:0]  m_axi_ddram_arsize,
 	output wire [1:0]  m_axi_ddram_arburst,
+	output wire [3:0]  m_axi_ddram_arcache,
+	output wire [2:0]  m_axi_ddram_arprot,
 	output wire        m_axi_ddram_arvalid,
 	input  wire        m_axi_ddram_arready,
 	input  wire [3:0]  m_axi_ddram_rid,
@@ -80,6 +84,8 @@ module kv260_sys_top #(
 	output wire [7:0]  m_axi_sdram_awlen,
 	output wire [2:0]  m_axi_sdram_awsize,
 	output wire [1:0]  m_axi_sdram_awburst,
+	output wire [3:0]  m_axi_sdram_awcache,
+	output wire [2:0]  m_axi_sdram_awprot,
 	output wire        m_axi_sdram_awvalid,
 	input  wire        m_axi_sdram_awready,
 	output wire [63:0] m_axi_sdram_wdata,
@@ -96,6 +102,8 @@ module kv260_sys_top #(
 	output wire [7:0]  m_axi_sdram_arlen,
 	output wire [2:0]  m_axi_sdram_arsize,
 	output wire [1:0]  m_axi_sdram_arburst,
+	output wire [3:0]  m_axi_sdram_arcache,
+	output wire [2:0]  m_axi_sdram_arprot,
 	output wire        m_axi_sdram_arvalid,
 	input  wire        m_axi_sdram_arready,
 	input  wire [3:0]  m_axi_sdram_rid,
@@ -153,7 +161,8 @@ module kv260_sys_top #(
 	wire [1:0]  gam_bresp, gam_rresp;
 	wire [31:0] gam_rdata;
 
-	reg         sys_awready, sys_wready, sys_bvalid, sys_arready, sys_rvalid;
+	reg         sys_awready, sys_wready, sys_bvalid, sys_rvalid;
+	wire        sys_arready = !sys_rvalid;
 	reg  [31:0] sys_rdata;
 
 	always @(posedge clk_sys) begin
@@ -163,7 +172,7 @@ module kv260_sys_top #(
 		end else begin
 			if (s_axi_awvalid && !s_axi_bvalid)
 				wr_active_sel <= s_axi_awaddr[13:12];
-			if (s_axi_arvalid && !s_axi_rvalid)
+			if (s_axi_arvalid && s_axi_arready)
 				rd_active_sel <= s_axi_araddr[13:12];
 		end
 	end
@@ -197,6 +206,10 @@ module kv260_sys_top #(
 	reg [15:0] aud_vol_l_reg;
 	reg [15:0] aud_vol_r_reg;
 	reg [2:0]  ascal_ctrl_reg;
+	reg        sdram_flush_req_reg;
+	wire       sdram_flush_done;
+	wire       ddram_axi_err;
+	wire       sdram_axi_err;
 
 	wire [11:0] ascal_meas_w, ascal_meas_h;
 
@@ -211,7 +224,6 @@ module kv260_sys_top #(
 			sys_awready      <= 1'b0;
 			sys_wready       <= 1'b0;
 			sys_bvalid       <= 1'b0;
-			sys_arready      <= 1'b0;
 			sys_rvalid       <= 1'b0;
 			sys_rdata        <= 32'd0;
 			sys_aw_seen      <= 1'b0;
@@ -228,12 +240,13 @@ module kv260_sys_top #(
 			aud_mute_reg     <= 1'b0;
 			aud_vol_l_reg    <= 16'h8000; // Unity Q1.15
 			aud_vol_r_reg    <= 16'h8000;
-			ascal_ctrl_reg   <= 3'd0;
+			ascal_ctrl_reg      <= 3'd0;
+			sdram_flush_req_reg <= 1'b0;
 		end else begin
-			osd_wr_en_reg <= 1'b0;
+			osd_wr_en_reg       <= 1'b0;
+			sdram_flush_req_reg <= 1'b0;
 			sys_awready   <= 1'b0;
 			sys_wready    <= 1'b0;
-			sys_arready   <= 1'b0;
 
 			if (wr_sel_sys && s_axi_awvalid && !sys_aw_seen && !sys_bvalid) begin
 				sys_awready     <= 1'b1;
@@ -267,14 +280,14 @@ module kv260_sys_top #(
 							aud_vol_r_reg <= {sys_w_data_lat[23:16], 8'h00};
 					end
 					8'h10: ascal_ctrl_reg <= sys_w_data_lat[2:0];
+					8'h1C: sdram_flush_req_reg <= sys_w_data_lat[0];
 					default: ;
 				endcase
 			end
 			if (sys_bvalid && s_axi_bready)
 				sys_bvalid <= 1'b0;
 
-			if (rd_sel_sys && s_axi_arvalid && !sys_rvalid) begin
-				sys_arready <= 1'b1;
+			if (rd_sel_sys && s_axi_arvalid && sys_arready) begin
 				sys_rvalid  <= 1'b1;
 				case (s_axi_araddr[7:0])
 					8'h00: sys_rdata <= {24'd0, crt_ctrl_reg};
@@ -283,6 +296,7 @@ module kv260_sys_top #(
 					8'h10: sys_rdata <= {29'd0, ascal_ctrl_reg};
 					8'h14: sys_rdata <= {8'd0, ascal_meas_h, ascal_meas_w};
 					8'h18: sys_rdata <= emu_diag;
+					8'h1C: sys_rdata <= {29'd0, sdram_axi_err, ddram_axi_err, sdram_flush_done};
 					default: sys_rdata <= 32'h0;
 				endcase
 			end
@@ -318,6 +332,8 @@ module kv260_sys_top #(
 	wire        hps_uart_tx_ready, hps_uart_rx_valid;
 	wire [7:0]  hps_uart_rx_data;
 	wire        hps_bk_save_ack;
+	wire [8:0]  hps_sd_buff_addr_out;
+	wire        hps_sd_buff_wr_out;
 	/* verilator lint_on UNUSEDSIGNAL */
 
 	kv260_hps_io u_hps_io (
@@ -368,6 +384,8 @@ module kv260_sys_top #(
 		.sd_buff_din       (8'd0),
 		.sd_buff_wr        (1'b0),
 		.sd_buff_dout      (hps_sd_buff_dout),
+		.sd_buff_addr_out  (hps_sd_buff_addr_out),
+		.sd_buff_wr_out    (hps_sd_buff_wr_out),
 		.rtc               (hps_rtc),
 		.timestamp         (hps_timestamp),
 		.joystick_l_analog_0(hps_jl0),
@@ -428,11 +446,14 @@ module kv260_sys_top #(
 		.DDRAM_DIN       (ddram_din),
 		.DDRAM_BE        (ddram_be),
 		.DDRAM_WE        (ddram_we),
+		.axi_err         (ddram_axi_err),
 		.m_axi_awid      (m_axi_ddram_awid),
 		.m_axi_awaddr    (m_axi_ddram_awaddr),
 		.m_axi_awlen     (m_axi_ddram_awlen),
 		.m_axi_awsize    (m_axi_ddram_awsize),
 		.m_axi_awburst   (m_axi_ddram_awburst),
+		.m_axi_awcache   (m_axi_ddram_awcache),
+		.m_axi_awprot    (m_axi_ddram_awprot),
 		.m_axi_awvalid   (m_axi_ddram_awvalid),
 		.m_axi_awready   (m_axi_ddram_awready),
 		.m_axi_wdata     (m_axi_ddram_wdata),
@@ -449,6 +470,8 @@ module kv260_sys_top #(
 		.m_axi_arlen     (m_axi_ddram_arlen),
 		.m_axi_arsize    (m_axi_ddram_arsize),
 		.m_axi_arburst   (m_axi_ddram_arburst),
+		.m_axi_arcache   (m_axi_ddram_arcache),
+		.m_axi_arprot    (m_axi_ddram_arprot),
 		.m_axi_arvalid   (m_axi_ddram_arvalid),
 		.m_axi_arready   (m_axi_ddram_arready),
 		.m_axi_rid       (m_axi_ddram_rid),
@@ -479,11 +502,16 @@ module kv260_sys_top #(
 		.ds           (sdram_ds),
 		.ready        (sdram_ready),
 		.ack          (sdram_ack),
+		.flush_req    (sdram_flush_req_reg),
+		.flush_done   (sdram_flush_done),
+		.axi_err      (sdram_axi_err),
 		.m_axi_awid   (m_axi_sdram_awid),
 		.m_axi_awaddr (m_axi_sdram_awaddr),
 		.m_axi_awlen  (m_axi_sdram_awlen),
 		.m_axi_awsize (m_axi_sdram_awsize),
 		.m_axi_awburst(m_axi_sdram_awburst),
+		.m_axi_awcache(m_axi_sdram_awcache),
+		.m_axi_awprot (m_axi_sdram_awprot),
 		.m_axi_awvalid(m_axi_sdram_awvalid),
 		.m_axi_awready(m_axi_sdram_awready),
 		.m_axi_wdata  (m_axi_sdram_wdata),
@@ -500,6 +528,8 @@ module kv260_sys_top #(
 		.m_axi_arlen  (m_axi_sdram_arlen),
 		.m_axi_arsize (m_axi_sdram_arsize),
 		.m_axi_arburst(m_axi_sdram_arburst),
+		.m_axi_arcache(m_axi_sdram_arcache),
+		.m_axi_arprot (m_axi_sdram_arprot),
 		.m_axi_arvalid(m_axi_sdram_arvalid),
 		.m_axi_arready(m_axi_sdram_arready),
 		.m_axi_rid    (m_axi_sdram_rid),

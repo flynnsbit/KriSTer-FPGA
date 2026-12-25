@@ -46,6 +46,8 @@ module tb_hps_io (
 	input  wire [7:0]  sd_buff_din,
 	input  wire        sd_buff_wr,
 	output wire [7:0]  sd_buff_dout,
+	output wire [8:0]  sd_buff_addr_out,
+	output wire        sd_buff_wr_out,
 	output wire [64:0] rtc,
 	output wire [32:0] timestamp,
 	output wire [15:0] joystick_l_analog_0,

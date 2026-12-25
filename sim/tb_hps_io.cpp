@@ -23,12 +23,17 @@ static void axi_wr(Vtb_hps_io *d, uint16_t addr, uint32_t data, uint8_t strb = 0
 
 static uint32_t axi_rd(Vtb_hps_io *d, uint16_t addr) {
     d->s_axi_araddr = addr; d->s_axi_arvalid = 1; d->s_axi_rready = 1;
+    bool ar_hs = false;
     for (int i = 0; i < 8; i++) {
-        tick(d);
-        if (d->s_axi_arready) d->s_axi_arvalid = 0;
-        if (d->s_axi_rvalid)  break;
+        d->clk = 0; d->eval();
+        bool ar_now = d->s_axi_arvalid && d->s_axi_arready;
+        // Strict AXI4-Lite A3.3.1: rvalid must never assert before AR handshake
+        if (!ar_hs) assert(!d->s_axi_rvalid);
+        d->clk = 1; d->eval();
+        if (ar_now) { ar_hs = true; d->s_axi_arvalid = 0; }
+        if (d->s_axi_rvalid) break;
     }
-    assert(d->s_axi_rvalid);
+    assert(ar_hs && d->s_axi_rvalid);
     uint32_t v = d->s_axi_rdata;
     tick(d);
     d->s_axi_rready = 0;
@@ -220,7 +225,55 @@ int main(int argc, char **argv) {
     assert((ib & 1u) == 0u && ((ib >> 16) & 1u) == 0u);
     printf("PASS 10: info_req toast & bk_dirty/bk_save_ack exact\n");
 
-    printf("ALL 10/10 tb_hps_io v2 TESTS PASSED!\n");
+    // 11. wstrb byte-enable on status reg + sticky bk_save_ack_lat
+    axi_wr(d, 0x000, 0x11223344u, 0xF);
+    axi_wr(d, 0x000, 0xAABBCCDDu, 0x5); // bytes 0 & 2 only -> 0x11BB33DD
+    assert((d->status & 0xFFFFFFFFULL) == 0x11BB33DDULL);
+    assert((axi_rd(d, 0x090) & (1u << 17)) != 0u); // sticky bk_save_ack_lat visible to PS!
+    axi_wr(d, 0x090, 0x8u); // clear bk_save_ack_lat
+    assert((axi_rd(d, 0x090) & (1u << 17)) == 0u);
+    printf("PASS 11: A3.3.1 read handshake, wstrb partial writes & sticky bk_save_ack_lat exact\n");
+
+    // 12. ioctl_wait stalls AXI write & suppresses ioctl_wr until core is ready
+    axi_wr(d, 0x024, 0x100u);
+    d->ioctl_wait = 1;
+    d->s_axi_awaddr = 0x028; d->s_axi_awvalid = 1;
+    d->s_axi_wdata  = 0xBEEFu; d->s_axi_wstrb = 0xF; d->s_axi_wvalid = 1;
+    d->s_axi_bready = 1;
+    for (int k = 0; k < 5; k++) {
+        tick(d);
+        if (d->s_axi_awready) d->s_axi_awvalid = 0;
+        if (d->s_axi_wready)  d->s_axi_wvalid = 0;
+        assert(d->ioctl_wr == 0 && d->s_axi_bvalid == 0);
+    }
+    d->ioctl_wait = 0;
+    tick(d);
+    assert(d->ioctl_wr == 1 && d->ioctl_dout == 0xBEEFu && d->s_axi_bvalid == 1);
+    tick(d);
+    d->s_axi_bready = 0;
+    assert(d->ioctl_addr == 0x102u);
+    printf("PASS 12: ioctl_wait backpressure stalls AXI write cleanly (zero dropped ROM words)\n");
+
+    // 13. Simultaneous info_req/bk_dirty core pulse wins over AXI clear of 0x090
+    d->info_req = 1; d->info_code = 0x77u; d->bk_dirty = 1;
+    tick(d);
+    // Now simultaneously clear via AXI while pulsing info_req & bk_dirty again!
+    d->s_axi_awaddr = 0x090; d->s_axi_awvalid = 1;
+    d->s_axi_wdata = 0x3u; d->s_axi_wstrb = 0xF; d->s_axi_wvalid = 1; d->s_axi_bready = 1;
+    for (int k = 0; k < 4; k++) {
+        tick(d);
+        if (d->s_axi_awready) d->s_axi_awvalid = 0;
+        if (d->s_axi_wready)  d->s_axi_wvalid = 0;
+        if (d->s_axi_bvalid)  break;
+    }
+    d->info_req = 0; d->bk_dirty = 0;
+    tick(d);
+    d->s_axi_bready = 0;
+    uint32_t ib2 = axi_rd(d, 0x090);
+    assert((ib2 & 1u) == 1u && ((ib2 >> 16) & 1u) == 1u);
+    printf("PASS 13: info_req & bk_dirty set-wins-over-AXI-clear verified\n");
+
+    printf("ALL 13/13 tb_hps_io v2 TESTS PASSED!\n");
     delete d;
     return 0;
 }

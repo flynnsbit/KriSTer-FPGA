@@ -139,9 +139,15 @@ int main(int argc, char **argv) {
     auto *d = new Vtb_sdram_bridge();
     DdrAxiSlave ddr;
 
-    d->rst = 1; d->rd = 0; d->wr = 0; d->ds = 3;
+    d->rst = 1; d->rd = 0; d->wr = 0; d->ds = 3; d->flush_req = 0;
     step(d, ddr); step(d, ddr);
     d->rst = 0; step(d, ddr);
+    // Verify S_INIT keeps ready=0 during 1024-cycle meta_ram clear
+    assert(d->ready == 0);
+    int init_cyc = 0;
+    while (!d->ready) { step(d, ddr); init_cyc++; assert(init_cyc < 2048); }
+    assert(init_cyc >= 1020);
+    assert(d->m_axi_awcache == 0x3 && d->m_axi_arcache == 0x3 && d->m_axi_awprot == 0 && d->m_axi_arprot == 0);
 
     // Pre-populate DDR4 backing store
     ddr.poke16(0x00001000u, 0x1234u);
@@ -154,17 +160,17 @@ int main(int argc, char **argv) {
     assert(c_miss > 1);
     assert(sdram_rd(d, ddr, 0x1002u, &c_hit1) == 0x5678u);
     assert(sdram_rd(d, ddr, 0x103Eu, &c_hit2) == 0xCAFEu);
-    assert(c_hit1 == 1 && c_hit2 == 1);
-    printf("PASS 1: Cold miss (%d cyc) + 1-cycle deterministic L1 cache hits exact\n", c_miss);
+    assert(c_hit1 == 2 && c_hit2 == 2);
+    printf("PASS 1: S_INIT (%d cyc) + cold miss (%d cyc) + 2-cycle pipelined BRAM L1 cache hits exact\n", init_cyc, c_miss);
 
     // 2. 8-bit/16-bit byte-masked writes (ds=01, 10, 11)
     int c_wh = 0;
     sdram_wr(d, ddr, 0x1000u, 0xAA55u, 0x1u, &c_wh); // low byte only -> 0x1255
-    assert(c_wh == 1 && sdram_rd(d, ddr, 0x1000u) == 0x1255u);
+    assert(c_wh == 2 && sdram_rd(d, ddr, 0x1000u) == 0x1255u);
     sdram_wr(d, ddr, 0x1000u, 0xBE00u, 0x2u, &c_wh); // high byte only -> 0xBE55
-    assert(c_wh == 1 && sdram_rd(d, ddr, 0x1000u) == 0xBE55u);
+    assert(c_wh == 2 && sdram_rd(d, ddr, 0x1000u) == 0xBE55u);
     sdram_wr(d, ddr, 0x1002u, 0xDEADu, 0x3u, &c_wh); // full 16-bit -> 0xDEAD
-    assert(c_wh == 1 && sdram_rd(d, ddr, 0x1002u) == 0xDEADu);
+    assert(c_wh == 2 && sdram_rd(d, ddr, 0x1002u) == 0xDEADu);
     printf("PASS 2: Byte-masked writes (ds=01/10/11) on 1-cycle hit exact\n");
 
     // 3. Dirty line eviction & write-back to DDR4
@@ -209,12 +215,38 @@ int main(int argc, char **argv) {
             uint16_t exp = (uint16_t)(golden[addr] | ((uint16_t)golden[addr + 1] << 8));
             assert(got == exp);
         }
-        if (cyc == 1) hits++; else misses++;
+        if (cyc == 2) hits++; else misses++;
     }
     printf("PASS 4: 4096 random R/W stress across 4 MB exact (hits=%u, misses=%u, wb=%llu, rf=%llu)\n",
            hits, misses, (unsigned long long)ddr.wb_count, (unsigned long long)ddr.rf_count);
 
-    printf("ALL 4/4 tb_sdram_bridge TESTS PASSED!\n");
+    // 5. Level-held rd/wr must not double-fire on ack cycle (warm 0x1000 first)
+    (void)sdram_rd(d, ddr, 0x1000u);
+    while (!d->ready) step(d, ddr);
+    d->addr = 0x1000u; d->rd = 1; d->wr = 0; d->ds = 3;
+    int acks = 0;
+    for (int k = 0; k < 3; k++) { step(d, ddr); if (d->ack) { acks++; assert(d->ready == 0); } }
+    d->rd = 0; step(d, ddr);
+    assert(acks == 1);
+    printf("PASS 5: Level-held rd does not double-fire on ack cycle\n");
+
+    // 6. Cache flush_req -> flush_done writes back dirty line to DDR4 and invalidates
+    sdram_wr(d, ddr, 0x2000u, 0x4321u, 0x3u);
+    assert(ddr.peek16(0x2000u) != 0x4321u); // still dirty in L1 only
+    while (!d->ready) step(d, ddr);
+    d->flush_req = 1;
+    step(d, ddr);
+    d->flush_req = 0;
+    int fcyc = 0;
+    while (!d->flush_done) { step(d, ddr); fcyc++; assert(fcyc < 50000); }
+    assert(ddr.peek16(0x2000u) == 0x4321u); // written back!
+    int c_after_flush = 0;
+    assert(sdram_rd(d, ddr, 0x2000u, &c_after_flush) == 0x4321u);
+    assert(c_after_flush > 2); // must be a cold miss after invalidation
+    assert(d->axi_err == 0);
+    printf("PASS 6: flush_req/flush_done wrote back dirty lines & invalidated L1 (%d cyc)\n", fcyc);
+
+    printf("ALL 6/6 tb_sdram_bridge TESTS PASSED!\n");
     delete d;
     return 0;
 }

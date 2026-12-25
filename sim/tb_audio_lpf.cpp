@@ -16,6 +16,8 @@ static void push_sample(Vtb_audio_lpf *d, int16_t l, int16_t r) {
     d->in_r = (uint16_t)r;
     tick(d);
     d->sample_en = 0;
+    tick(d);
+    tick(d);
 }
 
 int main(int argc, char **argv) {

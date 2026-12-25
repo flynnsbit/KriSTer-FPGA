@@ -12,8 +12,8 @@
 //   - Synthesizable 32-cycle iterative divider for viewport & 16.16 scale factors (no slow combinational '/')
 
 module kv260_ascal #(
-	parameter int FB_W = 640,
-	parameter int FB_H = 480
+	parameter int FB_W = 320,
+	parameter int FB_H = 240
 ) (
 	// Core video input domain
 	input  wire        clk_video,
@@ -69,10 +69,10 @@ module kv260_ascal #(
 	localparam [11:0] FB_W_U12 = FB_W[11:0];
 	localparam [11:0] FB_H_U12 = FB_H[11:0];
 
-	// Double-buffered internal framebuffer (URAM/BRAM inferable)
-	(* ram_style = "ultra" *)
+	// Double-buffered internal framebuffer (Simple Dual-Port BRAM: clk_video W, clk_out R)
+	(* ram_style = "block" *)
 	reg [23:0] fb_bank0 [0:FB_DEPTH-1];
-	(* ram_style = "ultra" *)
+	(* ram_style = "block" *)
 	reg [23:0] fb_bank1 [0:FB_DEPTH-1];
 
 	// =========================================================================
@@ -371,55 +371,132 @@ module kv260_ascal #(
 	end
 
 	// =========================================================================
-	// 3. Pixel coordinate mapping, TATE rotation & 1-cycle BRAM readout
+	// 3. 5-Stage Pipelined Coordinate Mapping, TATE Rotation & SDP BRAM Readout
+	//    Closes 148.5 MHz clk_out timing cleanly on XCK26 (-2LV).
 	// =========================================================================
 	wire in_vp_x = (out_x >= vp_x0) && (out_x < (vp_x0 + vp_w));
 	wire in_vp_y = (out_y >= vp_y0) && (out_y < (vp_y0 + vp_h));
-	wire in_vp   = out_de && cfg_ready && in_vp_x && in_vp_y;
+	wire in_vp_0 = out_de && cfg_ready && in_vp_x && in_vp_y;
 
-	wire [11:0] vx = in_vp_x ? (out_x - vp_x0) : 12'd0;
-	wire [11:0] vy = in_vp_y ? (out_y - vp_y0) : 12'd0;
+	// Stage 1: viewport offset
+	reg [11:0] vx_s1, vy_s1;
+	reg        de_s1, in_vp_s1, bank_s1;
+	always @(posedge clk_out) begin
+		if (rst_out) begin
+			vx_s1 <= 12'd0; vy_s1 <= 12'd0;
+			de_s1 <= 1'b0; in_vp_s1 <= 1'b0; bank_s1 <= 1'b0;
+		end else begin
+			vx_s1    <= in_vp_x ? (out_x - vp_x0) : 12'd0;
+			vy_s1    <= in_vp_y ? (out_y - vp_y0) : 12'd0;
+			de_s1    <= out_de;
+			in_vp_s1 <= in_vp_0;
+			bank_s1  <= rd_bank;
+		end
+	end
 
+	// Stage 2: DSP48E2 scale multiply
 	/* verilator lint_off UNUSEDSIGNAL */
-	wire [39:0] u_prod = {28'd0, vx} * {12'd0, step_x};
-	wire [39:0] v_prod = {28'd0, vy} * {12'd0, step_y};
+	reg [39:0] u_prod_s2, v_prod_s2;
 	/* verilator lint_on UNUSEDSIGNAL */
+	reg        de_s2, in_vp_s2, bank_s2;
+	always @(posedge clk_out) begin
+		if (rst_out) begin
+			u_prod_s2 <= 40'd0; v_prod_s2 <= 40'd0;
+			de_s2 <= 1'b0; in_vp_s2 <= 1'b0; bank_s2 <= 1'b0;
+		end else begin
+			u_prod_s2 <= {28'd0, vx_s1} * {12'd0, step_x};
+			v_prod_s2 <= {28'd0, vy_s1} * {12'd0, step_y};
+			de_s2     <= de_s1;
+			in_vp_s2  <= in_vp_s1;
+			bank_s2   <= bank_s1;
+		end
+	end
 
-	wire [11:0] u_raw = u_prod[27:16];
-	wire [11:0] v_raw = v_prod[27:16];
+	// Stage 3: clamp + TATE rotation + linear BRAM address
+	wire [11:0] u_raw = u_prod_s2[27:16];
+	wire [11:0] v_raw = v_prod_s2[27:16];
 	wire [11:0] u_clamped = (u_raw >= eff_sw && eff_sw > 12'd0) ? (eff_sw - 12'd1) : u_raw;
 	wire [11:0] v_clamped = (v_raw >= eff_sh && eff_sh > 12'd0) ? (eff_sh - 12'd1) : v_raw;
 
-	reg [11:0] sx;
-	reg [11:0] sy;
+	reg [11:0] sx, sy;
 	always @(*) begin
 		case (lat_rotate)
-			2'b00: begin // Normal 0 deg
+			2'b00: begin
 				sx = u_clamped;
 				sy = v_clamped;
 			end
-			2'b01: begin // TATE 90 deg CW
+			2'b01: begin
 				sx = v_clamped;
 				sy = (meas_src_h > 12'd0) ? ((meas_src_h - 12'd1) - u_clamped) : 12'd0;
 			end
-			2'b10: begin // 180 deg
+			2'b10: begin
 				sx = (meas_src_w > 12'd0) ? ((meas_src_w - 12'd1) - u_clamped) : 12'd0;
 				sy = (meas_src_h > 12'd0) ? ((meas_src_h - 12'd1) - v_clamped) : 12'd0;
 			end
-			2'b11: begin // TATE 270 deg CCW
+			2'b11: begin
 				sx = (meas_src_w > 12'd0) ? ((meas_src_w - 12'd1) - v_clamped) : 12'd0;
 				sy = u_clamped;
 			end
 		endcase
 	end
 
+	// Stage 3a: register clamped + TATE-rotated (sx, sy) to break DSP->LUT->DSP path
 	wire [11:0] sx_safe = (sx < FB_W_U12) ? sx : (FB_W_U12 - 12'd1);
 	wire [11:0] sy_safe = (sy < FB_H_U12) ? sy : (FB_H_U12 - 12'd1);
-	/* verilator lint_off UNUSEDSIGNAL */
-	wire [23:0] rd_addr_full = ({12'd0, sy_safe} * {12'd0, FB_W_U12}) + {12'd0, sx_safe};
-	/* verilator lint_on UNUSEDSIGNAL */
-	wire [FB_AW-1:0] rd_addr = rd_addr_full[FB_AW-1:0];
 
+	reg [11:0] sx_s3a, sy_s3a;
+	reg        de_s3a, in_vp_s3a, bank_s3a;
+	always @(posedge clk_out) begin
+		if (rst_out) begin
+			sx_s3a <= 12'd0; sy_s3a <= 12'd0;
+			de_s3a <= 1'b0; in_vp_s3a <= 1'b0; bank_s3a <= 1'b0;
+		end else begin
+			sx_s3a    <= sx_safe;
+			sy_s3a    <= sy_safe;
+			de_s3a    <= de_s2;
+			in_vp_s3a <= in_vp_s2;
+			bank_s3a  <= bank_s2;
+		end
+	end
+
+	// Stage 3b: DSP48E2 linear BRAM address (sy_s3a * FB_W + sx_s3a)
+	/* verilator lint_off UNUSEDSIGNAL */
+	wire [23:0] rd_addr_full = ({12'd0, sy_s3a} * {12'd0, FB_W_U12}) + {12'd0, sx_s3a};
+	/* verilator lint_on UNUSEDSIGNAL */
+
+	reg [FB_AW-1:0] rd_addr_s3;
+	reg             de_s3, in_vp_s3, bank_s3;
+	always @(posedge clk_out) begin
+		if (rst_out) begin
+			rd_addr_s3 <= {FB_AW{1'b0}};
+			de_s3 <= 1'b0; in_vp_s3 <= 1'b0; bank_s3 <= 1'b0;
+		end else begin
+			rd_addr_s3 <= rd_addr_full[FB_AW-1:0];
+			de_s3      <= de_s3a;
+			in_vp_s3   <= in_vp_s3a;
+			bank_s3    <= bank_s3a;
+		end
+	end
+
+	// Stage 4: Reset-free Simple Dual-Port BRAM synchronous read (infers RAMB36E2)
+	reg [23:0] fb0_q_s4, fb1_q_s4;
+	always @(posedge clk_out) begin
+		fb0_q_s4 <= fb_bank0[rd_addr_s3];
+		fb1_q_s4 <= fb_bank1[rd_addr_s3];
+	end
+
+	reg de_s4, in_vp_s4, bank_s4;
+	always @(posedge clk_out) begin
+		if (rst_out) begin
+			de_s4 <= 1'b0; in_vp_s4 <= 1'b0; bank_s4 <= 1'b0;
+		end else begin
+			de_s4    <= de_s3;
+			in_vp_s4 <= in_vp_s3;
+			bank_s4  <= bank_s3;
+		end
+	end
+
+	// Stage 5: Bank mux & viewport blanking output register
 	always @(posedge clk_out) begin
 		if (rst_out) begin
 			out_r     <= 8'd0;
@@ -428,17 +505,17 @@ module kv260_ascal #(
 			out_valid <= 1'b0;
 			out_in_vp <= 1'b0;
 		end else begin
-			out_valid <= out_de;
-			out_in_vp <= in_vp;
-			if (in_vp) begin
-				if (!rd_bank) begin
-					out_r <= fb_bank0[rd_addr][23:16];
-					out_g <= fb_bank0[rd_addr][15:8];
-					out_b <= fb_bank0[rd_addr][7:0];
+			out_valid <= de_s4;
+			out_in_vp <= in_vp_s4;
+			if (in_vp_s4) begin
+				if (!bank_s4) begin
+					out_r <= fb0_q_s4[23:16];
+					out_g <= fb0_q_s4[15:8];
+					out_b <= fb0_q_s4[7:0];
 				end else begin
-					out_r <= fb_bank1[rd_addr][23:16];
-					out_g <= fb_bank1[rd_addr][15:8];
-					out_b <= fb_bank1[rd_addr][7:0];
+					out_r <= fb1_q_s4[23:16];
+					out_g <= fb1_q_s4[15:8];
+					out_b <= fb1_q_s4[7:0];
 				end
 			end else begin
 				out_r <= 8'd0;

@@ -76,7 +76,7 @@ static RGB sample_out(Vtb_ascal *dut, int x, int y) {
     dut->out_x  = x;
     dut->out_y  = y;
     dut->out_de = 1;
-    tick_out(dut);
+    for (int p = 0; p < 6; p++) tick_out(dut);
     RGB c { (uint8_t)dut->out_r, (uint8_t)dut->out_g, (uint8_t)dut->out_b, dut->out_in_vp != 0 };
     return c;
 }
