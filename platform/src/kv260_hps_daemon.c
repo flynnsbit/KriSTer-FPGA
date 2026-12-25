@@ -504,6 +504,449 @@ static void write_telemetry_json(const char *path, const char *core_name,
     (void)rename(tmp, path);
 }
 
+
+/* ============================================================================
+ * ZynqMP DisplayPort Subsystem Live Video Switch (0xFD4AA000 / 0xFD4AB000)
+ * Ported directly from linux/dirtfox_kv260_loader.c
+ * ============================================================================ */
+#define V_BLEND_PHYS               0xFD4AA000UL
+#define AV_BUF_PHYS                0xFD4AB000UL
+#define V_BLEND_SET_GLOBAL_ALPHA   (0x00Cu / 4u)
+#define V_BLEND_OUTPUT_VID_FMT     (0x014u / 4u)
+#define V_BLEND_LAYER0_CTRL        (0x018u / 4u)
+#define V_BLEND_LAYER1_CTRL        (0x01Cu / 4u)
+#define V_BLEND_IN1CSC_COEFF0      (0x044u / 4u)
+#define V_BLEND_IN1CSC_OFFSET0     (0x068u / 4u)
+#define V_BLEND_IN2CSC_COEFF0      (0x080u / 4u)
+#define V_BLEND_IN2CSC_OFFSET0     (0x0A4u / 4u)
+#define AV_BUF_OUTPUT              (0x070u / 4u)
+#define AV_BUF_CLK_SRC             (0x120u / 4u)
+#define AV_BUF_SRST_REG            (0x124u / 4u)
+#define AV_BUF_LIVE_VID_SF0        (0x218u / 4u)
+#define AV_BUF_LIVE_VID_CONFIG     (0x224u / 4u)
+
+typedef struct {
+    volatile uint32_t *blend;
+    volatile uint32_t *avbuf;
+    bool               active;
+    uint32_t           av_output, av_clk_src, av_live_cfg, av_live_sf[3];
+    uint32_t           bl_alpha, bl_out_fmt, bl_l0_ctrl, bl_l1_ctrl;
+    uint32_t           bl_in1_coeff[9], bl_in1_off[3];
+    uint32_t           bl_in2_coeff[9], bl_in2_off[3];
+} dp_live_state_t;
+
+static volatile uint32_t *dp_map_page(int memfd, unsigned long phys) {
+    void *p = mmap(NULL, 0x1000u, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, (off_t)phys);
+    return (p == MAP_FAILED) ? NULL : (volatile uint32_t *)p;
+}
+
+static int dp_enable_live_video(int memfd, dp_live_state_t *s) {
+    memset(s, 0, sizeof(*s));
+    if (memfd < 0) return -1;
+    s->blend = dp_map_page(memfd, V_BLEND_PHYS);
+    s->avbuf = dp_map_page(memfd, AV_BUF_PHYS);
+    if (!s->blend || !s->avbuf) {
+        if (s->blend) munmap((void *)s->blend, 0x1000u);
+        if (s->avbuf) munmap((void *)s->avbuf, 0x1000u);
+        s->blend = s->avbuf = NULL;
+        return -1;
+    }
+
+    s->av_output   = s->avbuf[AV_BUF_OUTPUT];
+    s->av_clk_src  = s->avbuf[AV_BUF_CLK_SRC];
+    s->av_live_cfg = s->avbuf[AV_BUF_LIVE_VID_CONFIG];
+    for (int i = 0; i < 3; i++) s->av_live_sf[i] = s->avbuf[AV_BUF_LIVE_VID_SF0 + (unsigned)i];
+
+    s->bl_alpha   = s->blend[V_BLEND_SET_GLOBAL_ALPHA];
+    s->bl_out_fmt = s->blend[V_BLEND_OUTPUT_VID_FMT];
+    s->bl_l0_ctrl = s->blend[V_BLEND_LAYER0_CTRL];
+    s->bl_l1_ctrl = s->blend[V_BLEND_LAYER1_CTRL];
+    for (int i = 0; i < 9; i++) s->bl_in1_coeff[i] = s->blend[V_BLEND_IN1CSC_COEFF0 + (unsigned)i];
+    for (int i = 0; i < 3; i++) s->bl_in1_off[i]   = s->blend[V_BLEND_IN1CSC_OFFSET0 + (unsigned)i];
+    for (int i = 0; i < 9; i++) s->bl_in2_coeff[i] = s->blend[V_BLEND_IN2CSC_COEFF0 + (unsigned)i];
+    for (int i = 0; i < 3; i++) s->bl_in2_off[i]   = s->blend[V_BLEND_IN2CSC_OFFSET0 + (unsigned)i];
+
+    s->avbuf[AV_BUF_SRST_REG]        = 0x2u;
+    s->avbuf[AV_BUF_CLK_SRC]         = 0x2u;
+    s->avbuf[AV_BUF_LIVE_VID_CONFIG] = 0x1u;
+    for (int i = 0; i < 3; i++) s->avbuf[AV_BUF_LIVE_VID_SF0 + (unsigned)i] = 0x10101u;
+    s->avbuf[AV_BUF_OUTPUT]          = 0x10u; /* VID1/2=PL live, AUD1=Memory */
+
+    s->blend[V_BLEND_OUTPUT_VID_FMT]   = 0x0u;
+    s->blend[V_BLEND_LAYER0_CTRL]      = 0x2u;
+    s->blend[V_BLEND_LAYER1_CTRL]      = 0x0u;
+    s->blend[V_BLEND_SET_GLOBAL_ALPHA] = 0x1u;
+    static const uint32_t id_csc[9] = { 0x1000, 0, 0,  0, 0x1000, 0,  0, 0, 0x1000 };
+    for (int i = 0; i < 9; i++) {
+        s->blend[V_BLEND_IN1CSC_COEFF0 + (unsigned)i] = id_csc[i];
+        s->blend[V_BLEND_IN2CSC_COEFF0 + (unsigned)i] = 0u;
+    }
+    for (int i = 0; i < 3; i++) {
+        s->blend[V_BLEND_IN1CSC_OFFSET0 + (unsigned)i] = 0u;
+        s->blend[V_BLEND_IN2CSC_OFFSET0 + (unsigned)i] = 0u;
+    }
+
+    usleep(1000);
+    s->avbuf[AV_BUF_SRST_REG] = 0x0u;
+    s->active = true;
+    return 0;
+}
+
+static void dp_restore_fb(dp_live_state_t *s, bool keep_video) {
+    if (!s->active) return;
+    if (!keep_video) {
+        s->avbuf[AV_BUF_SRST_REG]        = 0x2u;
+        s->avbuf[AV_BUF_CLK_SRC]         = s->av_clk_src;
+        s->avbuf[AV_BUF_LIVE_VID_CONFIG] = s->av_live_cfg;
+        for (int i = 0; i < 3; i++) s->avbuf[AV_BUF_LIVE_VID_SF0 + (unsigned)i] = s->av_live_sf[i];
+        s->avbuf[AV_BUF_OUTPUT]          = s->av_output;
+
+        s->blend[V_BLEND_OUTPUT_VID_FMT]   = s->bl_out_fmt;
+        s->blend[V_BLEND_LAYER0_CTRL]      = s->bl_l0_ctrl;
+        s->blend[V_BLEND_LAYER1_CTRL]      = s->bl_l1_ctrl;
+        s->blend[V_BLEND_SET_GLOBAL_ALPHA] = s->bl_alpha;
+        for (int i = 0; i < 9; i++) {
+            s->blend[V_BLEND_IN1CSC_COEFF0 + (unsigned)i] = s->bl_in1_coeff[i];
+            s->blend[V_BLEND_IN2CSC_COEFF0 + (unsigned)i] = s->bl_in2_coeff[i];
+        }
+        for (int i = 0; i < 3; i++) {
+            s->blend[V_BLEND_IN1CSC_OFFSET0 + (unsigned)i] = s->bl_in1_off[i];
+            s->blend[V_BLEND_IN2CSC_OFFSET0 + (unsigned)i] = s->bl_in2_off[i];
+        }
+        usleep(1000);
+        s->avbuf[AV_BUF_SRST_REG] = 0x0u;
+    }
+    munmap((void *)s->blend, 0x1000u);
+    munmap((void *)s->avbuf, 0x1000u);
+    s->blend = s->avbuf = NULL;
+    s->active = false;
+}
+
+/* ============================================================================
+ * MiSTer .mra Arcade ROM / DIP Switch / Mod-Byte / Rotation Loader
+ * ============================================================================ */
+static bool mra_get_attr(const char *tag, const char *attr, char *out, size_t out_sz) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "%s=", attr);
+    const char *p = strstr(tag, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    char q = (*p == '"' || *p == '\'') ? *p++ : '\0';
+    size_t n = 0;
+    while (*p && (q ? (*p != q) : (*p != ' ' && *p != '>' && *p != '/'))) {
+        if (n + 1 < out_sz) out[n++] = *p;
+        p++;
+    }
+    out[n] = '\0';
+    return true;
+}
+
+static int mra_hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static size_t mra_parse_hex_bytes(const char *s, uint8_t *out, size_t max_len) {
+    size_t n = 0;
+    while (*s && n < max_len) {
+        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n' || *s == ',') s++;
+        if (!*s) break;
+        if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+        int hi = mra_hex_val(s[0]);
+        if (hi < 0) break;
+        int lo = mra_hex_val(s[1]);
+        if (lo >= 0) {
+            out[n++] = (uint8_t)((hi << 4) | lo);
+            s += 2;
+        } else {
+            out[n++] = (uint8_t)hi;
+            s += 1;
+        }
+    }
+    return n;
+}
+
+static uint8_t *mra_unzip_entry(const char *zpath, const char *entry_name, size_t *out_len) {
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd), "unzip -p \"%s\" \"%s\" 2>/dev/null", zpath, entry_name);
+    FILE *pp = popen(cmd, "r");
+    if (!pp) return NULL;
+    size_t cap = 65536, len = 0;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) { pclose(pp); return NULL; }
+    for (;;) {
+        if (len + 16384 > cap) {
+            cap *= 2;
+            uint8_t *nb = (uint8_t *)realloc(buf, cap);
+            if (!nb) { free(buf); buf = NULL; break; }
+            buf = nb;
+        }
+        size_t r = fread(buf + len, 1, cap - len, pp);
+        if (r == 0) break;
+        len += r;
+    }
+    int st = pclose(pp);
+    if (buf && st == 0 && len > 0) {
+        *out_len = len;
+        return buf;
+    }
+    free(buf);
+    return NULL;
+}
+
+/* Match entry inside a MAME zip by CRC32 (case-insensitive) or basename fallback */
+static bool mra_find_zip_entry(const char *zpath, const char *want_crc, const char *want_name,
+                               char *out_entry, size_t out_sz) {
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd), "unzip -v \"%s\" 2>/dev/null", zpath);
+    FILE *pp = popen(cmd, "r");
+    if (!pp) return false;
+    char line[1024];
+    char base_match[512] = "";
+    bool found_crc = false;
+    while (fgets(line, sizeof(line), pp)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        /* unzip -v columns: Length Method Size Cmpr Date Time CRC-32 Name */
+        char *toks[8];
+        int nt = 0;
+        char *q = line;
+        while (*q && nt < 7) {
+            while (*q == ' ' || *q == '\t') q++;
+            if (!*q) break;
+            toks[nt++] = q;
+            while (*q && *q != ' ' && *q != '\t') q++;
+            if (*q) *q++ = '\0';
+        }
+        if (nt < 7) continue;
+        while (*q == ' ' || *q == '\t') q++;
+        if (!*q) continue;
+        const char *crc = toks[6];
+        const char *ename = q;
+        if (strlen(crc) != 8) continue;
+        if (want_crc && want_crc[0] && strcasecmp(crc, want_crc) == 0) {
+            snprintf(out_entry, out_sz, "%s", ename);
+            found_crc = true;
+            break;
+        }
+        if (!base_match[0] && want_name && want_name[0]) {
+            const char *slash = strrchr(ename, '/');
+            const char *bn = slash ? slash + 1 : ename;
+            if (strcasecmp(bn, want_name) == 0) {
+                snprintf(base_match, sizeof(base_match), "%s", ename);
+            }
+        }
+    }
+    pclose(pp);
+    if (found_crc) return true;
+    if (base_match[0]) {
+        snprintf(out_entry, out_sz, "%s", base_match);
+        return true;
+    }
+    return false;
+}
+
+static uint8_t *mra_extract_from_zips(const char *mame_dir, const char *zip_list,
+                                      const char *part_name, const char *part_crc,
+                                      size_t *out_len) {
+    char zcopy[512];
+    snprintf(zcopy, sizeof(zcopy), "%s", zip_list);
+    char *saveptr = NULL;
+    /* Pass 1: exact name match */
+    for (char *tok = strtok_r(zcopy, "|", &saveptr); tok; tok = strtok_r(NULL, "|", &saveptr)) {
+        char zpath[512];
+        snprintf(zpath, sizeof(zpath), "%s/%s", mame_dir, tok);
+        if (access(zpath, R_OK) != 0) continue;
+        if (part_name && part_name[0]) {
+            uint8_t *buf = mra_unzip_entry(zpath, part_name, out_len);
+            if (buf) return buf;
+        }
+    }
+    /* Pass 2: MiSTer MRA parity fallback — match by CRC32 or merged-zip basename */
+    snprintf(zcopy, sizeof(zcopy), "%s", zip_list);
+    saveptr = NULL;
+    for (char *tok = strtok_r(zcopy, "|", &saveptr); tok; tok = strtok_r(NULL, "|", &saveptr)) {
+        char zpath[512];
+        snprintf(zpath, sizeof(zpath), "%s/%s", mame_dir, tok);
+        if (access(zpath, R_OK) != 0) continue;
+        char matched[512];
+        if (mra_find_zip_entry(zpath, part_crc, part_name, matched, sizeof(matched))) {
+            uint8_t *buf = mra_unzip_entry(zpath, matched, out_len);
+            if (buf) return buf;
+        }
+    }
+    return NULL;
+}
+
+static int daemon_load_mra(hps_io_host_t *host, daemon_mmio_t *mmio,
+                           const char *mra_path, const char *root_dir,
+                           bool wide, int rotate_override, bool verbose) {
+    FILE *f = fopen(mra_path, "rb");
+    if (!f) {
+        fprintf(stderr, "kv260-hps-daemon: cannot open MRA %s: %s\n", mra_path, strerror(errno));
+        return -1;
+    }
+    fseek(f, 0, SEEK_END);
+    long fsz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fsz <= 0 || fsz > 2 * 1024 * 1024) { fclose(f); return -1; }
+    char *xml = (char *)calloc(1, (size_t)fsz + 1);
+    if (!xml || fread(xml, 1, (size_t)fsz, f) != (size_t)fsz) { free(xml); fclose(f); return -1; }
+    fclose(f);
+
+    char mame_dir[512];
+    snprintf(mame_dir, sizeof(mame_dir), "%s/_Arcade/mame", root_dir);
+
+    /* Auto-detect <rotation> from MRA unless explicitly overridden via --rotate */
+    int eff_rot = rotate_override;
+    if (eff_rot < 0) {
+        const char *rt = strstr(xml, "<rotation>");
+        if (rt) {
+            rt += 10;
+            if (strncmp(rt, "vertical (ccw)", 14) == 0)      eff_rot = 3;
+            else if (strncmp(rt, "vertical", 8) == 0)        eff_rot = 1;
+            else if (strncmp(rt, "horizontal", 10) == 0)     eff_rot = 0;
+        }
+    }
+    if (eff_rot >= 0) {
+        uint32_t ac = mmio_read32(mmio, KV260_REG_ASCAL_CTRL);
+        ac = (ac & ~0x07u) | 0x04u | ((uint32_t)eff_rot & 3u);
+        mmio_write32(mmio, KV260_REG_ASCAL_CTRL, ac);
+    }
+
+    /* Hold core in reset (STATUS[0]=1) while loading ROMs & DIPs */
+    uint32_t st_saved = mmio_read32(mmio, HPS_REG_STATUS_LO);
+    mmio_write32(mmio, HPS_REG_STATUS_LO, st_saved | 1u);
+
+    uint8_t *rom0 = NULL;
+    size_t rom0_len = 0, rom0_cap = 0;
+    uint8_t dip_bytes[16];
+    size_t dip_len = 0;
+    uint8_t mod_bytes[16];
+    size_t mod_len = 0;
+
+    int cur_rom_idx = -1;
+    char cur_zip[512] = "";
+    char *p = xml;
+    while (*p) {
+        char *lt = strchr(p, '<');
+        if (!lt) break;
+        if (strncmp(lt, "<!--", 4) == 0) {
+            char *ec = strstr(lt + 4, "-->");
+            p = ec ? ec + 3 : lt + 4;
+            continue;
+        }
+        char *gt = strchr(lt, '>');
+        if (!gt) break;
+        size_t tlen = (size_t)(gt - lt + 1);
+        char tag[1024];
+        if (tlen >= sizeof(tag)) tlen = sizeof(tag) - 1;
+        memcpy(tag, lt, tlen);
+        tag[tlen] = '\0';
+        bool self_close = (tlen >= 2 && tag[tlen - 2] == '/');
+
+        if (strncmp(tag, "<switches", 9) == 0) {
+            char def_s[128] = "";
+            if (mra_get_attr(tag, "default", def_s, sizeof(def_s)) && def_s[0]) {
+                dip_len = mra_parse_hex_bytes(def_s, dip_bytes, sizeof(dip_bytes));
+            }
+        } else if (strncmp(tag, "<rom", 4) == 0 && (tag[4] == ' ' || tag[4] == '>')) {
+            char idx_s[16] = "0";
+            (void)mra_get_attr(tag, "index", idx_s, sizeof(idx_s));
+            cur_rom_idx = atoi(idx_s);
+            cur_zip[0] = '\0';
+            (void)mra_get_attr(tag, "zip", cur_zip, sizeof(cur_zip));
+            if (self_close) cur_rom_idx = -1;
+        } else if (strncmp(tag, "</rom", 5) == 0) {
+            cur_rom_idx = -1;
+        } else if (strncmp(tag, "<part", 5) == 0 && (tag[5] == ' ' || tag[5] == '>' || tag[5] == '/')) {
+            char pname[256] = "", pcrc[32] = "", rep_s[32] = "";
+            bool has_name = mra_get_attr(tag, "name", pname, sizeof(pname)) && pname[0];
+            bool has_crc  = mra_get_attr(tag, "crc", pcrc, sizeof(pcrc)) && pcrc[0];
+            size_t repeat = 1;
+            if (mra_get_attr(tag, "repeat", rep_s, sizeof(rep_s)) && rep_s[0]) {
+                repeat = (size_t)strtoull(rep_s, NULL, 0);
+                if (repeat == 0) repeat = 1;
+            }
+            if (cur_rom_idx == 0 && (has_name || has_crc) && cur_zip[0]) {
+                size_t plen = 0;
+                uint8_t *pdata = mra_extract_from_zips(mame_dir, cur_zip, pname, pcrc, &plen);
+                if (!pdata) {
+                    fprintf(stderr, "kv260-hps-daemon: MRA missing part '%s' in '%s'\n", pname, cur_zip);
+                    free(rom0); free(xml);
+                    mmio_write32(mmio, HPS_REG_STATUS_LO, st_saved);
+                    return -1;
+                }
+                for (size_t r = 0; r < repeat; r++) {
+                    if (rom0_len + plen > rom0_cap) {
+                        rom0_cap = (rom0_cap ? rom0_cap * 2 : 65536);
+                        while (rom0_cap < rom0_len + plen) rom0_cap *= 2;
+                        rom0 = (uint8_t *)realloc(rom0, rom0_cap);
+                    }
+                    memcpy(rom0 + rom0_len, pdata, plen);
+                    rom0_len += plen;
+                }
+                free(pdata);
+            } else if (!self_close && (cur_rom_idx == 0 || cur_rom_idx == 1)) {
+                char *endp = strstr(gt + 1, "</part>");
+                if (endp) {
+                    size_t ilen = (size_t)(endp - (gt + 1));
+                    char *inner = (char *)calloc(1, ilen + 1);
+                    if (inner) {
+                        memcpy(inner, gt + 1, ilen);
+                        size_t tmp_cap = ilen / 2 + 16;
+                        uint8_t *tmpb = (uint8_t *)malloc(tmp_cap);
+                        size_t nb = tmpb ? mra_parse_hex_bytes(inner, tmpb, tmp_cap) : 0;
+                        free(inner);
+                        if (cur_rom_idx == 1 && nb > 0) {
+                            for (size_t k = 0; k < nb && mod_len < sizeof(mod_bytes); k++)
+                                mod_bytes[mod_len++] = tmpb[k];
+                        } else if (cur_rom_idx == 0 && nb > 0) {
+                            for (size_t r = 0; r < repeat; r++) {
+                                if (rom0_len + nb > rom0_cap) {
+                                    rom0_cap = (rom0_cap ? rom0_cap * 2 : 65536);
+                                    while (rom0_cap < rom0_len + nb) rom0_cap *= 2;
+                                    rom0 = (uint8_t *)realloc(rom0, rom0_cap);
+                                }
+                                memcpy(rom0 + rom0_len, tmpb, nb);
+                                rom0_len += nb;
+                            }
+                        }
+                        free(tmpb);
+                    }
+                    p = endp + 7;
+                    continue;
+                }
+            }
+        }
+        p = gt + 1;
+    }
+
+    int rc = 0;
+    if (mod_len > 0) {
+        rc = hps_io_ioctl_stream_buf_ex(host, 1u, mod_bytes, mod_len, false);
+        if (verbose) printf("kv260-hps-daemon: MRA index=1 mod (%zu B) rc=%d\n", mod_len, rc);
+    }
+    if (rc == 0 && dip_len > 0) {
+        rc = hps_io_ioctl_stream_buf_ex(host, 254u, dip_bytes, dip_len, false);
+        if (verbose) printf("kv260-hps-daemon: MRA index=254 switches (%zu B) rc=%d\n", dip_len, rc);
+    }
+    if (rc == 0 && rom0_len > 0) {
+        rc = hps_io_ioctl_stream_buf_ex(host, 0u, rom0, rom0_len, wide);
+        if (verbose) printf("kv260-hps-daemon: MRA index=0 ROM (%zu B, wide=%d) rc=%d\n", rom0_len, wide ? 1 : 0, rc);
+    }
+
+    /* Release core reset so CPU boots from loaded ROM */
+    usleep(5000);
+    mmio_write32(mmio, HPS_REG_STATUS_LO, st_saved & ~1u);
+
+    free(rom0);
+    free(xml);
+    return rc;
+}
+
 static void usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s [options]\n"
@@ -519,6 +962,13 @@ static void usage(const char *prog) {
             "  --slot0..3 <path>     Mount virtual disk image in slot 0..3\n"
             "  --cdrom <path.cue>    Open .cue/.bin CD-ROM/CDDA image\n"
             "  --autoload            Auto-load boot.rom / boot0..3.rom before release\n"
+            "  --rom <path>          Stream ROM file via ioctl (see --wide, --index)\n"
+            "  --mra <path.mra>      Parse & load MiSTer Arcade .mra (ROM + DIPs + mod)\n"
+            "  --wide <0|1>          ioctl bus width: 0=8-bit (+1), 1=16-bit (+2) (default: 0)\n"
+            "  --index <N>           ioctl_index for --rom (default: 0)\n"
+            "  --rotate <0..3>       Override ASCAL rotation (0=0, 1=90CW, 2=180, 3=270CCW)\n"
+            "  --keep-video          Keep ZynqMP DP PL live video active on exit\n"
+            "  --no-video            Do not switch ZynqMP DP to PL live video\n"
             "  --dry-run             Use mock 16 KB MMIO bank (no /dev/mem)\n"
             "  --once                Run one full service pass and exit\n"
             "  --verbose             Print detailed register/telemetry output\n",
@@ -532,6 +982,13 @@ int main(int argc, char **argv) {
     const char *ini_path   = NULL;
     const char *input_dir  = "/dev/input";
     const char *cdrom_path = NULL;
+    const char *rom_path   = NULL;
+    const char *mra_path   = NULL;
+    bool        ioctl_wide = false;
+    uint8_t     rom_index  = 0;
+    int         rot_ovr    = -1;
+    bool        keep_video = false;
+    bool        no_video   = false;
     const char *slot_paths[HPS_MAX_VD_SLOTS] = { NULL, NULL, NULL, NULL };
     uint32_t mmio_base = KV260_MMIO_BASE;
     uint32_t sys_clk_hz = KV260_DEFAULT_SYS_CLK_HZ;
@@ -578,6 +1035,20 @@ int main(int argc, char **argv) {
             verbose = true;
         } else if (strcmp(argv[i], "--no-audio") == 0) {
             no_audio = true;
+        } else if (strcmp(argv[i], "--rom") == 0 && i + 1 < argc) {
+            rom_path = argv[++i];
+        } else if (strcmp(argv[i], "--mra") == 0 && i + 1 < argc) {
+            mra_path = argv[++i];
+        } else if (strcmp(argv[i], "--wide") == 0 && i + 1 < argc) {
+            ioctl_wide = (atoi(argv[++i]) != 0);
+        } else if (strcmp(argv[i], "--index") == 0 && i + 1 < argc) {
+            rom_index = (uint8_t)(strtoul(argv[++i], NULL, 0) & 0xFFu);
+        } else if (strcmp(argv[i], "--rotate") == 0 && i + 1 < argc) {
+            rot_ovr = atoi(argv[++i]) & 3;
+        } else if (strcmp(argv[i], "--keep-video") == 0) {
+            keep_video = true;
+        } else if (strcmp(argv[i], "--no-video") == 0) {
+            no_video = true;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             usage(argv[0]);
             return 0;
@@ -620,6 +1091,22 @@ int main(int argc, char **argv) {
         mmio_write32(&mmio, KV260_REG_ASCAL_CTRL, ac);
     }
 
+    /* Enable ZynqMP DisplayPort PL Live Video unless --dry-run or --no-video */
+    dp_live_state_t dp;
+    memset(&dp, 0, sizeof(dp));
+    if (!dry_run && !no_video && mmio.mem_fd >= 0) {
+        if (dp_enable_live_video(mmio.mem_fd, &dp) != 0) {
+            fprintf(stderr, "kv260-hps-daemon: warning: DP live video switch failed\n");
+        }
+    }
+
+    /* Optional rotation override (even without --mra) */
+    if (rot_ovr >= 0 && !mra_path) {
+        uint32_t ac = mmio_read32(&mmio, KV260_REG_ASCAL_CTRL);
+        ac = (ac & ~0x07u) | 0x04u | ((uint32_t)rot_ovr & 3u);
+        mmio_write32(&mmio, KV260_REG_ASCAL_CTRL, ac);
+    }
+
     /* Optional boot.rom / boot0..3.rom auto-loader */
     int boot_roms_loaded = 0;
     if (autoload) {
@@ -627,6 +1114,24 @@ int main(int argc, char **argv) {
         mmio_write32(&mmio, HPS_REG_STATUS_LO, st | 1u); /* hold core reset */
         boot_roms_loaded = hps_io_autoload_boot_roms(&host, root_dir, core_name);
         mmio_write32(&mmio, HPS_REG_STATUS_LO, st & ~1u); /* release reset */
+    }
+
+    /* Optional direct --rom or --mra load */
+    if (mra_path) {
+        if (daemon_load_mra(&host, &mmio, mra_path, root_dir, ioctl_wide, rot_ovr, verbose) != 0) {
+            fprintf(stderr, "kv260-hps-daemon: MRA load failed: %s\n", mra_path);
+        }
+    } else if (rom_path) {
+        uint32_t st = mmio_read32(&mmio, HPS_REG_STATUS_LO);
+        mmio_write32(&mmio, HPS_REG_STATUS_LO, st | 1u);
+        int rc = hps_io_ioctl_stream_file_ex(&host, rom_index, rom_path, ioctl_wide);
+        usleep(5000);
+        mmio_write32(&mmio, HPS_REG_STATUS_LO, st & ~1u);
+        if (rc != 0) {
+            fprintf(stderr, "kv260-hps-daemon: ROM load failed (%d): %s\n", rc, rom_path);
+        } else if (verbose) {
+            printf("kv260-hps-daemon: loaded ROM %s (index=%u wide=%d)\n", rom_path, rom_index, ioctl_wide ? 1 : 0);
+        }
     }
 
     /* Mount any requested virtual disk slots */
@@ -746,6 +1251,7 @@ int main(int argc, char **argv) {
     }
     daemon_inputs_close(&inputs);
     if (cd_open) cdrom_cue_close(&cd);
+    dp_restore_fb(&dp, keep_video);
     hps_io_host_close(&host);
     daemon_mmio_close(&mmio);
     return 0;

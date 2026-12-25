@@ -9,8 +9,8 @@
 // are strictly hardware-masked inside KV260's 64 MB reserved-memory region dirtfox_rom@40000000.
 
 module kv260_template_bd_top #(
-	parameter int FB_W = 320,
-	parameter int FB_H = 240
+	parameter int FB_W = 640,
+	parameter int FB_H = 256
 ) (
 	input  wire        pl_clk0,
 	input  wire        pl_clk1,
@@ -20,6 +20,7 @@ module kv260_template_bd_top #(
 	output wire        rst_sys_n_out,
 	output wire        clk_dp_out,
 	output wire        clk_aud_out,
+	output wire        clk_ddram_out,
 
 	// ZynqMP PS AXI4-Lite Slave (14-bit byte address = 16 KB window @ 0x8000_0000)
 	input  wire [13:0] s_axi_awaddr,
@@ -345,7 +346,8 @@ module kv260_template_bd_top #(
 		.aud_out_valid       (aud_out_valid),
 		.aud_out_l           (aud_out_l),
 		.aud_out_r           (aud_out_r),
-		.emu_diag            (emu_diag)
+		.emu_diag            (emu_diag),
+		.clk_ddram_out       (clk_ddram_out)
 	);
 
 	// Output register stage for DP Live Video (ZynqMP DPSUB 36-bit RGB packing)

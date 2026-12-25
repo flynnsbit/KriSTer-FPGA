@@ -1,7 +1,7 @@
 // Verilog-2001 wrapper for Vivado IP Integrator module reference around kv260_template_bd_top.sv
 module kv260_template_bd_wrapper #(
-	parameter FB_W = 320,
-	parameter FB_H = 240
+	parameter FB_W = 640,
+	parameter FB_H = 256
 ) (
 	(* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 pl_clk0 CLK" *)
 	input  wire        pl_clk0,
@@ -12,7 +12,7 @@ module kv260_template_bd_wrapper #(
 	input  wire        pl_resetn,
 
 	(* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk_sys_out CLK" *)
-	(* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi:m_axi_ddram:m_axi_sdram, ASSOCIATED_RESET rst_sys_n_out, FREQ_HZ 49152542" *)
+	(* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi:m_axi_sdram, ASSOCIATED_RESET rst_sys_n_out, FREQ_HZ 49152542" *)
 	output wire        clk_sys_out,
 	(* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 rst_sys_n_out RST" *)
 	(* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
@@ -20,6 +20,9 @@ module kv260_template_bd_wrapper #(
 	(* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk_dp_out CLK" *)
 	(* X_INTERFACE_PARAMETER = "FREQ_HZ 148500000" *)
 	output wire        clk_dp_out,
+	(* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk_ddram_out CLK" *)
+	(* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF m_axi_ddram" *)
+	output wire        clk_ddram_out,
 
 	// AXI4-Lite Slave (16 KB window @ 0x8000_0000)
 	input  wire [13:0] s_axi_awaddr,
@@ -142,6 +145,7 @@ module kv260_template_bd_wrapper #(
 		.rst_sys_n_out          (rst_sys_n_out),
 		.clk_dp_out             (clk_dp_out),
 		.clk_aud_out            (clk_aud_out),
+		.clk_ddram_out          (clk_ddram_out),
 
 		.s_axi_awaddr           (s_axi_awaddr),
 		.s_axi_awvalid          (s_axi_awvalid),

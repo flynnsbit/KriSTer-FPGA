@@ -665,6 +665,13 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, mem_files=
     # amiga: avoid 46-bit concat on inout [48:0] HPS_BUS
     if ".HPS_BUS({HPS_BUS[45:42],ce_pix,HPS_BUS[40:0]})" in patched:
         patched = patched.replace(".HPS_BUS({HPS_BUS[45:42],ce_pix,HPS_BUS[40:0]})", ".HPS_BUS(HPS_BUS)")
+    # tg16: route HuCard ROM + 2MB CD RAM + 2MB Arcade Card RAM via 32MB HP0 DDR4 (avoids 1MB SDRAM URAM aliasing at 0x400000)
+    if core_id == "tg16" and "use_sdr <= LITE ? ~status[6] : |sdram_sz[14:0];" in patched:
+        patched = patched.replace(
+            "use_sdr <= LITE ? ~status[6] : |sdram_sz[14:0];",
+            "use_sdr <= 1'b0; // [kv260] force HP0 32MB DDRAM for full HuCard + CD/Arcade Card RAM",
+            1,
+        )
     # ao486: strip floating SDRAM 'Z tie-off when GUS/system drives SDRAM_*
     if "assign {SDRAM_A, SDRAM_BA, SDRAM_DQ, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;" in patched and ".SDRAM_DQ" in patched:
         patched = patched.replace(
@@ -717,12 +724,13 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, mem_files=
     for opt_in, val in [("UART_RXD","1'b1"),("UART_CTS","1'b0"),("UART_DSR","1'b0"),("OSD_STATUS","1'b0"),("USER_IN","7'd0"),("CLK_AUDIO","CLK_50M"),("AUDIO_IN","1'b0"),("TAPE_IN","1'b0"),("ADC_BUS","emu_adc_bus"),("SD_MISO","1'b1"),("SD_CD","1'b1")]:
         if opt_in in port_names: conns.append(f"\t\t.{opt_in}({val})")
     if has_sdram_phy:
-        sdram_block = """
+        sdram_aw = 12 if core_id == "tg16" else 19
+        sdram_block = f"""
 	wire phy_sdram_clk, phy_sdram_cke, phy_sdram_ncs, phy_sdram_nras, phy_sdram_ncas, phy_sdram_nwe, phy_sdram_dqml, phy_sdram_dqmh;
 	wire [1:0] phy_sdram_ba; wire [12:0] phy_sdram_a; wire [15:0] phy_sdram_dq; wire [15:0] phy_dq_out; wire phy_dq_oe;
 	assign phy_sdram_dq = phy_dq_oe ? phy_dq_out : 16'hZZZZ;
-	kv260_sdram_phy_bridge u_sdram_phy (
-		.clk(CLK_50M), .rst(RESET), .sdram_cke(phy_sdram_cke), .sdram_ncs(phy_sdram_ncs),
+	kv260_sdram_phy_bridge #(.MEM_AW({sdram_aw})) u_sdram_phy (
+		.clk(phy_sdram_clk), .rst(RESET), .sdram_cke(phy_sdram_cke), .sdram_ncs(phy_sdram_ncs),
 		.sdram_nras(phy_sdram_nras), .sdram_ncas(phy_sdram_ncas), .sdram_nwe(phy_sdram_nwe),
 		.sdram_ba(phy_sdram_ba), .sdram_a(phy_sdram_a), .sdram_dqml(phy_sdram_dqml), .sdram_dqmh(phy_sdram_dqmh),
 		.sdram_dq_in(phy_sdram_dq), .sdram_dq_out(phy_dq_out), .sdram_dq_oe(phy_dq_oe),
@@ -981,7 +989,7 @@ connect_bd_intf_net [get_bd_intf_pins sc_ctrl/M00_AXI] [get_bd_intf_pins templat
 set sc_ddram [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:* sc_ddram]
 set_property -dict [list CONFIG.NUM_SI {{1}} CONFIG.NUM_MI {{1}} CONFIG.NUM_CLKS {{2}}] $sc_ddram
 connect_bd_net [get_bd_pins zynq_ps/pl_clk0] [get_bd_pins sc_ddram/aclk]
-connect_bd_net [get_bd_pins template_0/clk_sys_out] [get_bd_pins sc_ddram/aclk1]
+connect_bd_net [get_bd_pins template_0/clk_ddram_out] [get_bd_pins sc_ddram/aclk1]
 connect_bd_net [get_bd_pins rst_ps_100m/peripheral_aresetn] [get_bd_pins sc_ddram/aresetn]
 connect_bd_intf_net [get_bd_intf_pins template_0/m_axi_ddram] [get_bd_intf_pins sc_ddram/S00_AXI]
 connect_bd_intf_net [get_bd_intf_pins sc_ddram/M00_AXI] [get_bd_intf_pins zynq_ps/S_AXI_HP0_FPD]
@@ -1519,11 +1527,29 @@ def patch_upstream_vhd(vtxt):
         if vnew2 != vnew:
             vnew = vnew2
             changed = True
-    # apple2 hdd.vhd: true dual-port RAM written by 2 processes must be shared variable in Vivado VHDL
+    # apple2 hdd.vhd: true dual-port RAM must use clean canonical 2-process shared variable template in Vivado VHDL
     if "signal sector_buf : sector_ram;" in vnew and "sector_buf(to_integer(ram_addr)) <= ram_di;" in vnew:
-        vnew = vnew.replace("signal sector_buf : sector_ram;", "shared variable sector_buf : sector_ram;")
-        vnew = vnew.replace("sector_buf(to_integer(sec_addr)) <= D_IN;", "sector_buf(to_integer(sec_addr)) := D_IN;")
+        vnew = vnew.replace(
+            "signal sector_buf : sector_ram;",
+            "shared variable sector_buf : sector_ram;\n  signal sec_buf_dout : unsigned(7 downto 0);\n  signal sec_buf_we : std_logic;"
+        )
+        vnew = vnew.replace("D_OUT <= sector_buf(to_integer(sec_addr));", "D_OUT <= sec_buf_dout;")
+        vnew = vnew.replace("sector_buf(to_integer(sec_addr)) <= D_IN;", "-- written by sec_port_a")
         vnew = vnew.replace("sector_buf(to_integer(ram_addr)) <= ram_di;", "sector_buf(to_integer(ram_addr)) := ram_di;")
+        vnew = vnew.replace(
+            "sec_storage : process (CLK_14M)",
+            "sec_buf_we <= '1' when (reset = '0' and DEVICE_SELECT = '1' and RD = '0' and A(3 downto 0) = X\"8\") else '0';\n"
+            "  sec_port_a : process (CLK_14M)\n"
+            "  begin\n"
+            "    if rising_edge(CLK_14M) then\n"
+            "      if sec_buf_we = '1' then\n"
+            "        sector_buf(to_integer(sec_addr)) := D_IN;\n"
+            "      end if;\n"
+            "      sec_buf_dout <= sector_buf(to_integer(sec_addr));\n"
+            "    end if;\n"
+            "  end process;\n\n"
+            "  sec_storage : process (CLK_14M)"
+        )
         changed = True
     # psx joypad_pad.vhd: VHDL-2008 implicit boolean on joypad.WheelMap + read from out port isActive
     if "entity joypad_pad is" in vnew:
@@ -1544,6 +1570,51 @@ def patch_upstream_vhd(vtxt):
             changed = True
     return vnew, changed
 
+
+def collect_vhdl_default_one_ports(files):
+    """Find VHDL entities whose IN STD_LOGIC ports default to '1' (e.g. dpram enable_a/enable_b).
+    Vivado ties omitted Verilog->VHDL input ports to 1'b0 instead of honoring VHDL := '1'."""
+    out = {}
+    ent_re = re.compile(r"\bentity\s+([A-Za-z_][A-Za-z0-9_]*)\s+is\b(.*?)\bend\s+(?:entity(?:\s+\1)?|\1)\s*;", re.I | re.S)
+    port_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*in\s+std_logic\s*:=\s*'1'", re.I)
+    for _k, p in files:
+        if not p.lower().endswith((".vhd", ".vhdl")):
+            continue
+        txt = open(p, "r", errors="ignore").read()
+        for m in ent_re.finditer(txt):
+            ename = m.group(1)
+            ports = [pm.group(1) for pm in port_re.finditer(m.group(2)) if not pm.group(1).lower().startswith("clock")]
+            if ports:
+                out[ename] = ports
+    return out
+
+def inject_vhdl_default_ones(vtxt, vhdl_def1):
+    """Inject .port(1'b1) on Verilog/SV named-port instantiations of VHDL entities that omit := '1' inputs."""
+    if not vhdl_def1:
+        return vtxt, False
+    changed = False
+    vnew = vtxt
+    for ename, ports in vhdl_def1.items():
+        if ename not in vnew:
+            continue
+        inst_re = re.compile(
+            r"(\b" + re.escape(ename) + r"\b\s*(?:#\s*\([^;]*?\)\s*)?[A-Za-z_][A-Za-z0-9_]*\s*\()([^;]*?)(\)\s*;)",
+            re.S,
+        )
+        def _repl(m):
+            nonlocal changed
+            head, body, tail = m.group(1), m.group(2), m.group(3)
+            if "." not in body:
+                return m.group(0)
+            missing = [pt for pt in ports if not re.search(r"\." + re.escape(pt) + r"\s*\(", body, re.I)]
+            if not missing:
+                return m.group(0)
+            changed = True
+            inj = "".join(f".{pt}(1'b1), " for pt in missing)
+            return head + inj + body + tail
+        vnew = inst_re.sub(_repl, vnew)
+    return vnew, changed
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--core", required=True)
@@ -1562,6 +1633,7 @@ def main():
     files, macros, inc_dirs = parse_qsf_and_qip(qsf, args.repo)
     emu_path = find_emu_file(files, args.repo)
     files = [(k, p) for (k, p) in files if os.path.abspath(p) != os.path.abspath(emu_path)]
+    vhdl_def1 = collect_vhdl_default_one_ports(files)
     # Patch Quartus-permissive VHDL/SV/V idioms for Vivado 2024.1
     patched_files = []
     mem_files = []
@@ -1570,7 +1642,8 @@ def main():
         if pl.endswith((".vhd", ".vhdl")):
             vtxt = open(p, "r", errors="ignore").read()
             vnew, changed = patch_upstream_vhd(vtxt)
-            if changed:
+            vnew, m_changed = rewrite_mif_and_mem_refs(vnew, p, args.repo, out_src, mem_files)
+            if changed or m_changed:
                 out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
                 open(out_v, "w").write(vnew)
                 patched_files.append((k, out_v))
@@ -1579,7 +1652,9 @@ def main():
             vtxt = read_hdl_text(p)
             vnew, changed = patch_upstream_sv(vtxt, pl.endswith(".v"))
             vnew, m_changed = rewrite_mif_and_mem_refs(vnew, p, args.repo, out_src, mem_files)
-            if changed or m_changed or ("\r" in open(p, "rb").read().decode("utf-8", errors="ignore").replace("\r\n", "")):
+            vnew, c_def1 = inject_vhdl_default_ones(vnew, vhdl_def1)
+            changed = changed or m_changed or c_def1
+            if changed or ("\r" in open(p, "rb").read().decode("utf-8", errors="ignore").replace("\r\n", "")):
                 orig_d = os.path.dirname(os.path.abspath(p))
                 if orig_d not in inc_dirs:
                     inc_dirs.append(orig_d)
@@ -1593,6 +1668,11 @@ def main():
     sol = solve_mmcm(freqs)
     generate_pll_sv(sol, os.path.join(out_src, "pll.sv"))
     _, _, n_hps = patch_emu_and_build_adapter(emu_path, args.repo, args.core, out_src, mem_files)
+    if vhdl_def1:
+        _ep = os.path.join(out_src, "emu_patched.sv")
+        _et, _ec = inject_vhdl_default_ones(open(_ep, "r", errors="ignore").read(), vhdl_def1)
+        if _ec:
+            open(_ep, "w").write(_et)
     tcl_path = generate_vivado_tcl(args.core, args.dirtfox, build_dir, out_src, files, inc_dirs, macros, args.jobs, mem_files)
     kvcore_path = os.path.join(args.out_root, args.core, f"{args.core}.kvcore")
     write_kvcore_manifest(args.core, args.category, kvcore_path)

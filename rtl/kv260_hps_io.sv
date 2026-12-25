@@ -14,10 +14,10 @@
 //   0x014 JOY3           (RW) : 32-bit Player 4 joystick bitmask (wstrb-aware)
 //   0x018 PS2_KEY        (RW) : [10:0] {toggle, extended, pressed, scancode[7:0]}
 //   0x01C MOUSE          (RW) : [24:0] {buttons[2:0], dy[7:0], dx[7:0], flags}, pulses strobe
-//   0x020 IOCTL_CTRL     (RW) : [0]=ioctl_download, [15:8]=ioctl_index
-//   0x024 IOCTL_ADDR     (RW) : [26:0] ioctl_addr (auto-inc by WIDE?2:1 on IOCTL_DATA write)
-//   0x028 IOCTL_DATA     (WO) : [15:0] ioctl_dout, pulses ioctl_wr (stalls AXI while ioctl_wait=1)
-//   0x02C IOCTL_WAIT     (RO) : [0]=ioctl_wait (core backpressure)
+//   0x020 IOCTL_CTRL     (RW) : [0]=ioctl_download, [1]=ioctl_wide (0=8b/+1, 1=16b/+2), [15:8]=ioctl_index
+//   0x024 IOCTL_ADDR     (RW) : [26:0] ioctl_addr (auto-inc by ioctl_wide?2:1 on IOCTL_DATA write)
+//   0x028 IOCTL_DATA     (WO) : [15:0] ioctl_dout, toggles ioctl_wr_tog (4-phase CDC) & pulses ioctl_wr
+//   0x02C IOCTL_WAIT     (RO) : [0]=ioctl_wait (core backpressure), [1]=ioctl_busy (CDC in-flight)
 //   0x030 SD_LBA_0       (RO) : [31:0] slot 0 core-requested sd_lba
 //   0x034 SD_STATUS      (RO) : [0]=sd_rd[0], [1]=sd_wr[0], [2]=sd_ack[0],
 //                               [7:4]=sd_rd[3:0], [11:8]=sd_wr[3:0],
@@ -48,6 +48,10 @@
 //   0x090 INFO_BK        (RW) : R: [0]=info_req_lat, [15:8]=info_code_lat, [16]=bk_dirty_lat, [17]=bk_save_ack_lat
 //                               W: [0]=1 clears info_req_lat, [1]=1 pulses bk_save_ack & sets bk_save_ack_lat & clears bk_dirty_lat,
 //                                  [2]=1 clears rx_overrun, [3]=1 clears bk_save_ack_lat
+//   0x094 EXT_CTRL       (RW) : W: [0]=ext_enable, [1]=ext_fpga
+//                               R: [0]=ext_enable, [1]=ext_fpga, [2]=ext_busy (4-phase CDC), [3]=ext_dout_en
+//   0x098 EXT_DATA       (RW) : W: [15:0]=ext_din & toggles ext_strobe_tog (4-phase CDC)
+//                               R: [15:0]=ext_dout (latched from core EXT_BUS[15:0])
 //   0x200..0x3FF SD_BUFF (RW) : 512-byte sector buffer (128 x 32-bit words, LUTRAM, byte-strobe aware)
 
 module kv260_hps_io #(
@@ -89,12 +93,14 @@ module kv260_hps_io #(
 	output reg  [24:0] ps2_mouse,
 	output reg         ps2_mouse_strobe,
 
-	// ROM / asset ioctl streaming
+	// ROM / asset ioctl streaming (4-phase toggle/ack CDC)
 	output reg         ioctl_download,
 	output reg  [7:0]  ioctl_index,
 	output reg  [26:0] ioctl_addr,
 	output reg  [15:0] ioctl_dout,
 	output reg         ioctl_wr,
+	output reg         ioctl_wr_tog,
+	input  wire        ioctl_wr_ack,
 	input  wire        ioctl_wait,
 
 	// Multi-slot virtual block storage (VD=4) + 512-byte sector buffer
@@ -154,7 +160,16 @@ module kv260_hps_io #(
 	input  wire        info_req,
 	input  wire [7:0]  info_code,
 	input  wire        bk_dirty,
-	output reg         bk_save_ack
+	output reg         bk_save_ack,
+
+	// MiSTer 36-bit EXT_BUS 4-phase CDC bridge (CD-ROM / hps_ext commands)
+	output reg         ext_enable,
+	output reg         ext_fpga,
+	output reg  [15:0] ext_din,
+	output reg         ext_strobe_tog,
+	input  wire        ext_strobe_ack = 1'b0,
+	input  wire [15:0] ext_dout       = 16'd0,
+	input  wire        ext_dout_en    = 1'b0
 );
 
 	function automatic [31:0] apply_wstrb(input [31:0] cur_v, input [31:0] new_v, input [3:0] strb);
@@ -178,8 +193,37 @@ module kv260_hps_io #(
 	wire [31:0] wr_data = w_hold  ? wdata_r  : s_axi_wdata;
 	wire [3:0]  wr_strb = w_hold  ? wstrb_r  : s_axi_wstrb;
 
+	// 2-FF CDC sync back from core clk_sys for ioctl_wr_ack, ioctl_wait, and ext_strobe_ack
+	(* ASYNC_REG = "TRUE" *) reg ioctl_ack_s0, ioctl_ack_s1;
+	(* ASYNC_REG = "TRUE" *) reg ioctl_wait_s0, ioctl_wait_s1;
+	(* ASYNC_REG = "TRUE" *) reg ext_ack_s0, ext_ack_s1;
+	reg        ioctl_wide;
+	reg [26:0] ioctl_addr_next;
+	reg [3:0]  img_mount_cnt;
+	reg [3:0]  img_mount_val;
+
+	always @(posedge clk) begin
+		if (rst) begin
+			ioctl_ack_s0  <= 1'b0;
+			ioctl_ack_s1  <= 1'b0;
+			ioctl_wait_s0 <= 1'b0;
+			ioctl_wait_s1 <= 1'b0;
+			ext_ack_s0    <= 1'b0;
+			ext_ack_s1    <= 1'b0;
+		end else begin
+			ioctl_ack_s0  <= ioctl_wr_ack;
+			ioctl_ack_s1  <= ioctl_ack_s0;
+			ioctl_wait_s0 <= ioctl_wait;
+			ioctl_wait_s1 <= ioctl_wait_s0;
+			ext_ack_s0    <= ext_strobe_ack;
+			ext_ack_s1    <= ext_ack_s0;
+		end
+	end
+	wire ioctl_busy = (ioctl_wr_tog != ioctl_ack_s1);
+	wire ext_busy   = (ext_strobe_tog != ext_ack_s1);
+
 	// Stall IOCTL_DATA (0x028 -> word 10'h00A) write while core asserts ioctl_wait
-	wire wr_stall = (wr_word == 10'h00A) && ioctl_wait;
+	wire wr_stall = (wr_word == 10'h00A) && ioctl_wait_s1;
 	wire wr_fire  = (aw_hold || (s_axi_awvalid && s_axi_awready)) &&
 	                (w_hold  || (s_axi_wvalid  && s_axi_wready)) &&
 	                !s_axi_bvalid && !wr_stall;
@@ -264,7 +308,7 @@ module kv260_hps_io #(
 	reg       bk_dirty_lat;
 	reg       bk_save_ack_lat;
 
-	wire [26:0] ioctl_stride = WIDE ? 27'd2 : 27'd1;
+	wire [26:0] ioctl_stride = ioctl_wide ? 27'd2 : 27'd1;
 
 	always @(posedge clk) begin
 		if (rst) begin
@@ -291,12 +335,17 @@ module kv260_hps_io #(
 			ps2_mouse_strobe    <= 1'b0;
 
 			ioctl_download      <= 1'b0;
+			ioctl_wide          <= (WIDE != 0) ? 1'b1 : 1'b0;
 			ioctl_index         <= 8'd0;
 			ioctl_addr          <= 27'd0;
+			ioctl_addr_next     <= 27'd0;
 			ioctl_dout          <= 16'd0;
 			ioctl_wr            <= 1'b0;
+			ioctl_wr_tog        <= 1'b0;
 
 			img_mounted         <= 4'd0;
+			img_mount_cnt       <= 4'd0;
+			img_mount_val       <= 4'd0;
 			img_readonly        <= 4'd0;
 			img_size            <= 64'd0;
 			sd_ack              <= 4'd0;
@@ -340,15 +389,24 @@ module kv260_hps_io #(
 			bk_dirty_lat        <= 1'b0;
 			bk_save_ack         <= 1'b0;
 			bk_save_ack_lat     <= 1'b0;
+			ext_enable          <= 1'b0;
+			ext_fpga            <= 1'b0;
+			ext_din             <= 16'd0;
+			ext_strobe_tog      <= 1'b0;
 		end else begin
 			s_axi_awready    <= 1'b0;
 			s_axi_wready     <= 1'b0;
 			ps2_mouse_strobe <= 1'b0;
 			ioctl_wr         <= 1'b0;
-			img_mounted      <= 4'd0;
+			if (img_mount_cnt != 4'd0) begin
+				img_mount_cnt <= img_mount_cnt - 4'd1;
+				img_mounted   <= img_mount_val;
+			end else begin
+				img_mounted   <= 4'd0;
+			end
 			bk_save_ack      <= 1'b0;
 
-			if (ioctl_wr) ioctl_addr <= ioctl_addr + ioctl_stride;
+			// ioctl_addr stays latched static during 4-phase CDC; ioctl_addr_next advances on IOCTL_DATA write
 
 			// Canonical MiSTer 512-byte sector stream engine
 			if (sd_stream_active) begin
@@ -431,19 +489,31 @@ module kv260_hps_io #(
 							ps2_mouse_strobe <= 1'b1;
 						end
 						10'h008: begin // 0x020 IOCTL_CTRL
-							if (wr_strb[0]) ioctl_download <= wr_data[0];
+							if (wr_strb[0]) begin
+								ioctl_download <= wr_data[0];
+								ioctl_wide     <= wr_data[1];
+							end
 							if (wr_strb[1]) ioctl_index    <= wr_data[15:8];
 						end
 						10'h009: begin // 0x024 IOCTL_ADDR
-							if (wr_strb[0]) ioctl_addr[7:0]   <= wr_data[7:0];
-							if (wr_strb[1]) ioctl_addr[15:8]  <= wr_data[15:8];
-							if (wr_strb[2]) ioctl_addr[23:16] <= wr_data[23:16];
-							if (wr_strb[3]) ioctl_addr[26:24] <= wr_data[26:24];
+							if (wr_strb[0]) ioctl_addr_next[7:0]   <= wr_data[7:0];
+							if (wr_strb[1]) ioctl_addr_next[15:8]  <= wr_data[15:8];
+							if (wr_strb[2]) ioctl_addr_next[23:16] <= wr_data[23:16];
+							if (wr_strb[3]) ioctl_addr_next[26:24] <= wr_data[26:24];
+							if (!ioctl_busy) begin
+								if (wr_strb[0]) ioctl_addr[7:0]   <= wr_data[7:0];
+								if (wr_strb[1]) ioctl_addr[15:8]  <= wr_data[15:8];
+								if (wr_strb[2]) ioctl_addr[23:16] <= wr_data[23:16];
+								if (wr_strb[3]) ioctl_addr[26:24] <= wr_data[26:24];
+							end
 						end
 						10'h00A: begin // 0x028 IOCTL_DATA
+							ioctl_addr      <= ioctl_addr_next;
+							ioctl_addr_next <= ioctl_addr_next + ioctl_stride;
 							if (wr_strb[0]) ioctl_dout[7:0]  <= wr_data[7:0];
 							if (wr_strb[1]) ioctl_dout[15:8] <= wr_data[15:8];
-							ioctl_wr <= 1'b1;
+							ioctl_wr        <= 1'b1;
+							ioctl_wr_tog    <= ~ioctl_wr_tog;
 						end
 						10'h00E: begin // 0x038 SD_ACK
 							if (wr_strb[0]) begin
@@ -459,8 +529,10 @@ module kv260_hps_io #(
 						10'h013: img_size[63:32] <= apply_wstrb(img_size[63:32], wr_data, wr_strb);
 						10'h014: begin // 0x050 IMG_MOUNT
 							if (wr_strb[0]) begin
-								img_mounted  <= wr_data[3:0];
-								img_readonly <= wr_data[7:4];
+								img_mounted   <= wr_data[3:0];
+								img_mount_val <= wr_data[3:0];
+								img_mount_cnt <= 4'd15; // 16-cycle stretch for safe CDC to slower core clk_sys
+								img_readonly  <= wr_data[7:4];
 							end
 						end
 						10'h015: rtc[31:0] <= apply_wstrb(rtc[31:0], wr_data, wr_strb);
@@ -532,6 +604,17 @@ module kv260_hps_io #(
 								if (wr_data[3]) bk_save_ack_lat <= 1'b0;
 							end
 						end
+						10'h025: begin // 0x094 EXT_CTRL
+							if (wr_strb[0]) begin
+								ext_enable <= wr_data[0];
+								ext_fpga   <= wr_data[1];
+							end
+						end
+						10'h026: begin // 0x098 EXT_DATA
+							if (wr_strb[0]) ext_din[7:0]  <= wr_data[7:0];
+							if (wr_strb[1]) ext_din[15:8] <= wr_data[15:8];
+							ext_strobe_tog <= ~ext_strobe_tog;
+						end
 						default: ;
 					endcase
 				end
@@ -567,9 +650,9 @@ module kv260_hps_io #(
 						10'h005: s_axi_rdata <= joystick_3;
 						10'h006: s_axi_rdata <= {21'd0, ps2_key};
 						10'h007: s_axi_rdata <= {7'd0, ps2_mouse};
-						10'h008: s_axi_rdata <= {16'd0, ioctl_index, 7'd0, ioctl_download};
-						10'h009: s_axi_rdata <= {5'd0, ioctl_addr};
-						10'h00B: s_axi_rdata <= {31'd0, ioctl_wait};
+						10'h008: s_axi_rdata <= {16'd0, ioctl_index, 6'd0, ioctl_wide, ioctl_download};
+						10'h009: s_axi_rdata <= {5'd0, ioctl_addr_next};
+						10'h00B: s_axi_rdata <= {30'd0, ioctl_busy, ioctl_wait_s1};
 						10'h00C: s_axi_rdata <= sd_lba_0;
 						10'h00D: s_axi_rdata <= {12'd0, img_readonly, sd_ack, sd_wr, sd_rd,
 						                         1'b0, sd_ack[0], sd_wr[0], sd_rd[0]};
@@ -601,6 +684,8 @@ module kv260_hps_io #(
 						                         1'b0, rx_count, 1'b0, tx_count};
 						10'h024: s_axi_rdata <= {14'd0, bk_save_ack_lat, bk_dirty_lat,
 						                         info_code_lat, 7'd0, info_req_lat};
+						10'h025: s_axi_rdata <= {28'd0, ext_dout_en, ext_busy, ext_fpga, ext_enable};
+						10'h026: s_axi_rdata <= {16'd0, ext_dout};
 						default: s_axi_rdata <= 32'd0;
 					endcase
 				end
