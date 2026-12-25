@@ -154,3 +154,22 @@ Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped,
     - **Module highlights:** `u_sdram_bridge` = 204 LUTs / 141 FFs / 16 RAMB36 + 1 RAMB18; `u_hps_io` = 759 LUTs (80 LUTRAM) / 767 FFs; `u_ddram_axi` = 153 LUTs / 186 FFs; `u_ascal` = 885 LUTs / 408 FFs / 106 RAMB36 / 6 DSPs.
     - **Timing Closure:** **WNS = +2.370 ns**, **TNS = 0.000 ns**, **0 failing endpoints** out of 14,782 (`clk_dp` 148.5 MHz: **WNS = +2.370 ns**; `clk_sys` 100.0 MHz: **WNS = +4.139 ns**).
 - **Next (Sprint 4E):** Full ZynqMP BD `.bit.bin` + `.dtbo` build for `kv260_sys_top` + `mister_template_emu` and live KV260 HDMI silicon proof.
+
+## Sprint 4E: Full ZynqMP Bitstream & Live KV260 Silicon Proof (2026-12-25)
+
+- **Reproducible Vivado 2024.1 Full BD Build:** `vivado/build_kv260_template.tcl` + `rtl/kv260_sys/kv260_template_bd_wrapper.v` + `rtl/kv260_sys/kv260_template_bd_top.sv` + `vivado/kv260_template.xdc`
+- **FPGA Bug (20K) P0/P1 Sign-Off Fixes Verified (7/7 Verilator `-Wall`, 0 warnings):**
+  - Dual-clock `kv260_gamma_lut` (`s_axi_clk = clk_sys`, pixel lookup in `clk_dp`)
+  - Deadlock-free registered 3-way AXI4-Lite router (W-before-AW, AW-before-W, simultaneous AW+W, `DECERR` on `0x3000..0x3FFF`)
+  - Sticky `sdram_flush_done` + `flush_pending` latch in `kv260_sdram_bridge`
+  - Pixel-exact 7-cycle (CRT) / 5+2-cycle (OSD) pipeline delay alignment
+  - 2-FF `ASYNC_REG` CDC & reset synchronizers across `clk_sys`/`clk_dp`/`ddram_clk`/`core_clk_video`
+  - Tear-free VBlank commit + `FB_W`/`FB_H` clamp in `kv260_ascal`
+- **Placed & Routed Vivado 2024.1 Results (`xck26-sfvc784-2LV-c`):**
+  - **Timing Closure:** **WNS = +0.881 ns**, **TNS = 0.000 ns** (0 failing / 33,908 endpoints), **WHS = +0.011 ns**, **THS = 0.000 ns**, **WPWS = +0.345 ns**
+  - **Full SoC Utilization:** **7,419 LUTs** (6.33%), **7,317 FFs** (3.12%), **122 RAMB36E2** (84.72%), **4 RAMB18E2** (1.39%), **0 URAM**, **12 DSP48E2** (0.96%)
+  - **DDR4 Safety:** `kv260_ddram_axi` (`0x4000_0000..0x41FF_FFFF`, 32 MB) & `kv260_sdram_bridge` (`0x4200_0000..0x43FF_FFFF`, 32 MB) strictly hardware-masked inside KV260 reserved-memory region `dirtfox_rom@40000000` (64 MB)
+- **Live KV260 Silicon Verification:**
+  - Loaded `mister_template_kv260.bit.bin` (7,797,692 B) via `fpgautil` in 158 ms
+  - `GAMMA_STATUS (0x8000100C)` = `0x47414D00` (`"GAM"`), `ASCAL_MEAS (0x80002014)` = `0x000E0100` (**256×224**), `EMU_DIAG (0x80002018)` = `0xA55A5A0F` (**HP1 SDRAM L1 cache + HP0 DDRAM AXI4 + HPS_IO v2 status/joy0/RTC ALL PASS**), `AXI_ERR (0x8000201C)` = `0x00000001` (**0 AXI errors, SDRAM flush_done = 1**)
+  - **Live 1080p60 HDMI Captures:** Normal 4:3 pillarboxed 256×224 (1440×1080) + 50% CRT scanlines AND live hardware **TATE 90° CW** rotation (810×1080 3:4 vertical pillarbox) visually verified; INA260 telemetry healthy (5.05 V, 0.74 A, 3.73 W); `dmesg` clean & `fb0` cleanly restored.
