@@ -7,6 +7,7 @@
 #include "png_writer.h"
 #include "hps_io_host.h"
 #include "cdrom_cue.h"
+#include "cdrom_chd.h"
 #include "cheats.h"
 #include "savestate.h"
 #include "rewind_ring.h"
@@ -45,7 +46,9 @@ static void webui_hps_write32(void *ctx, uint32_t offset, uint32_t value) {
 
 static hps_io_host_t g_hps;
 static cdrom_cue_t   g_cdrom;
+static cdrom_chd_t   g_chd;
 static bool          g_cdrom_mounted = false;
+static bool          g_cdrom_is_chd  = false;
 static char          g_cdrom_path[256] = "";
 static cheat_list_t  g_cheats;
 static rewind_ring_t g_rewind;
@@ -911,23 +914,26 @@ static void handle_client(int cfd, int sfd) {
     }
     if (strcmp(method, "GET") == 0 && strcmp(path, "/api/scaler") == 0) {
         mister_ini_t sc_ini; mister_ini_init(&sc_ini); mister_ini_load(&sc_ini, ini_path);
-        char out[256];
+        char out[320];
         int ol = snprintf(out, sizeof(out),
-            "{\"filter\":\"%s\",\"rotate\":\"%s\",\"scanlines\":\"%s\"}",
+            "{\"filter\":\"%s\",\"rotate\":\"%s\",\"scanlines\":\"%s\",\"input_hud\":\"%s\"}",
             mister_ini_get(&sc_ini, "MiSTer", "scaler_filter", "sharp_bilinear"),
             mister_ini_get(&sc_ini, "MiSTer", "tate_rotate", "0"),
-            mister_ini_get(&sc_ini, "MiSTer", "scanlines", "0"));
+            mister_ini_get(&sc_ini, "MiSTer", "scanlines", "0"),
+            mister_ini_get(&sc_ini, "MiSTer", "input_hud", "0"));
         send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
         return;
     }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/api/scaler") == 0) {
-        char flt[32] = "", rot[16] = "", sl[16] = "";
+        char flt[32] = "", rot[16] = "", sl[16] = "", hud[16] = "";
         json_get_str(body, "filter", flt, sizeof(flt));
         json_get_str(body, "rotate", rot, sizeof(rot));
         json_get_str(body, "scanlines", sl, sizeof(sl));
+        json_get_str(body, "input_hud", hud, sizeof(hud));
         if ((flt[0] && strcmp(flt, "nearest") != 0 && strcmp(flt, "sharp_bilinear") != 0 && strcmp(flt, "bilinear") != 0) ||
             (rot[0] && strcmp(rot, "0") != 0 && strcmp(rot, "90") != 0 && strcmp(rot, "180") != 0 && strcmp(rot, "270") != 0) ||
-            (sl[0]  && strcmp(sl,  "0") != 0 && strcmp(sl,  "25") != 0 && strcmp(sl,  "50") != 0 && strcmp(sl,  "75") != 0)) {
+            (sl[0]  && strcmp(sl,  "0") != 0 && strcmp(sl,  "25") != 0 && strcmp(sl,  "50") != 0 && strcmp(sl,  "75") != 0) ||
+            (hud[0] && strcmp(hud, "0") != 0 && strcmp(hud, "1") != 0)) {
             send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid scaler param\"}", 32);
             return;
         }
@@ -935,6 +941,7 @@ static void handle_client(int cfd, int sfd) {
         if (flt[0]) mister_ini_set(&sc_ini, "MiSTer", "scaler_filter", flt);
         if (rot[0]) mister_ini_set(&sc_ini, "MiSTer", "tate_rotate", rot);
         if (sl[0])  mister_ini_set(&sc_ini, "MiSTer", "scanlines", sl);
+        if (hud[0]) mister_ini_set(&sc_ini, "MiSTer", "input_hud", hud);
         mister_ini_save(&sc_ini, ini_path);
 
         const char *ef = mister_ini_get(&sc_ini, "MiSTer", "scaler_filter", "sharp_bilinear");
@@ -1018,14 +1025,23 @@ static void handle_client(int cfd, int sfd) {
         }
         char cpath[320];
         json_escape(cpath, sizeof(cpath), g_cdrom_path);
+        unsigned ntrk = g_cdrom_mounted ? (g_cdrom_is_chd ? g_chd.num_tracks : g_cdrom.num_tracks) : 0u;
+        uint32_t lout = g_cdrom_mounted ? (g_cdrom_is_chd ? g_chd.leadout_lba : g_cdrom.leadout_lba) : 0u;
+        const char *fmt = !g_cdrom_mounted ? "none" : (g_cdrom_is_chd ? "chd" : "cue");
         pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
-            "],\"cdrom\":{\"mounted\":%s,\"path\":\"%s\",\"num_tracks\":%u,\"leadout_lba\":%u,\"tracks\":[",
-            g_cdrom_mounted ? "true" : "false", cpath,
-            g_cdrom_mounted ? g_cdrom.num_tracks : 0u,
-            g_cdrom_mounted ? g_cdrom.leadout_lba : 0u);
-        if (g_cdrom_mounted) {
+            "],\"cdrom\":{\"mounted\":%s,\"format\":\"%s\",\"path\":\"%s\",\"num_tracks\":%u,\"leadout_lba\":%u,\"tracks\":[",
+            g_cdrom_mounted ? "true" : "false", fmt, cpath, ntrk, lout);
+        if (g_cdrom_mounted && !g_cdrom_is_chd) {
             for (unsigned t = 0; t < g_cdrom.num_tracks && pos + 160 < sizeof(out); t++) {
                 const cdrom_track_t *tr = &g_cdrom.tracks[t];
+                pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
+                    "%s{\"number\":%u,\"type\":\"%s\",\"start_lba\":%u,\"length_lba\":%u,\"sector_size\":%u}",
+                    t ? "," : "", (unsigned)tr->number, cd_track_type_str(tr->type),
+                    tr->start_lba, tr->length_lba, (unsigned)tr->sector_size);
+            }
+        } else if (g_cdrom_mounted && g_cdrom_is_chd) {
+            for (unsigned t = 0; t < g_chd.num_tracks && pos + 160 < sizeof(out); t++) {
+                const chd_track_t *tr = &g_chd.tracks[t];
                 pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
                     "%s{\"number\":%u,\"type\":\"%s\",\"start_lba\":%u,\"length_lba\":%u,\"sector_size\":%u}",
                     t ? "," : "", (unsigned)tr->number, cd_track_type_str(tr->type),
@@ -1077,30 +1093,60 @@ static void handle_client(int cfd, int sfd) {
             send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
             return;
         }
-        if (strcmp(action, "mount_cue") == 0) {
+        if (strcmp(action, "mount_cue") == 0 || strcmp(action, "mount_chd") == 0 || strcmp(action, "mount_cd") == 0) {
             if (!is_safe_relpath(relp) || !has_media_ext(relp)) {
-                send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid cue path\"}", 28);
+                send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid cdrom path\"}", 30);
                 return;
             }
             char full[512], rel[300];
             snprintf(rel, sizeof(rel), "/media/fat/%s", relp);
             rpath(full, sizeof(full), rel);
-            if (g_cdrom_mounted) { cdrom_cue_close(&g_cdrom); g_cdrom_mounted = false; }
+            if (g_cdrom_mounted) {
+                if (g_cdrom_is_chd) cdrom_chd_close(&g_chd);
+                else cdrom_cue_close(&g_cdrom);
+                g_cdrom_mounted = false;
+                g_cdrom_is_chd = false;
+            }
+            const char *ext = strrchr(relp, '.');
+            bool want_chd = (strcmp(action, "mount_chd") == 0) || (ext && strcmp(ext, ".chd") == 0);
+            if (want_chd) {
+                if (cdrom_chd_open(&g_chd, full) != 0) {
+                    send_resp(cfd, 404, "Not Found", "application/json", "{\"error\":\"chd open failed\"}", 27);
+                    return;
+                }
+                g_cdrom_mounted = true;
+                g_cdrom_is_chd = true;
+                snprintf(g_cdrom_path, sizeof(g_cdrom_path), "%s", relp);
+                char fcc[5];
+                cdrom_chd_fourcc_str(g_chd.hdr.compressors[0], fcc);
+                char out[320];
+                int ol = snprintf(out, sizeof(out),
+                    "{\"ok\":true,\"mounted\":true,\"format\":\"chd\",\"codec\":\"%s\",\"hunk_bytes\":%u,\"num_tracks\":%u,\"leadout_lba\":%u}",
+                    fcc, g_chd.hdr.hunk_bytes, g_chd.num_tracks, g_chd.leadout_lba);
+                send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
+                return;
+            }
             if (cdrom_cue_open(&g_cdrom, full) != 0) {
                 send_resp(cfd, 404, "Not Found", "application/json", "{\"error\":\"cue open failed\"}", 27);
                 return;
             }
             g_cdrom_mounted = true;
+            g_cdrom_is_chd = false;
             snprintf(g_cdrom_path, sizeof(g_cdrom_path), "%s", relp);
             char out[256];
             int ol = snprintf(out, sizeof(out),
-                "{\"ok\":true,\"mounted\":true,\"num_tracks\":%u,\"leadout_lba\":%u}",
+                "{\"ok\":true,\"mounted\":true,\"format\":\"cue\",\"num_tracks\":%u,\"leadout_lba\":%u}",
                 g_cdrom.num_tracks, g_cdrom.leadout_lba);
             send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
             return;
         }
-        if (strcmp(action, "unmount_cue") == 0) {
-            if (g_cdrom_mounted) { cdrom_cue_close(&g_cdrom); g_cdrom_mounted = false; }
+        if (strcmp(action, "unmount_cue") == 0 || strcmp(action, "unmount_chd") == 0 || strcmp(action, "unmount_cd") == 0) {
+            if (g_cdrom_mounted) {
+                if (g_cdrom_is_chd) cdrom_chd_close(&g_chd);
+                else cdrom_cue_close(&g_cdrom);
+                g_cdrom_mounted = false;
+                g_cdrom_is_chd = false;
+            }
             g_cdrom_path[0] = '\0';
             send_resp(cfd, 200, "OK", "application/json", "{\"ok\":true,\"mounted\":false}", 27);
             return;
@@ -1442,7 +1488,7 @@ int main(int argc, char **argv) {
         close(cfd);
     }
     if (g_rec_pid > 0) kill(g_rec_pid, SIGTERM);
-    if (g_cdrom_mounted) cdrom_cue_close(&g_cdrom);
+    if (g_cdrom_mounted) { if (g_cdrom_is_chd) cdrom_chd_close(&g_chd); else cdrom_cue_close(&g_cdrom); }
     if (g_rewind_ready) rewind_ring_free(&g_rewind);
     hps_io_host_close(&g_hps);
     close(sfd); return 0;

@@ -112,4 +112,31 @@ curl -sf -X POST -H 'Content-Type: application/json' -d '{"action":"push","core"
 curl -sf "http://127.0.0.1:${PORT}/api/rewind" | grep -q '"compression_ratio":'
 curl -sf -X POST -H 'Content-Type: application/json' -d '{"action":"step","steps":"1"}' "http://127.0.0.1:${PORT}/api/rewind" | grep -q '"restored_bytes":4096'
 curl -sf -X POST -H 'Content-Type: application/json' -d '{"action":"reset"}' "http://127.0.0.1:${PORT}/api/rewind" | grep -q '"frames_buffered":0'
-echo "PASS: test_webui v6 (all v1..v5 + /api/cheats + /api/savestate + /api/rewind + traversal guards)"
+# v6A: /api/media native .chd v5 auto-detection + input_hud in /api/scaler
+python3 - "$TMP/root/media/fat/games/test_disc.chd" << 'PYEOF'
+import struct, sys
+p = sys.argv[1]
+hunk_bytes = 4 * 2448
+meta = b"TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:4 PAD:0 PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0"
+map_off = 2 * hunk_bytes
+meta_off = map_off + 4
+hdr = bytearray(124)
+hdr[0:8] = b"MComprHD"
+struct.pack_into(">II", hdr, 8, 124, 5)
+struct.pack_into(">QQQII", hdr, 32, hunk_bytes, map_off, meta_off, hunk_bytes, 2448)
+with open(p, "wb") as f:
+    f.write(hdr)
+    f.seek(hunk_bytes)
+    f.write(bytes(hunk_bytes))
+    f.write(struct.pack(">I", 1))
+    mhdr = bytearray(16)
+    mhdr[0:4] = b"CHT2"
+    mhdr[5:8] = len(meta).to_bytes(3, "big")
+    f.write(mhdr + meta)
+PYEOF
+curl -sf -X POST -d '{"action":"mount_cd","path":"games/test_disc.chd"}' "http://127.0.0.1:$PORT/api/media" | grep -q '"format":"chd"'
+curl -sf "http://127.0.0.1:$PORT/api/media" | grep -q '"format":"chd"'
+curl -sf -X POST -d '{"action":"unmount_cd"}' "http://127.0.0.1:$PORT/api/media" | grep -q '"mounted":false'
+curl -sf -X POST -H 'Content-Type: application/json' -d '{"input_hud":"1"}' "http://127.0.0.1:$PORT/api/scaler" | grep -q '"ok":true'
+curl -sf "http://127.0.0.1:$PORT/api/scaler" | grep -q '"input_hud":"1"'
+echo "PASS: test_webui v6A (all v1..v6 + native .chd v5 /api/media + input_hud /api/scaler + traversal guards)"

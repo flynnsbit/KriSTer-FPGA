@@ -7,8 +7,8 @@ LDFLAGS_M  ?= -lm
 BUILD_DIR  := build-host
 AARCH_DIR  := build-aarch64
 MENU_SRCS  := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c src/fb_ui.c src/cheats.c
-WEBUI_SRCS := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c src/hps_io_host.c src/cdrom_cue.c src/cheats.c src/savestate.c src/rewind_ring.c
-DAEMON_SRCS := src/hps_io_host.c src/cdrom_cue.c src/input_map.c src/mister_ini.c
+WEBUI_SRCS := src/mister_ini.c src/core_manifest.c src/input_map.c src/hw_telemetry.c src/png_writer.c src/hps_io_host.c src/cdrom_cue.c src/cdrom_chd.c src/cheats.c src/savestate.c src/rewind_ring.c
+DAEMON_SRCS := src/hps_io_host.c src/cdrom_cue.c src/cdrom_chd.c src/input_map.c src/mister_ini.c
 
 .PHONY: all host aarch64 test clean
 
@@ -84,7 +84,10 @@ $(BUILD_DIR)/test_hps_io_host: tests/test_hps_io_host.c src/hps_io_host.c | $(BU
 $(BUILD_DIR)/test_cdrom_cue: tests/test_cdrom_cue.c src/cdrom_cue.c | $(BUILD_DIR)
 	$(CC_HOST) $(CFLAGS) -o $@ tests/test_cdrom_cue.c src/cdrom_cue.c
 
-test: host $(BUILD_DIR)/test_mister_ini $(BUILD_DIR)/test_core_manifest $(BUILD_DIR)/test_input_map $(BUILD_DIR)/test_cheats $(BUILD_DIR)/test_conf_str $(BUILD_DIR)/test_hw_telemetry $(BUILD_DIR)/test_savestate $(BUILD_DIR)/test_rewind_ring $(BUILD_DIR)/test_lanlink $(BUILD_DIR)/test_hps_io_host $(BUILD_DIR)/test_cdrom_cue
+$(BUILD_DIR)/test_cdrom_chd: tests/test_cdrom_chd.c src/cdrom_chd.c src/cdrom_cue.c | $(BUILD_DIR)
+	$(CC_HOST) $(CFLAGS) -o $@ tests/test_cdrom_chd.c src/cdrom_chd.c src/cdrom_cue.c
+
+test: host $(BUILD_DIR)/test_mister_ini $(BUILD_DIR)/test_core_manifest $(BUILD_DIR)/test_input_map $(BUILD_DIR)/test_cheats $(BUILD_DIR)/test_conf_str $(BUILD_DIR)/test_hw_telemetry $(BUILD_DIR)/test_savestate $(BUILD_DIR)/test_rewind_ring $(BUILD_DIR)/test_lanlink $(BUILD_DIR)/test_hps_io_host $(BUILD_DIR)/test_cdrom_cue $(BUILD_DIR)/test_cdrom_chd
 	./$(BUILD_DIR)/test_mister_ini
 	./$(BUILD_DIR)/test_core_manifest
 	./$(BUILD_DIR)/test_input_map
@@ -96,6 +99,7 @@ test: host $(BUILD_DIR)/test_mister_ini $(BUILD_DIR)/test_core_manifest $(BUILD_
 	./$(BUILD_DIR)/test_lanlink
 	./$(BUILD_DIR)/test_hps_io_host
 	./$(BUILD_DIR)/test_cdrom_cue
+	./$(BUILD_DIR)/test_cdrom_chd
 	sh ./tests/test_webui.sh
 	./$(BUILD_DIR)/kv260-hps-daemon --dry-run --once --core template
 

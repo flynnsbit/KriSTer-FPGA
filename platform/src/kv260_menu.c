@@ -37,9 +37,13 @@
 #include "hw_telemetry.h"
 #include "png_writer.h"
 #include "fb_ui.h"
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 enum {
     TAB_CORES = 0,
+    TAB_SCALER,
     TAB_OPTIONS,
     TAB_SCRIPTS,
     TAB_CONTROLLERS,
@@ -48,7 +52,7 @@ enum {
 };
 
 static const char *tab_names[TAB_COUNT] = {
-    "Cores", "Core Options", "Scripts", "Controllers", "System"
+    "Cores", "Video & Scaler", "Options", "Scripts", "Controllers", "System"
 };
 
 enum {
@@ -82,7 +86,9 @@ static char scripts[MAX_SCRIPTS][128];
 static int nscripts = 0;
 
 static int cur_tab = TAB_CORES;
-static int tab_sel[TAB_COUNT] = { 0, 0, 0, 0, 0 };
+static int tab_sel[TAB_COUNT] = { 0, 0, 0, 0, 0, 0 };
+static double g_live_core_fps = 0.0;
+static time_t g_live_fps_ts = 0;
 static char status_msg[256] = "";
 
 /* Bootcore countdown state */
@@ -95,7 +101,7 @@ static char fav_ids[64][64];
 static int  fav_count = 0;
 static char recent_ids[32][64];
 static int  recent_count = 0;
-static const char *cat_filters[] = { "All", "Arcade", "Computer", "Console", "Utility", "Favorites", "Recents" };
+static const char *cat_filters[] = { "All", "Arcade", "Computer", "Console", "System", "Favorites", "Recents" };
 #define NCAT_FILTERS 7
 static int  cat_filter_idx = 0;
 static input_hotplug_t hotplug;
@@ -251,7 +257,7 @@ typedef struct {
 } opt_item_t;
 
 static const opt_item_t opt_items[] = {
-    { "Global: Auto-Boot Core",     "MiSTer",  "bootcore",         NULL,          { "none", "dirtfox", "z86_pc" }, 3, "none" },
+    { "Global: Auto-Boot Core",     "MiSTer",  "bootcore",         NULL,          { "none", "dirtfox", "z86_pc", "mister_breakout", "mister_template" }, 5, "none" },
     { "Global: Boot Timeout (sec)", "MiSTer",  "bootcore_timeout", NULL,          { "0", "3", "5", "10" },         4, "0" },
     { "Global: Menu Theme",         "MiSTer",  "menu_theme",       NULL,          { "mister", "amber", "classic" },3, "mister" },
     { "Global: Video Mode",         "MiSTer",  "video_mode",       NULL,          { "720p60", "1080p60", "1440p60", "4k30" }, 4, "1080p60" },
@@ -271,6 +277,71 @@ static const opt_item_t opt_items[] = {
     { "z86_pc: System RAM (MB)",    "z86_pc",  "ram_mb",           "z86_pc.cfg",  { "16", "32", "64", "128" },     4, "64" },
 };
 #define NOPTS ((int)(sizeof(opt_items) / sizeof(opt_items[0])))
+
+/* ---------------- Video & Scaler Sub-Menu Items ---------------- */
+static const opt_item_t scaler_items[] = {
+    { "Scaler Filter (ascal)",      "MiSTer", "scaler_filter", NULL, { "nearest", "sharp_bilinear", "bilinear" }, 3, "sharp_bilinear" },
+    { "Hardware TATE Rotation",     "MiSTer", "tate_rotate",   NULL, { "0", "90", "180", "270" },                 4, "0" },
+    { "CRT Scanlines (%)",          "MiSTer", "scanlines",     NULL, { "0", "25", "50", "75" },                   4, "0" },
+    { "CRT Shadow Mask",            "MiSTer", "shadow_mask",   NULL, { "off", "grille", "slot", "triad" },        4, "off" },
+    { "Controller Input + FPS HUD", "MiSTer", "input_hud",     NULL, { "0", "1" },                                2, "0" },
+    { "HDMI Output Mode",           "MiSTer", "video_mode",    NULL, { "720p60", "1080p60", "1440p60", "4k30" },  4, "1080p60" },
+    { "Aspect Ratio",               "MiSTer", "aspect_ratio",  NULL, { "auto", "4:3", "16:9", "integer" },        4, "auto" },
+};
+#define NSCALER_OPTS ((int)(sizeof(scaler_items) / sizeof(scaler_items[0])))
+
+/* Lightweight local HTTP helper to apply /api/scaler & poll /api/status (127.0.0.1:8080) */
+static int local_http_req(const char *method, const char *path, const char *body,
+                          char *resp, size_t resp_cap) {
+    if (dryrun) return -1;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct timeval tv = { 0, 120000 }; /* 120 ms timeout */
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(8080);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        close(fd);
+        return -1;
+    }
+    char req[512];
+    int rlen;
+    if (body && body[0]) {
+        rlen = snprintf(req, sizeof(req),
+            "%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n\r\n%s",
+            method, path, strlen(body), body);
+    } else {
+        rlen = snprintf(req, sizeof(req),
+            "%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n", method, path);
+    }
+    if (rlen <= 0 || send(fd, req, (size_t)rlen, 0) < 0) { close(fd); return -1; }
+    if (resp && resp_cap > 1) {
+        size_t got = 0;
+        ssize_t n;
+        while (got + 1 < resp_cap && (n = recv(fd, resp + got, resp_cap - 1 - got, 0)) > 0)
+            got += (size_t)n;
+        resp[got] = '\0';
+    }
+    close(fd);
+    return 0;
+}
+
+static void poll_live_core_fps(void) {
+    time_t now = time(NULL);
+    if (now == g_live_fps_ts) return;
+    g_live_fps_ts = now;
+    char resp[1024];
+    if (local_http_req("GET", "/api/status", NULL, resp, sizeof(resp)) == 0) {
+        const char *p = strstr(resp, "\"core_fps\":");
+        if (p) {
+            g_live_core_fps = atof(p + 11);
+        }
+    }
+}
 
 /* ---------------- System Menu Items ---------------- */
 enum {
@@ -480,7 +551,7 @@ static void draw_header(void) {
     fb_ui_fill_rect(&fb, 0, 0, (int)fb.w, 108, fb.theme.panel);
     fb_ui_fill_rect(&fb, 0, 106, (int)fb.w, 3, fb.theme.accent);
 
-    fb_ui_draw_text(&fb, 48, 26, "KV260 MiSTer", 4, fb.theme.accent);
+    fb_ui_draw_text(&fb, 44, 26, "KV260 MiSTer v4", 4, fb.theme.accent);
     hw_telemetry_read(&telem, NULL);
     hw_telemetry_format_bar(&telem, telem_bar, sizeof(telem_bar));
     fb_ui_draw_text(&fb, 48, 68, telem_bar[0] ? telem_bar : "AMD Kria ZynqMP FPGA Platform  |  /media/fat", 2, fb.theme.text_dim);
@@ -492,15 +563,15 @@ static void draw_header(void) {
         fb_ui_draw_border(&fb, tx0, 114, tw, 36, 2, fb.theme.accent);
         fb_ui_draw_text(&fb, tx0 + 16, 124, toast_msg, 2, fb.theme.text);
     }
-    /* Tab strip on right */
-    int tx = 760;
+    /* Tab strip on right (6 tabs fit comfortably across 1920px) */
+    int tx = 660;
     for (int t = 0; t < TAB_COUNT; t++) {
-        int tw = fb_ui_text_width(tab_names[t], 2) + 36;
+        int tw = fb_ui_text_width(tab_names[t], 2) + 26;
         bool active = (t == cur_tab);
         fb_ui_fill_rect(&fb, tx, 28, tw, 52, active ? fb.theme.accent_bg : fb.theme.panel_alt);
         fb_ui_draw_border(&fb, tx, 28, tw, 52, 2, active ? fb.theme.accent : fb.theme.border);
-        fb_ui_draw_text(&fb, tx + 18, 46, tab_names[t], 2, active ? fb.theme.text : fb.theme.text_dim);
-        tx += tw + 14;
+        fb_ui_draw_text(&fb, tx + 13, 46, tab_names[t], 2, active ? fb.theme.text : fb.theme.text_dim);
+        tx += tw + 10;
     }
 }
 
@@ -517,11 +588,18 @@ static void draw_footer(const char *help) {
     } else if (status_msg[0]) {
         fb_ui_draw_text_max(&fb, 48, fy + 16, status_msg, 2, fb.theme.ok, (int)fb.w - 96);
     } else {
-        char info[160];
-        snprintf(info, sizeof(info), "Cores: %d   Scripts: %d   Inputs: %d   Theme: %s",
-                 catalog.entry_count, nscripts, inputs.count,
-                 mister_ini_get(&ini, "MiSTer", "menu_theme", "mister"));
-        fb_ui_draw_text(&fb, 48, fy + 16, info, 2, fb.theme.text_dim);
+        poll_live_core_fps();
+        char pwr_s[48], fps_s[48], info[240];
+        if (telem.has_power) snprintf(pwr_s, sizeof(pwr_s), "%.2fW", telem.power_w);
+        else                 snprintf(pwr_s, sizeof(pwr_s), "N/A");
+        if (g_live_core_fps > 0.5) snprintf(fps_s, sizeof(fps_s), "%.2f Hz", g_live_core_fps);
+        else                       snprintf(fps_s, sizeof(fps_s), "60.00 Hz (menu)");
+        snprintf(info, sizeof(info),
+                 "Cores: %d  |  Inputs: %d  |  INA260: %s  |  Core FPS: %s  |  Scaler: %s  TATE: %s deg",
+                 catalog.entry_count, inputs.count, pwr_s, fps_s,
+                 mister_ini_get(&ini, "MiSTer", "scaler_filter", "sharp_bilinear"),
+                 mister_ini_get(&ini, "MiSTer", "tate_rotate", "0"));
+        fb_ui_draw_text_max(&fb, 48, fy + 16, info, 2, fb.theme.text_dim, (int)fb.w - 96);
     }
     fb_ui_draw_text(&fb, 48, fy + 54, help, 2, fb.theme.text_dim);
 }
@@ -568,13 +646,81 @@ static void render_cores_tab(void) {
         fb_ui_fill_rect(&fb, bx + 16, ry, bw - 32, row_h - 8, is_sel ? fb.theme.accent_bg : fb.theme.panel_alt);
         if (is_sel) fb_ui_draw_border(&fb, bx + 16, ry, bw - 32, row_h - 8, 2, fb.theme.accent);
 
-        char badge[48];
-        snprintf(badge, sizeof(badge), "%s[%s]", is_favorite(ent->id) ? "* " : "", ent->category);
-        fb_ui_draw_text(&fb, bx + 36, ry + 14, badge, 2, is_sel ? fb.theme.accent : fb.theme.text_dim);
+        const char *icon = "[SYS]";
+        if (strcasecmp(ent->category, "Arcade") == 0)   icon = "[ARC]";
+        else if (strcasecmp(ent->category, "Computer") == 0) icon = "[PC] ";
+        else if (strcasecmp(ent->category, "Console") == 0)  icon = "[CON]";
+        char badge[64];
+        snprintf(badge, sizeof(badge), "%s%s %s", is_favorite(ent->id) ? "* " : "  ", icon, ent->category);
+        fb_ui_draw_text(&fb, bx + 28, ry + 26, badge, 2, is_sel ? fb.theme.accent : fb.theme.text_dim);
 
-        fb_ui_draw_text_max(&fb, bx + 230, ry + 10, ent->name, 3, fb.theme.text, bw - 290);
-        fb_ui_draw_text_max(&fb, bx + 230, ry + 44, ent->description, 2, fb.theme.text_dim, bw - 290);
+        fb_ui_draw_text_max(&fb, bx + 300, ry + 10, ent->name, 3, fb.theme.text, bw - 350);
+        fb_ui_draw_text_max(&fb, bx + 300, ry + 44, ent->description, 2, fb.theme.text_dim, bw - 350);
     }
+}
+
+static void render_scaler_tab(void) {
+    int bx = 64, by = 136, bw = (int)fb.w - 128, bh = (int)fb.h - 252;
+    fb_ui_fill_rect(&fb, bx, by, bw, bh, fb.theme.panel);
+    fb_ui_draw_border(&fb, bx, by, bw, bh, 2, fb.theme.border);
+
+    fb_ui_draw_text(&fb, bx + 32, by + 18,
+                    "Video & Scaler Settings (Persists to MiSTer.ini + Live /api/scaler Apply)",
+                    2, fb.theme.accent);
+
+    int row_h = 68;
+    int sel = tab_sel[TAB_SCALER];
+    for (int i = 0; i < NSCALER_OPTS; i++) {
+        int ry = by + 58 + i * row_h;
+        bool is_sel = (i == sel);
+        fb_ui_fill_rect(&fb, bx + 20, ry, bw - 40, row_h - 10, is_sel ? fb.theme.accent_bg : fb.theme.panel_alt);
+        if (is_sel) fb_ui_draw_border(&fb, bx + 20, ry, bw - 40, row_h - 10, 2, fb.theme.accent);
+
+        const char *val = mister_ini_get(&ini, scaler_items[i].section, scaler_items[i].key, scaler_items[i].def);
+        fb_ui_draw_text(&fb, bx + 40, ry + 18, scaler_items[i].label, 3, fb.theme.text);
+
+        char vbuf[96];
+        if (strcmp(scaler_items[i].key, "input_hud") == 0)
+            snprintf(vbuf, sizeof(vbuf), "<  %s  >", strcmp(val, "1") == 0 ? "ON" : "OFF");
+        else if (strcmp(scaler_items[i].key, "tate_rotate") == 0)
+            snprintf(vbuf, sizeof(vbuf), "<  %s deg  >", val);
+        else if (strcmp(scaler_items[i].key, "scanlines") == 0)
+            snprintf(vbuf, sizeof(vbuf), "<  %s%%  >", val);
+        else
+            snprintf(vbuf, sizeof(vbuf), "<  %s  >", val);
+        int vw = fb_ui_text_width(vbuf, 3);
+        fb_ui_draw_text(&fb, bx + bw - 56 - vw, ry + 18, vbuf, 3, is_sel ? fb.theme.accent : fb.theme.ok);
+    }
+}
+
+static void handle_scaler_cycle(int idx) {
+    if (idx < 0 || idx >= NSCALER_OPTS) return;
+    const opt_item_t *o = &scaler_items[idx];
+    const char *cur = mister_ini_get(&ini, o->section, o->key, o->def);
+    int pos = 0;
+    for (int i = 0; i < o->nchoices; i++) {
+        if (strcasecmp(cur, o->choices[i]) == 0) { pos = i; break; }
+    }
+    const char *next = o->choices[(pos + 1) % o->nchoices];
+    mister_ini_set(&ini, o->section, o->key, next);
+
+    ensure_dir("/media/fat");
+    char ini_path[600];
+    rpath(ini_path, sizeof(ini_path), "/media/fat/MiSTer.ini");
+    mister_ini_save(&ini, ini_path);
+
+    /* Apply live via local kv260-webui POST /api/scaler */
+    char body[256];
+    snprintf(body, sizeof(body),
+             "{\"filter\":\"%s\",\"rotate\":\"%s\",\"scanlines\":\"%s\",\"input_hud\":\"%s\"}",
+             mister_ini_get(&ini, "MiSTer", "scaler_filter", "sharp_bilinear"),
+             mister_ini_get(&ini, "MiSTer", "tate_rotate", "0"),
+             mister_ini_get(&ini, "MiSTer", "scanlines", "0"),
+             mister_ini_get(&ini, "MiSTer", "input_hud", "0"));
+    int rc = local_http_req("POST", "/api/scaler", body, NULL, 0);
+    snprintf(status_msg, sizeof(status_msg), "Scaler: %s = %s (%s)",
+             o->key, next, (rc == 0) ? "saved + applied live" : "saved to MiSTer.ini");
+    logmsg("scaler: %s=%s live=%d", o->key, next, (rc == 0) ? 1 : 0);
 }
 
 static void render_options_tab(void) {
@@ -709,6 +855,10 @@ static void render(void) {
     case TAB_CORES:
         render_cores_tab();
         draw_footer("Up/Down: core   [/]: filter   F: favorite   P: screenshot   Tab: switch tab   Enter/A: launch");
+        break;
+    case TAB_SCALER:
+        render_scaler_tab();
+        draw_footer("Up/Down: select setting   Enter/A: cycle, save & apply live (/api/scaler)   Tab: switch tab");
         break;
     case TAB_OPTIONS:
         render_options_tab();
@@ -1159,6 +1309,7 @@ static void handle_system_action(int idx) {
 static int tab_item_count(int t) {
     switch (t) {
     case TAB_CORES: { int tmp[CORE_MAX_ENTRIES]; return filtered_cores(tmp, CORE_MAX_ENTRIES); }
+    case TAB_SCALER:      return NSCALER_OPTS;
     case TAB_OPTIONS:     return NOPTS;
     case TAB_SCRIPTS:     return nscripts;
     case TAB_CONTROLLERS: return 5;
@@ -1317,6 +1468,8 @@ int main(void) {
                         launch_core_entry(real_idx);
                     }
                     if (once_mode) running = false;
+                } else if (cur_tab == TAB_SCALER) {
+                    handle_scaler_cycle(tab_sel[TAB_SCALER]);
                 } else if (cur_tab == TAB_OPTIONS) {
                     handle_option_cycle(tab_sel[TAB_OPTIONS]);
                 } else if (cur_tab == TAB_SCRIPTS && nscripts > 0) {
