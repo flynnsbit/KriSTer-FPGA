@@ -275,24 +275,46 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
     patched = txt[:mod_m.start(2)] + injected + txt[mod_m.end(2):]
     hps_inst_re = re.compile(r"(\bhps_io\b\s*(?:#\s*\([^;]*?\))?\s+[A-Za-z_][A-Za-z0-9_]*\s*\()", re.S)
     patched, n_sub = hps_inst_re.subn(r"\1\n\t.kv260_hps_in(kv260_hps_in),\n\t.kv260_hps_out(kv260_hps_out),\n", patched, count=1)
-    # Hoist Quartus-style late reg declarations (declared after first use) to top of module emu
+    # Hoist Quartus-style late localparam/reg declarations & promote procedurally-assigned wires to logic
     em_end = re.search(r"\bendmodule\b", patched)
     body_start = mod_m.end(3) + (len(injected) - len(port_body))
     body_end = em_end.start() if em_end else len(patched)
     body = patched[body_start:body_end]
-    hoisted = []
+    # Find identifiers procedurally assigned inside module emu (not via continuous assign)
+    proc_assigned = set()
+    for ln in body.splitlines():
+        s = re.sub(r"//.*", "", ln).strip()
+        if not s or s.startswith(("assign ", "wire ", "reg ", "logic ", "localparam ", "parameter ")):
+            continue
+        for am in re.finditer(r"(?:^|[;:\s])([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]+\]\s*)?(?:<=|=(?!=))", s):
+            proc_assigned.add(am.group(1))
+    hoisted_lp = []
+    hoisted_reg = []
     new_lines = []
     seen_text = ""
-    reg_decl_re = re.compile(r"^\s*(reg\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*[^;]+)?\s*;\s*(?://.*)?$")
+    lp_re = re.compile(r"^\s*localparam\b.*;\s*(?://.*)?$")
+    reg_decl_re = re.compile(r"^\s*(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?)*)\s*;\s*(?://.*)?$")
+    wire_decl_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)(\s*;\s*(?://.*)?)$")
     for ln in body.splitlines():
+        wm = wire_decl_re.match(ln)
+        if wm:
+            wnames = [w.strip() for w in wm.group(3).split(",")]
+            if any(w in proc_assigned for w in wnames):
+                ln = wm.group(1) + "logic" + wm.group(2) + wm.group(3) + wm.group(4)
+        if lp_re.match(ln):
+            hoisted_lp.append(ln.strip())
+            continue
         rm = reg_decl_re.match(ln)
-        if rm and re.search(r"\b" + re.escape(rm.group(2)) + r"\b", seen_text):
-            hoisted.append(ln.strip())
-        else:
-            new_lines.append(ln)
-            seen_text += "\n" + ln
+        if rm:
+            rnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip()).group(1) for p in rm.group(1).split(",") if re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip())]
+            if any(re.search(r"\b" + re.escape(rn) + r"\b", seen_text) for rn in rnames):
+                hoisted_reg.append(ln.strip())
+                continue
+        new_lines.append(ln)
+        seen_text += "\n" + ln
+    hoisted = hoisted_lp + hoisted_reg
     if hoisted:
-        patched = patched[:body_start] + "\n// Auto-hoisted late reg decls for Vivado SV\n" + "\n".join(hoisted) + "\n" + "\n".join(new_lines) + patched[body_end:]
+        patched = patched[:body_start] + "\n// Auto-hoisted late localparam/reg decls for Vivado SV\n" + "\n".join(hoisted) + "\n" + "\n".join(new_lines) + patched[body_end:]
     emu_out = os.path.join(out_dir, "emu_patched.sv")
     open(emu_out, "w").write(patched)
     has_ddram = "DDRAM_CLK" in port_names
@@ -542,6 +564,20 @@ def main():
     files, macros, inc_dirs = parse_qsf_and_qip(qsf, args.repo)
     emu_path = find_emu_file(files, args.repo)
     files = [(k, p) for (k, p) in files if os.path.abspath(p) != os.path.abspath(emu_path)]
+    # Patch Quartus-style VHDL instantiations ("u_x : work.Foo" -> "u_x : entity work.Foo")
+    vhdl_inst_re = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*)(work\.[A-Za-z_][A-Za-z0-9_]*)(\s*(?:--.*)?)$", re.M)
+    patched_files = []
+    for k, p in files:
+        if p.lower().endswith((".vhd", ".vhdl")):
+            vtxt = open(p, "r", errors="ignore").read()
+            if vhdl_inst_re.search(vtxt):
+                vnew = vhdl_inst_re.sub(r"\1entity \2\3", vtxt)
+                out_v = os.path.join(out_src, "patched_" + os.path.basename(p))
+                open(out_v, "w").write(vnew)
+                patched_files.append((k, out_v))
+                continue
+        patched_files.append((k, p))
+    files = patched_files
     freqs = extract_pll_freqs(args.repo)
     sol = solve_mmcm(freqs)
     generate_pll_sv(sol, os.path.join(out_src, "pll.sv"))
