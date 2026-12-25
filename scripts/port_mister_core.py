@@ -10,7 +10,7 @@ SYS_EXCLUDE_BASENAMES = {
     "ascal.vhd", "vip.v", "vip_config.sv", "hdmi_config.sv",
     "i2c.v", "ltc2944.sv", "mcp23009.sv", "joydb9md.sv", "joydb15.sv",
     "osd.sv", "sigma_delta_dac.v", "audio_out.v", "audio_mix.v",
-    "ddr_svc.sv", "ddram.sv", "f2h_sdram.v", "soc_system.v",
+    "ddr_svc.sv", "f2h_sdram.v", "soc_system.v",
     "pll.v", "pll_0002.v", "pll_hdmi.v", "pll_hdmi_0002.v",
     "pll_audio.v", "pll_audio_0002.v", "pll_cfg.v", "pll_cfg_0002.v",
     "pll_hdmi_adj.vhd", "pll_q13.v", "pll_hdmi_q13.v", "pll_audio_q13.v",
@@ -292,7 +292,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
             port_names.add(nm.group(1))
             port_widths[nm.group(1)] = int(wm.group(1)) + 1 if wm else 1
     # Promote output [6:0] USER_OUT (and similar procedurally-assigned emu outputs) to output logic
-    port_body_fixed = re.sub(r"(\boutput\s+)(?!reg\b|logic\b|wire\b)((?:signed\s+)?(?:\[[^\]]+\]\s*)?)(USER_OUT|LED_USER|LED_DISK|LED_POWER|VIDEO_ARX|VIDEO_ARY|AUDIO_L|AUDIO_R)\b", r"\1logic \2\3", port_body)
+    port_body_fixed = re.sub(r"(\boutput\s+)(?!reg\b|logic\b|wire\b)((?:signed\s+)?(?:\[[^\]]+\]\s*)?)(USER_OUT|LED_USER|LED_DISK|LED_POWER|VIDEO_ARX|VIDEO_ARY|AUDIO_L|AUDIO_R|VGA_DISABLE)\b", r"\1logic \2\3", port_body)
     injected = (port_body_fixed.rstrip()
         + "\n\t, input  kv260_hps_pkg::kv260_hps_to_core_t kv260_hps_in"
         + "\n\t, output kv260_hps_pkg::kv260_core_to_hps_t kv260_hps_out\n")
@@ -306,7 +306,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
             if not re.search(rf"\b(?:wire|reg|logic|input|output)\b[^;\n]*\b{_sig}\b", patched):
                 _decls.append(f"wire {_sig} = 1'b0;")
         if _decls:
-            patched = re.sub(r"((?:arcade_video|screen_rotate)\b)", "\n".join(_decls) + "\n\1", patched, count=1)
+            patched = re.sub(r"^([ \t]*(?:arcade_video|screen_rotate)\b)", "\n".join(_decls) + "\n\\1", patched, count=1, flags=re.M)
     # Hoist Quartus-style late localparam/reg declarations & promote procedurally-assigned wires to logic
     body_start = mod_m.end(3) + (len(injected) - len(port_body))
     em_end = re.search(r"\bendmodule\b", patched[body_start:])
@@ -466,6 +466,35 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
         f"{dirtfox_dir}/rtl/kv260_sys/kv260_template_bd_top.sv",
         f"{dirtfox_dir}/rtl/kv260_sys/kv260_template_bd_wrapper.v",
     ]
+    # Extract file-scope typedef enum blocks preceding 'module' into global include (fixes atari7800 detect2600/cart2600)
+    unit_typedefs = []
+    td_re = re.compile(r"(typedef\s+enum\b[\s\S]*?\}\s*[A-Za-z_][A-Za-z0-9_]*\s*;)", re.M)
+    new_rtl_files = []
+    for kind, fp in rtl_files:
+        if fp.endswith(".sv"):
+            with open(fp, "r", errors="ignore") as f:
+                svt = f.read()
+            mod_pos = svt.find("module ")
+            if mod_pos > 0:
+                head = svt[:mod_pos]
+                tds = list(td_re.finditer(head))
+                if tds:
+                    for td in tds:
+                        unit_typedefs.append(td.group(1))
+                    new_head = td_re.sub("// [kv260] moved to unit_typedefs.svh", head)
+                    pf = os.path.join(out_src_dir, f"td_{os.path.basename(fp)}")
+                    with open(pf, "w") as f:
+                        f.write(new_head + svt[mod_pos:])
+                    new_rtl_files.append((kind, pf))
+                    continue
+        new_rtl_files.append((kind, fp))
+    rtl_files = new_rtl_files
+    if unit_typedefs:
+        td_path = os.path.join(out_src_dir, "unit_typedefs.svh")
+        with open(td_path, "w") as f:
+            f.write("// Auto-extracted $unit typedefs for Vivado SV\n" + "\n".join(unit_typedefs) + "\n")
+        rtl_files = [("SV", td_path)] + rtl_files
+
     all_files = kv_rtl + [fp for _, fp in rtl_files]
     files_tcl = " \\\n  ".join([f'"{p}"' for p in all_files])
     inc_tcl = " ".join([f'"{d}"' for d in ([out_src_dir] + inc_dirs)])
@@ -573,34 +602,6 @@ report_timing_summary -file $build_dir/timing_summary.rpt
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 puts "KV260_BUILD_OK {core_id} WNS=${{wns}}"
 """
-    # Extract file-scope typedef enum blocks preceding 'module' into global include (fixes atari7800 detect2600/cart2600)
-    unit_typedefs = []
-    td_re = re.compile(r"(typedef\s+enum\b[\s\S]*?\}\s*[A-Za-z_][A-Za-z0-9_]*\s*;)", re.M)
-    new_rtl_files = []
-    for kind, fp in rtl_files:
-        if fp.endswith(".sv"):
-            with open(fp, "r", errors="ignore") as f:
-                svt = f.read()
-            mod_pos = svt.find("module ")
-            if mod_pos > 0:
-                head = svt[:mod_pos]
-                tds = list(td_re.finditer(head))
-                if tds:
-                    for td in tds:
-                        unit_typedefs.append(td.group(1))
-                    new_head = td_re.sub("// [kv260] moved to unit_typedefs.svh", head)
-                    pf = os.path.join(out_src_dir, f"td_{os.path.basename(fp)}")
-                    with open(pf, "w") as f:
-                        f.write(new_head + svt[mod_pos:])
-                    new_rtl_files.append((kind, pf))
-                    continue
-        new_rtl_files.append((kind, fp))
-    rtl_files = new_rtl_files
-    if unit_typedefs:
-        td_path = os.path.join(out_src_dir, "unit_typedefs.svh")
-        with open(td_path, "w") as f:
-            f.write("// Auto-extracted $unit typedefs for Vivado SV\n" + "\n".join(unit_typedefs) + "\n")
-        rtl_files = [("SV", td_path)] + rtl_files
 
     tcl_path = os.path.join(out_src_dir, f"build_{core_id}_kv260.tcl")
     open(tcl_path, "w").write(tcl)
@@ -650,6 +651,16 @@ def patch_upstream_sv(vtxt, is_v):
     # dkong_top.v: nonexistent empty port .I_DB(/*W_2N_DO*/), on dkong_obj
     if ".p2_low_imp_o()," in vnew:
         vnew = vnew.replace(".p2_low_imp_o(),", "// .p2_low_imp_o(),")
+        changed = True
+    # sms jt89.v: lowercase soundL/soundR ports so VHDL component jt89 binds cleanly in Vivado
+    if "module jt89(" in vnew and "soundL" in vnew:
+        vnew = vnew.replace("soundL", "soundl").replace("soundR", "soundr")
+        changed = True
+    if "input[15:0] inputs[1:0]," in vnew:
+        vnew = vnew.replace("input[15:0] inputs[1:0],", "input signed [15:0] inputs[1:0],")
+        changed = True
+    if ".p1_low_imp_o()," in vnew:
+        vnew = vnew.replace(".p1_low_imp_o(),", "// .p1_low_imp_o(),")
         changed = True
     if ".I_DB(/*W_2N_DO*/)," in vnew:
         vnew = vnew.replace(".I_DB(/*W_2N_DO*/),", "// .I_DB(/*W_2N_DO*/),")
@@ -731,19 +742,50 @@ def patch_upstream_vhd(vtxt):
     if 'ioq and x"7"' in vnew:
         vnew = vnew.replace('ioq and x"7"', 'ioq and "000000111"')
         changed = True
-    # frogger scramble_video.vhd: move entity/architecture MC_STARS before SCRAMBLE_VIDEO if forward-referenced
+    # frogger scramble_video.vhd: move entity/architecture MC_STARS before SCRAMBLE_VIDEO (preserve verbatim header w/ scramble_pack)
     if "entity work.MC_STARS" in vnew and "entity MC_STARS is" in vnew:
         mc_idx = vnew.find("entity MC_STARS is")
         sv_idx = vnew.find("entity SCRAMBLE_VIDEO is")
         if 0 <= sv_idx < mc_idx:
-            # Find library header just before entity MC_STARS (if any) or move from entity MC_STARS to EOF
-            blk = vnew[mc_idx:]
-            ieee_hdr = "library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\nuse ieee.std_logic_unsigned.all;\n"
-            vnew = vnew[:sv_idx] + blk + "\n" + ieee_hdr + vnew[sv_idx:mc_idx]
+            mc_lib = vnew.rfind("library ieee;", sv_idx, mc_idx)
+            mc_start = mc_lib if mc_lib > sv_idx else mc_idx
+            blk = vnew[mc_start:]
+            vnew = blk + "\n" + vnew[:sv_idx] + vnew[sv_idx:mc_start]
             changed = True
-    # sms/msx VM2413 controller.vhd: integer subtype 'range -> 'low to 'high
+    # MiSTer bram.vhd/dpram.vhd (nes, genesis, snes, etc.): reorder forward-referenced spram_sz/dpram_dif before spram/dpram
+    for _caller, _callee in (("spram", "spram_sz"), ("DualPortRAM", "dpram_dif"), ("dpram", "dpram_dif")):
+        if re.search(rf"\bentity\s+work\.{_callee}\b", vnew, re.I):
+            _cm = re.search(rf"^[ \t]*entity\s+{_caller}\s+is\b", vnew, re.I | re.M)
+            _em = re.search(rf"^[ \t]*entity\s+{_callee}\s+is\b", vnew, re.I | re.M)
+            if _cm and _em and _cm.start() < _em.start():
+                _dp_idx, _dif_idx = _cm.start(), _em.start()
+                _libs_mid = list(re.finditer(r"library\s+ieee\s*;", vnew[_dp_idx:_dif_idx], re.I))
+                _hdr_start = (_dp_idx + _libs_mid[-1].start()) if _libs_mid else _dif_idx
+                _libs_pre = list(re.finditer(r"library\s+ieee\s*;", vnew[:_dp_idx], re.I))
+                _dp_start = _libs_pre[-1].start() if _libs_pre else _dp_idx
+                _next_ent = re.search(r"\n[ \t]*(?:library\s+ieee\s*;|entity\s+\w+\s+is\b)", vnew[_dif_idx + 10:], re.I)
+                _dif_end = (_dif_idx + 10 + _next_ent.start()) if _next_ent else len(vnew)
+                _dif_blk = vnew[_hdr_start:_dif_end]
+                vnew = vnew[:_dp_start] + _dif_blk + "\n" + vnew[_dp_start:_hdr_start] + vnew[_dif_end:]
+                changed = True
+    # sms/nes/msx VM2413 controller.vhd & voicememory.vhd: integer subtype 'range -> 'low to 'high
     if "ch_type'range" in vnew:
         vnew = vnew.replace("ch_type'range", "ch_type'low to ch_type'high")
+        changed = True
+    if "VOICE_ID_TYPE'range" in vnew:
+        vnew = vnew.replace("VOICE_ID_TYPE'range", "VOICE_ID_TYPE'low to VOICE_ID_TYPE'high")
+        changed = True
+    # tg16 HUC6280/psg.vhd: 5-bit WF_DATA xor 4-bit "1000" -> 5-bit "10000"
+    if 'xor "1000";' in vnew:
+        vnew = vnew.replace('xor "1000";', 'xor "10000";')
+        changed = True
+    # snes DSPn.vhd: 11-bit DATA_RAM_ADDR_A or 8-bit x"40" -> 11-bit "00001000000"
+    if 'DATA_RAM_ADDR_A or x"40";' in vnew:
+        vnew = vnew.replace('DATA_RAM_ADDR_A or x"40";', 'DATA_RAM_ADDR_A or "00001000000";')
+        changed = True
+    # tg16 huc6270.vhd: 4-bit PAL record element initialized with 2-bit "00" -> (others=>'0')
+    if "'0',\"00\",'0','0',\"00\"," in vnew:
+        vnew = vnew.replace("'0',\"00\",'0','0',\"00\",", "'0',(others=>'0'),'0','0',(others=>'0'),")
         changed = True
     # gameboy gbc_snd.vhd: signal'high on integer signal -> 100
     if "dac_decay_timer'high" in vnew:

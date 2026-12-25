@@ -41,12 +41,12 @@ package altera_mf_components is
       read_during_write_mode_mixed_ports : string  := "DONT_CARE";
       read_during_write_mode_port_a      : string  := "NEW_DATA_NO_NBE_READ";
       read_during_write_mode_port_b      : string  := "NEW_DATA_NO_NBE_READ";
-      width_a                            : natural := 1;
-      width_b                            : natural := 1;
+      width_a                            : natural := 8;
+      width_b                            : natural := 8;
       width_byteena_a                    : natural := 1;
       width_byteena_b                    : natural := 1;
-      widthad_a                          : natural := 1;
-      widthad_b                          : natural := 1;
+      widthad_a                          : natural := 10;
+      widthad_b                          : natural := 10;
       wrcontrol_aclr_a                   : string  := "UNUSED";
       wrcontrol_aclr_b                   : string  := "NONE";
       wrcontrol_wraddress_reg_b          : string  := "CLOCK1"

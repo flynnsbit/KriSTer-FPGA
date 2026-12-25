@@ -756,3 +756,34 @@ endmodule
 /* verilator lint_on UNUSEDSIGNAL */
 /* verilator lint_on UNUSEDPARAM */
 /* verilator lint_on DECLFILENAME */
+
+module IIR_filter #(
+	parameter bit     use_params = 1,
+	parameter bit     stereo     = 1,
+	parameter real    coeff_x    = 0.0,
+	parameter real    coeff_x0   = 0.0,
+	parameter real    coeff_x1   = 0.0,
+	parameter real    coeff_x2   = 0.0,
+	parameter real    coeff_y0   = 0.0,
+	parameter real    coeff_y1   = 0.0,
+	parameter real    coeff_y2   = 0.0
+) (
+	input  wire        clk,
+	input  wire        reset = 1'b0,
+	input  wire        ce = 1'b1,
+	input  wire        sample_ce = 1'b1,
+	input  wire [39:0] cx  = 40'd0,
+	input  wire [7:0]  cx0 = 8'd0,
+	input  wire [7:0]  cx1 = 8'd0,
+	input  wire [7:0]  cx2 = 8'd0,
+	input  wire [23:0] cy0 = 24'd0,
+	input  wire [23:0] cy1 = 24'd0,
+	input  wire [23:0] cy2 = 24'd0,
+	input  wire [15:0] input_l = 16'd0,
+	input  wire [15:0] input_r = 16'd0,
+	output wire [15:0] output_l,
+	output wire [15:0] output_r
+);
+	assign output_l = input_l;
+	assign output_r = stereo ? input_r : input_l;
+endmodule
