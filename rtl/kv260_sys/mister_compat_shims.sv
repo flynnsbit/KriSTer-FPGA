@@ -60,7 +60,14 @@ module altsyncram #(
 	parameter string outdata_aclr_a                 = "NONE",
 	parameter string outdata_aclr_b                 = "NONE",
 	parameter string indata_aclr_a                  = "NONE",
+	parameter string indata_aclr_b                  = "NONE",
 	parameter string wrcontrol_aclr_a               = "NONE",
+	parameter string wrcontrol_aclr_b               = "NONE",
+	parameter string rdcontrol_aclr_b               = "NONE",
+	parameter string byteena_aclr_a                 = "UNUSED",
+	parameter string byteena_aclr_b                 = "NONE",
+	parameter string clock_enable_core_a            = "USE_INPUT_CLKEN",
+	parameter string clock_enable_core_b            = "USE_INPUT_CLKEN",
 	parameter int    maximum_depth                  = 0
 ) (
 	input  wire                        clock0,
@@ -313,8 +320,11 @@ module altdpram #(
 	input  wire                     outclock,
 	input  wire                     outclocken,
 	input  wire                     aclr,
+	input  wire                     sclr,
 	input  wire                     wren,
 	input  wire                     rden,
+	input  wire                     wraddressstall,
+	input  wire                     rdaddressstall,
 	input  wire [widthad-1:0]       wraddress,
 	input  wire [widthad-1:0]       rdaddress,
 	input  wire [width-1:0]         data,
@@ -446,6 +456,8 @@ module dcfifo #(
 	parameter string use_eab                = "ON",
 	parameter int    rdsync_delaypipe       = 4,
 	parameter int    wrsync_delaypipe       = 4,
+	parameter string read_aclr_synch        = "OFF",
+	parameter string write_aclr_synch       = "OFF",
 	parameter string intended_device_family = "Cyclone V",
 	parameter string lpm_type               = "dcfifo",
 	parameter string lpm_hint               = "UNUSED"
@@ -841,6 +853,12 @@ module kv260_pll_mmcm #(
 	parameter int  CLK3_DIVIDE     = 20,
 	parameter int  CLK4_DIVIDE     = 20,
 	parameter int  CLK5_DIVIDE     = 20,
+	parameter int  CLK0_POST_DIV   = 1,
+	parameter int  CLK1_POST_DIV   = 1,
+	parameter int  CLK2_POST_DIV   = 1,
+	parameter int  CLK3_POST_DIV   = 1,
+	parameter int  CLK4_POST_DIV   = 1,
+	parameter int  CLK5_POST_DIV   = 1,
 	parameter real CLK0_PHASE      = 0.0,
 	parameter real CLK1_PHASE      = 0.0,
 	parameter real CLK2_PHASE      = 0.0,
@@ -934,12 +952,38 @@ module kv260_pll_mmcm #(
 	);
 
 	BUFG u_fb (.I(fb), .O(fb_buf));
-	BUFG u_c0 (.I(c0), .O(outclk_0));
-	BUFG u_c1 (.I(c1), .O(outclk_1));
-	BUFG u_c2 (.I(c2), .O(outclk_2));
-	BUFG u_c3 (.I(c3), .O(outclk_3));
-	BUFG u_c4 (.I(c4), .O(outclk_4));
-	BUFG u_c5 (.I(c5), .O(outclk_5));
+	generate
+		if (CLK0_POST_DIV > 1) begin : g_c0_div
+			BUFGCE_DIV #(.BUFGCE_DIVIDE(CLK0_POST_DIV)) u_c0_div (.I(c0), .CE(1'b1), .CLR(1'b0), .O(outclk_0));
+		end else begin : g_c0_buf
+			BUFG u_c0 (.I(c0), .O(outclk_0));
+		end
+		if (CLK1_POST_DIV > 1) begin : g_c1_div
+			BUFGCE_DIV #(.BUFGCE_DIVIDE(CLK1_POST_DIV)) u_c1_div (.I(c1), .CE(1'b1), .CLR(1'b0), .O(outclk_1));
+		end else begin : g_c1_buf
+			BUFG u_c1 (.I(c1), .O(outclk_1));
+		end
+		if (CLK2_POST_DIV > 1) begin : g_c2_div
+			BUFGCE_DIV #(.BUFGCE_DIVIDE(CLK2_POST_DIV)) u_c2_div (.I(c2), .CE(1'b1), .CLR(1'b0), .O(outclk_2));
+		end else begin : g_c2_buf
+			BUFG u_c2 (.I(c2), .O(outclk_2));
+		end
+		if (CLK3_POST_DIV > 1) begin : g_c3_div
+			BUFGCE_DIV #(.BUFGCE_DIVIDE(CLK3_POST_DIV)) u_c3_div (.I(c3), .CE(1'b1), .CLR(1'b0), .O(outclk_3));
+		end else begin : g_c3_buf
+			BUFG u_c3 (.I(c3), .O(outclk_3));
+		end
+		if (CLK4_POST_DIV > 1) begin : g_c4_div
+			BUFGCE_DIV #(.BUFGCE_DIVIDE(CLK4_POST_DIV)) u_c4_div (.I(c4), .CE(1'b1), .CLR(1'b0), .O(outclk_4));
+		end else begin : g_c4_buf
+			BUFG u_c4 (.I(c4), .O(outclk_4));
+		end
+		if (CLK5_POST_DIV > 1) begin : g_c5_div
+			BUFGCE_DIV #(.BUFGCE_DIVIDE(CLK5_POST_DIV)) u_c5_div (.I(c5), .CE(1'b1), .CLR(1'b0), .O(outclk_5));
+		end else begin : g_c5_buf
+			BUFG u_c5 (.I(c5), .O(outclk_5));
+		end
+	endgenerate
 `endif
 endmodule
 
@@ -1006,7 +1050,7 @@ module ltc2308_tape #(
 	parameter int ADC_RATE = 120000,
 	parameter int CLK_RATE = 50000000
 ) (
-	input  wire       reset,
+	input  wire       reset = 1'b0,
 	input  wire       clk,
 	inout  wire [3:0] ADC_BUS,
 	output wire       dout,

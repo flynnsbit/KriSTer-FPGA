@@ -20,6 +20,29 @@ SYS_EXCLUDE_BASENAMES = {
 }
 SYS_EXCLUDE_PREFIXES = ("pll", "soc_system", "vip", "hdmi", "f2h_", "avalon_", "hps_io")
 
+SYS_ALWAYS_EXCLUDE = {
+    "sys_top.v", "sys_top.sv", "hps_io.sv", "hps_io.v", "build_id.v",
+    "pll.v", "pll_0002.v", "pll2.v", "pll2_0002.v", "pll_hdmi.v", "pll_hdmi_0002.v",
+    "pll_audio.v", "pll_audio_0002.v", "pll_cfg.v", "pll_cfg_0002.v",
+    "pll_hdmi_adj.vhd", "pll_q13.v", "pll_hdmi_q13.v", "pll_audio_q13.v",
+}
+
+def read_hdl_text(path):
+    """Read HDL file normalizing CRLF and sanitizing bare CR inside // comments (e.g. HD63701.v)."""
+    raw = open(path, "rb").read().decode("utf-8", errors="ignore")
+    raw = raw.replace("\r\n", "\n")
+    if "\r" in raw:
+        out_lines = []
+        for ln in raw.split("\n"):
+            if "\r" in ln:
+                cpos = ln.find("//")
+                if cpos >= 0:
+                    ln = ln[:cpos] + ln[cpos:].replace("\r", " ")
+                ln = ln.replace("\r", "\n")
+            out_lines.append(ln)
+        raw = "\n".join(out_lines)
+    return raw
+
 def find_qsf(repo_dir):
     qsfs = sorted(glob.glob(os.path.join(repo_dir, "*.qsf")))
     if not qsfs:
@@ -49,9 +72,11 @@ def parse_qsf_and_qip(qsf_path, repo_dir):
     def should_skip(abs_path):
         rel = os.path.relpath(abs_path, repo_dir).replace("\\", "/")
         bn = os.path.basename(abs_path).lower()
-        if bn in SYS_EXCLUDE_BASENAMES:
+        if bn in SYS_ALWAYS_EXCLUDE:
             return True
         if rel.startswith("sys/") or "/sys/" in rel:
+            if bn in SYS_EXCLUDE_BASENAMES:
+                return True
             for pref in SYS_EXCLUDE_PREFIXES:
                 if bn.startswith(pref):
                     return True
@@ -112,6 +137,9 @@ def parse_qsf_and_qip(qsf_path, repo_dir):
                 seen.add(target)
                 files.append((kind, target))
     visit(qsf_path, is_qip=False)
+    rtl_dir = os.path.join(repo_dir, "rtl")
+    if os.path.isdir(rtl_dir) and rtl_dir not in inc_dirs:
+        inc_dirs.append(rtl_dir)
     sys_dir = os.path.join(repo_dir, "sys")
     if os.path.isdir(sys_dir):
         if sys_dir not in inc_dirs:
@@ -130,12 +158,13 @@ def extract_pll_freqs(repo_dir):
         os.path.join(repo_dir, "sys", "pll_0002.v"),
         os.path.join(repo_dir, "pll_0002.v"),
         os.path.join(repo_dir, "rtl", "pll_0002.v"),
-    ] + glob.glob(os.path.join(repo_dir, "**", "pll*0002.v"), recursive=True)
+        os.path.join(repo_dir, "rtl", "pll", "pll_0002.v"),
+    ] + sorted(glob.glob(os.path.join(repo_dir, "**", "pll*0002.v"), recursive=True))
     freq_re = re.compile(r'output_clock_frequency(\d+)\s*\("([0-9.]+)\s*MHz"\)')
     freqs = {}
     for c in candidates:
         bn = os.path.basename(c).lower()
-        if "hdmi" in bn or "audio" in bn:
+        if "hdmi" in bn or "audio" in bn or bn.startswith("pll2"):
             continue
         if os.path.exists(c):
             txt = open(c, "r", errors="ignore").read()
@@ -163,28 +192,51 @@ def solve_mmcm(freqs, clkin_mhz=50.0):
             vco = pfd * mult_f
             if vco < 850.0 or vco > 1600.0:
                 continue
-            div0 = max(2.0, min(128.0, round((vco / f0) * 8.0) / 8.0))
-            err = abs((vco / div0) - f0) / f0
+            # Allow BUFGCE_DIV post-divider (1..8) for clocks below MMCM minimum (VCO/128)
+            p0 = 1
+            if vco / 128.0 > f0:
+                for cand_p in (2, 4, 5, 6, 8):
+                    if vco / (128.0 * cand_p) <= f0:
+                        p0 = cand_p
+                        break
+                else:
+                    p0 = 8
+            div0 = max(2.0, min(128.0, round((vco / (f0 * p0)) * 8.0) / 8.0))
+            err = abs((vco / (div0 * p0)) - f0) / f0
             divs = {0: div0}
+            post_divs = {0: p0}
             for idx in range(1, 6):
                 if idx in freqs:
                     fi = freqs[idx]
-                    di = max(1, min(128, int(round(vco / fi))))
+                    if vco / 128.0 <= fi:
+                        di = max(1, min(128, int(round(vco / fi))))
+                        pi = 1
+                    else:
+                        best_i = None
+                        for cand_p in (2, 4, 5, 6, 8):
+                            cand_d = max(1, min(128, int(round(vco / (fi * cand_p)))))
+                            e_i = abs((vco / (cand_d * cand_p)) - fi) / fi
+                            if best_i is None or e_i < best_i[0]:
+                                best_i = (e_i, cand_d, cand_p)
+                        _, di, pi = best_i
                     divs[idx] = di
-                    err += abs((vco / di) - fi) / fi
+                    post_divs[idx] = pi
+                    err += abs((vco / (di * pi)) - fi) / fi
                 else:
                     divs[idx] = max(1, min(128, int(round(vco / f0))))
+                    post_divs[idx] = 1
             if best is None or err < best[0]:
-                best = (err, d, mult_f, vco, divs)
+                best = (err, d, mult_f, vco, divs, post_divs)
                 if err < 1e-4:
                     break
         if best and best[0] < 1e-4:
             break
-    err, d, mult_f, vco, divs = best
-    return {"divclk": d, "mult_f": mult_f, "vco": vco, "divs": divs, "err_pct": err * 100.0}
+    err, d, mult_f, vco, divs, post_divs = best
+    return {"divclk": d, "mult_f": mult_f, "vco": vco, "divs": divs, "post_divs": post_divs, "err_pct": err * 100.0}
 
 def generate_pll_sv(sol, out_path):
     divs = sol["divs"]
+    pdivs = sol.get("post_divs", {i: 1 for i in range(6)})
     bt = "`"
     lines = [
         f"{bt}timescale 1ns / 1ps",
@@ -213,7 +265,13 @@ def generate_pll_sv(sol, out_path):
         f"\t\t.CLK2_DIVIDE     ({int(divs[2])}),",
         f"\t\t.CLK3_DIVIDE     ({int(divs[3])}),",
         f"\t\t.CLK4_DIVIDE     ({int(divs[4])}),",
-        f"\t\t.CLK5_DIVIDE     ({int(divs[5])})",
+        f"\t\t.CLK5_DIVIDE     ({int(divs[5])}),",
+        f"\t\t.CLK0_POST_DIV   ({int(pdivs[0])}),",
+        f"\t\t.CLK1_POST_DIV   ({int(pdivs[1])}),",
+        f"\t\t.CLK2_POST_DIV   ({int(pdivs[2])}),",
+        f"\t\t.CLK3_POST_DIV   ({int(pdivs[3])}),",
+        f"\t\t.CLK4_POST_DIV   ({int(pdivs[4])}),",
+        f"\t\t.CLK5_POST_DIV   ({int(pdivs[5])})",
         "\t) u_mmcm (",
         "\t\t.refclk(refclk), .rst(rst), .outclk_0(outclk_0), .outclk_1(outclk_1),",
         "\t\t.outclk_2(outclk_2), .outclk_3(outclk_3), .outclk_4(outclk_4), .outclk_5(outclk_5), .locked(locked)",
@@ -224,6 +282,10 @@ def generate_pll_sv(sol, out_path):
         "\tinput  wire        rst,",
         "\toutput wire        outclk_0,",
         "\toutput wire        outclk_1,",
+        "\toutput wire        outclk_2,",
+        "\toutput wire        outclk_3,",
+        "\toutput wire        outclk_4,",
+        "\toutput wire        outclk_5,",
         "\toutput wire        locked,",
         "\tinput  wire [63:0] reconfig_to_pll,",
         "\toutput wire [63:0] reconfig_from_pll",
@@ -241,7 +303,7 @@ def generate_pll_sv(sol, out_path):
         "\t\t.CLK5_DIVIDE     (27)",
         "\t) u_mmcm (",
         "\t\t.refclk(refclk), .rst(rst), .outclk_0(outclk_0), .outclk_1(outclk_1),",
-        "\t\t.outclk_2(), .outclk_3(), .outclk_4(), .outclk_5(), .locked(locked)",
+        "\t\t.outclk_2(outclk_2), .outclk_3(outclk_3), .outclk_4(outclk_4), .outclk_5(outclk_5), .locked(locked)",
         "\t);",
         "endmodule",
         "module pll_cfg (",
@@ -284,9 +346,269 @@ def convert_altsyncram_defparam(txt):
             txt = txt.replace(m.group(0), "// [kv260] defparam converted to #() above", 1)
     return txt
 
-def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
+def mif_to_mem(mif_path, mem_path):
+    """Convert Altera .mif to Vivado $readmemh-compatible .mem (1 hex word per line)."""
+    txt = open(mif_path, "r", errors="ignore").read()
+    txt = re.sub(r"--[^\n]*", "", txt)
+    txt = re.sub(r"%[^%]*%", "", txt)
+    dm = re.search(r"\bDEPTH\s*=\s*(\d+)", txt, re.I)
+    wm = re.search(r"\bWIDTH\s*=\s*(\d+)", txt, re.I)
+    if not dm or not wm:
+        return False
+    depth, width = int(dm.group(1)), int(wm.group(1))
+    ar_m = re.search(r"\bADDRESS_RADIX\s*=\s*(\w+)", txt, re.I)
+    dr_m = re.search(r"\bDATA_RADIX\s*=\s*(\w+)", txt, re.I)
+    rad_map = {"HEX": 16, "DEC": 10, "UNS": 10, "BIN": 2, "OCT": 8}
+    a_rad = rad_map.get((ar_m.group(1).upper() if ar_m else "HEX"), 16)
+    d_rad = rad_map.get((dr_m.group(1).upper() if dr_m else "HEX"), 16)
+    bm = re.search(r"\bCONTENT\s+BEGIN\b([\s\S]*?)\bEND\s*;", txt, re.I)
+    if not bm:
+        return False
+    mem = [0] * depth
+    mask = (1 << width) - 1
+    for stmt in bm.group(1).split(";"):
+        stmt = stmt.strip()
+        if not stmt or ":" not in stmt:
+            continue
+        lhs, rhs = stmt.split(":", 1)
+        lhs, rhs = lhs.strip(), rhs.strip()
+        vals = [int(tok, d_rad) & mask for tok in rhs.split() if tok]
+        if not vals:
+            continue
+        rm = re.match(r"^\[\s*([0-9A-Fa-f]+)\s*\.\.\s*([0-9A-Fa-f]+)\s*\]$", lhs)
+        if rm:
+            lo, hi = int(rm.group(1), a_rad), int(rm.group(2), a_rad)
+            for idx, addr in enumerate(range(lo, min(hi + 1, depth))):
+                mem[addr] = vals[idx % len(vals)]
+        else:
+            base = int(lhs, a_rad)
+            for off, val in enumerate(vals):
+                if base + off < depth:
+                    mem[base + off] = val
+    hex_w = max(1, (width + 3) // 4)
+    fmt = f"{{:0{hex_w}X}}\n"
+    with open(mem_path, "w") as fh:
+        for v in mem:
+            fh.write(fmt.format(v))
+    return True
+
+def rewrite_mif_and_mem_refs(txt, src_file, repo_dir, out_src_dir, mem_files):
+    """Convert .mif references to .mem in out_src_dir and stage $readmem files for Vivado."""
+    changed = False
+    search_roots = [os.path.dirname(src_file), repo_dir, os.path.join(repo_dir, "rtl")]
+    def find_asset(rel_name):
+        for root in search_roots:
+            cand = os.path.normpath(os.path.join(root, rel_name))
+            if os.path.isfile(cand):
+                return cand
+        # Fallback: search by basename under repo_dir (excluding sim/tb)
+        bn = os.path.basename(rel_name)
+        for root_d, _, fns in os.walk(repo_dir):
+            if "/sim" in root_d or "/tb" in root_d:
+                continue
+            if bn in fns:
+                return os.path.join(root_d, bn)
+        return None
+    # 1. Quartus (* ram_init_file = "foo.mif" *) reg [...] name[DEPTH];
+    rif_re = re.compile(
+        r'\(\*\s*ram_init_file\s*=\s*"([^"]+\.mif)"\s*\*\)\s*(reg\s+(?:\[[^\]]+\]\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\[[^\]]+\]\s*;)'
+    )
+    def _repl_rif(m):
+        nonlocal changed
+        mif_ref, decl, arr_name = m.group(1), m.group(2), m.group(3)
+        mif_abs = find_asset(mif_ref)
+        if not mif_abs:
+            return m.group(0)
+        mem_bn = os.path.splitext(os.path.basename(mif_abs))[0] + ".mem"
+        mem_dst = os.path.join(out_src_dir, mem_bn)
+        if not os.path.exists(mem_dst):
+            if not mif_to_mem(mif_abs, mem_dst):
+                return m.group(0)
+        if mem_dst not in mem_files:
+            mem_files.append(mem_dst)
+        changed = True
+        return f'{decl}\ninitial $readmemh("{mem_bn}", {arr_name});'
+    txt = rif_re.sub(_repl_rif, txt)
+    # 2. String literals ending in .mif (e.g. mem_init_file("kbd.mif"), INIT_FILE = "rtl/init/nvram_init.mif")
+    for mm in list(re.finditer(r'"([^"\n]+\.mif)"', txt)):
+        mif_ref = mm.group(1)
+        mif_abs = find_asset(mif_ref)
+        if not mif_abs:
+            continue
+        mem_bn = os.path.splitext(os.path.basename(mif_abs))[0] + ".mem"
+        mem_dst = os.path.join(out_src_dir, mem_bn)
+        if not os.path.exists(mem_dst):
+            if not mif_to_mem(mif_abs, mem_dst):
+                continue
+        if mem_dst not in mem_files:
+            mem_files.append(mem_dst)
+        txt = txt.replace(f'"{mif_ref}"', f'"{mem_bn}"')
+        changed = True
+    # 3. Stage $readmemh / $readmemb .mem / .hex assets into out_src_dir and normalize relative paths
+    for rm in list(re.finditer(r'\$readmem[hb]\s*\(\s*"([^"\n]+)"', txt)):
+        ref = rm.group(1)
+        if ref.endswith(".mem") and os.path.isfile(os.path.join(out_src_dir, ref)):
+            ap = os.path.join(out_src_dir, ref)
+            if ap not in mem_files:
+                mem_files.append(ap)
+            continue
+        asset_abs = find_asset(ref)
+        if not asset_abs:
+            continue
+        bn = os.path.basename(asset_abs)
+        dst = os.path.join(out_src_dir, bn)
+        if not os.path.exists(dst):
+            shutil.copy2(asset_abs, dst)
+        if dst not in mem_files:
+            mem_files.append(dst)
+        if ref != bn:
+            txt = txt.replace(f'"{ref}"', f'"{bn}"')
+            changed = True
+    return txt, changed
+
+def topo_sort_localparams(lp_lines):
+    """Order localparam statements so dependencies come before dependents (e.g. atarist hps_ext.v)."""
+    if len(lp_lines) <= 1:
+        return lp_lines
+    def _lp_names(line):
+        nc = re.sub(r"//.*", "", line)
+        m = re.match(r"^\s*localparam\s+(?:(?:integer|int|bit|logic|reg|signed|unsigned)\s+)*(?:\[[^\]]+\]\s*)*(.*);", nc)
+        if not m:
+            return set(), ""
+        names = set()
+        rhs_all = []
+        for part in m.group(1).split(","):
+            if "=" in part:
+                lhs, rhs = part.split("=", 1)
+                nm = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", lhs.strip())
+                if nm:
+                    names.add(nm.group(1))
+                rhs_all.append(rhs)
+        return names, " ".join(rhs_all)
+    items = [(ln, *_lp_names(ln)) for ln in lp_lines]
+    all_names = set().union(*(ns for _, ns, _ in items)) if items else set()
+    placed, remaining = [], list(items)
+    placed_names = set()
+    while remaining:
+        progressed = False
+        next_rem = []
+        for ln, ns, rhs in remaining:
+            deps = (set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", rhs)) & all_names) - ns
+            if deps.issubset(placed_names):
+                placed.append(ln)
+                placed_names |= ns
+                progressed = True
+            else:
+                next_rem.append((ln, ns, rhs))
+        if not progressed:
+            placed.extend(ln for ln, _, _ in next_rem)
+            break
+        remaining = next_rem
+    return placed
+
+def hoist_module_late_decls(body, promote_wires=True):
+    """Hoist late localparam, reg/logic, and wire declarations used before declaration inside a module body."""
+    proc_assigned = set()
+    if promote_wires:
+        for ln in body.splitlines():
+            s = re.sub(r"//.*", "", ln).strip()
+            if not s or s.startswith(("assign ", "wire ", "reg ", "logic ", "localparam ", "parameter ")):
+                continue
+            for am in re.finditer(r"(?:^|[;:\s])([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]+\]\s*)?(?:<=|=(?!=))", s):
+                proc_assigned.add(am.group(1))
+    hoisted_lp = []
+    hoisted_reg = []
+    hoisted_wire = []
+    new_lines = []
+    seen_text = ""
+    lp_re = re.compile(r"^\s*localparam\b.*;\s*(?://.*)?$")
+    reg_decl_re = re.compile(r"^\s*(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?)*)\s*;\s*(?://.*)?$")
+    wire_decl_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]+\])?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]+\])?)*)(\s*;\s*(?://.*)?)$")
+    wire_init_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?);\s*(?://.*)?$")
+    blk_depth = 0
+    gen_depth = 0
+    fn_depth = 0
+    ifdef_depth = 0
+    brace_depth = 0
+    changed = False
+    for ln in body.splitlines():
+        nc = re.sub(r"//.*", "", ln)
+        nc = re.sub(r"/\*.*?\*/", "", nc)
+        s_nc = nc.strip()
+        if re.match(r"^`(?:ifdef|ifndef)\b", s_nc):
+            ifdef_depth += 1
+        elif re.match(r"^`endif\b", s_nc):
+            ifdef_depth = max(0, ifdef_depth - 1)
+        n_beg = len(re.findall(r"\bbegin\b", nc))
+        n_end = len(re.findall(r"\bend\b", nc))
+        n_gen_b = len(re.findall(r"\bgenerate\b", nc))
+        n_gen_e = len(re.findall(r"\bendgenerate\b", nc))
+        n_fn_b = len(re.findall(r"\b(?:function|task)\b", nc))
+        n_fn_e = len(re.findall(r"\b(?:endfunction|endtask)\b", nc))
+        n_lb = nc.count("{")
+        n_rb = nc.count("}")
+        at_top = (blk_depth == 0 and gen_depth == 0 and fn_depth == 0 and ifdef_depth == 0 and brace_depth == 0)
+        wm = wire_decl_re.match(ln)
+        if wm and promote_wires:
+            wnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", w.strip()).group(1) for w in wm.group(3).split(",") if re.match(r"([A-Za-z_][A-Za-z0-9_]*)", w.strip())]
+            if any(w in proc_assigned for w in wnames):
+                ln = wm.group(1) + "logic" + wm.group(2) + wm.group(3) + wm.group(4)
+                changed = True
+                wm = None
+        if at_top and lp_re.match(ln) and "`" not in nc:
+            hoisted_lp.append(ln.strip())
+            changed = True
+            continue
+        if at_top and "`" not in nc:
+            rm = reg_decl_re.match(ln)
+            if rm:
+                rnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip()).group(1) for p in rm.group(1).split(",") if re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip())]
+                if any(re.search(r"\b" + re.escape(rn) + r"\b", seen_text) for rn in rnames):
+                    hoisted_reg.append(ln.strip())
+                    changed = True
+                    continue
+            if wm:
+                wnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", w.strip()).group(1) for w in wm.group(3).split(",") if re.match(r"([A-Za-z_][A-Za-z0-9_]*)", w.strip())]
+                if any(re.search(r"\b" + re.escape(wn) + r"\b", seen_text) for wn in wnames):
+                    hoisted_wire.append(ln.strip())
+                    changed = True
+                    continue
+            wim = wire_init_re.match(ln)
+            if wim:
+                wn = wim.group(3)
+                if re.search(r"\b" + re.escape(wn) + r"\b", seen_text):
+                    hoisted_wire.append(f"wire{wim.group(2)}{wn};")
+                    ln = f"{wim.group(1)}assign {wn} = {wim.group(4)};"
+                    changed = True
+        new_lines.append(ln)
+        seen_text += "\n" + nc
+        blk_depth = max(0, blk_depth + n_beg - n_end)
+        gen_depth = max(0, gen_depth + n_gen_b - n_gen_e)
+        fn_depth = max(0, fn_depth + n_fn_b - n_fn_e)
+        brace_depth = max(0, brace_depth + n_lb - n_rb)
+    hoisted_lp = topo_sort_localparams(hoisted_lp)
+    hoisted = hoisted_lp + hoisted_reg + hoisted_wire
+    if not hoisted and not changed:
+        return body, False
+    # Insert hoisted decls after any top-level parameter declarations so widths/values resolve
+    insert_at = 0
+    for idx_l, ln in enumerate(new_lines):
+        s_l = re.sub(r"//.*", "", ln).strip()
+        if re.match(r"^parameter\b", s_l):
+            insert_at = idx_l + 1
+        elif s_l and not s_l.startswith(("`", "import ", "//", "/*")):
+            if idx_l > 40:
+                break
+    if hoisted:
+        hdr_lines = ["// Auto-hoisted late localparam/reg/wire decls for Vivado SV"] + hoisted
+        new_lines = new_lines[:insert_at] + hdr_lines + new_lines[insert_at:]
+    return "\n".join(new_lines), True
+
+def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, mem_files=None):
+    if mem_files is None:
+        mem_files = []
     bt = "`"
-    txt = open(emu_path, "r", errors="ignore").read()
+    txt = read_hdl_text(emu_path)
     inc_m = re.search(bt + r'include\s+"([^"]*emu_ports\.vh)"', txt)
     if inc_m:
         vh_path = os.path.join(repo_dir, inc_m.group(1))
@@ -332,62 +654,26 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
                 _decls.append(f"wire {_sig} = 1'b0;")
         if _decls:
             patched = re.sub(r"^([ \t]*(?:arcade_video|screen_rotate)\b)", "\n".join(_decls) + "\n\\1", patched, count=1, flags=re.M)
-    # Hoist Quartus-style late localparam/reg declarations & promote procedurally-assigned wires to logic
+    # Hoist Quartus-style late localparam/reg/wire declarations & promote procedurally-assigned wires to logic
     body_start = mod_m.end(3) + (len(injected) - len(port_body))
     em_end = re.search(r"\bendmodule\b", patched[body_start:])
     body_end = (body_start + em_end.start()) if em_end else len(patched)
     body = patched[body_start:body_end]
-    # Find identifiers procedurally assigned inside module emu (not via continuous assign)
-    proc_assigned = set()
-    for ln in body.splitlines():
-        s = re.sub(r"//.*", "", ln).strip()
-        if not s or s.startswith(("assign ", "wire ", "reg ", "logic ", "localparam ", "parameter ")):
-            continue
-        for am in re.finditer(r"(?:^|[;:\s])([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]+\]\s*)?(?:<=|=(?!=))", s):
-            proc_assigned.add(am.group(1))
-    hoisted_lp = []
-    hoisted_reg = []
-    new_lines = []
-    seen_text = ""
-    lp_re = re.compile(r"^\s*localparam\b.*;\s*(?://.*)?$")
-    reg_decl_re = re.compile(r"^\s*(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?)*)\s*;\s*(?://.*)?$")
-    wire_decl_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)(\s*;\s*(?://.*)?)$")
-    blk_depth = 0
-    ifdef_depth = 0
-    wire_promoted = False
-    for ln in body.splitlines():
-        nc = re.sub(r"//.*", "", ln)
-        s_nc = nc.strip()
-        if re.match(r"^`(?:ifdef|ifndef)\b", s_nc):
-            ifdef_depth += 1
-        elif re.match(r"^`endif\b", s_nc):
-            ifdef_depth = max(0, ifdef_depth - 1)
-        n_beg = len(re.findall(r"\bbegin\b", nc))
-        n_end = len(re.findall(r"\bend\b", nc))
-        wm = wire_decl_re.match(ln)
-        if wm:
-            wnames = [w.strip() for w in wm.group(3).split(",")]
-            if any(w in proc_assigned for w in wnames):
-                ln = wm.group(1) + "logic" + wm.group(2) + wm.group(3) + wm.group(4)
-                wire_promoted = True
-        if lp_re.match(ln) and ifdef_depth == 0:
-            hoisted_lp.append(ln.strip())
-            continue
-        rm = reg_decl_re.match(ln) if blk_depth == 0 else None
-        if rm:
-            rnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip()).group(1) for p in rm.group(1).split(",") if re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip())]
-            if any(re.search(r"\b" + re.escape(rn) + r"\b", seen_text) for rn in rnames):
-                hoisted_reg.append(ln.strip())
-                continue
-        new_lines.append(ln)
-        seen_text += "\n" + ln
-        blk_depth = max(0, blk_depth + n_beg - n_end)
-    hoisted = hoisted_lp + hoisted_reg
-    if hoisted or wire_promoted:
-        hdr = ("\n// Auto-hoisted late localparam/reg decls for Vivado SV\n" + "\n".join(hoisted) + "\n") if hoisted else "\n"
-        patched = patched[:body_start] + hdr + "\n".join(new_lines) + patched[body_end:]
+    new_body, _hoist_ch = hoist_module_late_decls(body, promote_wires=True)
+    if _hoist_ch:
+        patched = patched[:body_start] + "\n" + new_body + "\n" + patched[body_end:]
+    # amiga: avoid 46-bit concat on inout [48:0] HPS_BUS
+    if ".HPS_BUS({HPS_BUS[45:42],ce_pix,HPS_BUS[40:0]})" in patched:
+        patched = patched.replace(".HPS_BUS({HPS_BUS[45:42],ce_pix,HPS_BUS[40:0]})", ".HPS_BUS(HPS_BUS)")
+    # ao486: strip floating SDRAM 'Z tie-off when GUS/system drives SDRAM_*
+    if "assign {SDRAM_A, SDRAM_BA, SDRAM_DQ, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;" in patched and ".SDRAM_DQ" in patched:
+        patched = patched.replace(
+            "assign {SDRAM_A, SDRAM_BA, SDRAM_DQ, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;",
+            "// [kv260] removed 'Z tie-off: SDRAM_* driven by GUS/system"
+        )
     # Promote any procedurally-assigned emu output ports (e.g., c64 UART_TXD/RTS/DTR) from implicit wire to output logic
     patched, _ = patch_upstream_sv(patched, False)
+    patched, _ = rewrite_mif_and_mem_refs(patched, emu_path, repo_dir, out_dir, mem_files)
     # bbcmicro: procedural assignment to wire arrays sd_buff_din/sd_lba -> reg + continuous assign
     if "sd_buff_din[1] <= fd_sd_buff_din;" in patched and "fd_sd_buff_din_r" not in patched:
         patched = re.sub(
@@ -428,7 +714,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
     if has_sdram_phy:
         for p, sn in [("SDRAM_CLK","phy_sdram_clk"),("SDRAM_CKE","phy_sdram_cke"),("SDRAM_A","phy_sdram_a"),("SDRAM_BA","phy_sdram_ba"),("SDRAM_DQ","phy_sdram_dq"),("SDRAM_DQML","phy_sdram_dqml"),("SDRAM_DQMH","phy_sdram_dqmh"),("SDRAM_nCS","phy_sdram_ncs"),("SDRAM_nCAS","phy_sdram_ncas"),("SDRAM_nRAS","phy_sdram_nras"),("SDRAM_nWE","phy_sdram_nwe")]:
             if p in port_names: conns.append(f"\t\t.{p}({sn})")
-    for opt_in, val in [("UART_RXD","1'b1"),("UART_CTS","1'b0"),("UART_DSR","1'b0"),("OSD_STATUS","1'b0"),("USER_IN","7'd0"),("CLK_AUDIO","CLK_50M"),("AUDIO_IN","1'b0"),("TAPE_IN","1'b0"),("ADC_BUS","4'd0"),("SD_MISO","1'b1"),("SD_CD","1'b1")]:
+    for opt_in, val in [("UART_RXD","1'b1"),("UART_CTS","1'b0"),("UART_DSR","1'b0"),("OSD_STATUS","1'b0"),("USER_IN","7'd0"),("CLK_AUDIO","CLK_50M"),("AUDIO_IN","1'b0"),("TAPE_IN","1'b0"),("ADC_BUS","emu_adc_bus"),("SD_MISO","1'b1"),("SD_CD","1'b1")]:
         if opt_in in port_names: conns.append(f"\t\t.{opt_in}({val})")
     if has_sdram_phy:
         sdram_block = """
@@ -468,6 +754,7 @@ module kv260_core_emu_adapter (
 	input wire SDRAM_READY, input wire SDRAM_ACK, output wire [31:0] DIAG_OUT
 );
 	wire [{hps_w-1}:0] emu_hps_bus = HPS_BUS[{hps_w-1}:0];
+	wire [3:0] emu_adc_bus = 4'd0;
 	wire [{arx_w-1}:0] emu_arx; wire [{ary_w-1}:0] emu_ary;
 	{arx_assign}
 	{ary_assign}
@@ -485,7 +772,9 @@ endmodule
     open(adapter_out, "w").write(adapter_sv)
     return emu_out, adapter_out, n_sub
 
-def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files, inc_dirs, macros, jobs):
+def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files, inc_dirs, macros, jobs, mem_files=None):
+    if mem_files is None:
+        mem_files = []
     proj_name = f"mister_{core_id}_kv260"
     kv_rtl = [
         f"{dirtfox_dir}/rtl/kv260_clk_rst.sv",
@@ -507,8 +796,9 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
         f"{dirtfox_dir}/rtl/kv260_sys/kv260_template_bd_top.sv",
         f"{dirtfox_dir}/rtl/kv260_sys/kv260_template_bd_wrapper.v",
     ]
-    # Auto-add local include files recursively (fixes apple2, ao486 autogen/defines.v, atarist HD63701_defs.i)
+    # Auto-add local include files recursively (fixes apple2, ao486 autogen/defines.v, atarist HD63701_defs.i, bbcmicro gen_flag_v3.v)
     extra_vh = []
+    include_only_paths = []
     seen_all = set(os.path.abspath(f[1] if isinstance(f, tuple) else f) for f in rtl_files)
     worklist = list(rtl_files) + [("SYSTEMVERILOG", f"{out_src_dir}/emu_patched.sv")]
     scanned_inc = set()
@@ -530,8 +820,9 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
                     ap = os.path.abspath(cp)
                     if os.path.exists(ap) and ap not in seen_all:
                         seen_all.add(ap)
-                        new_item = ('VERILOG_FILE', ap) if isinstance(item, tuple) else ap
+                        new_item = ('VERILOG_HEADER', ap) if isinstance(item, tuple) else ap
                         extra_vh.append(new_item)
+                        include_only_paths.append(ap)
                         worklist.append(new_item)
                         break
     # Auto-add sys/sd_card.sv if core instantiates sd_card (fixes zxspectrum)
@@ -544,55 +835,88 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
                 extra_vh.append(("SYSTEMVERILOG", _sdc))
                 break
     rtl_files = extra_vh + list(rtl_files)
-    # Extract file-scope typedef enum blocks preceding 'module' into global include (fixes atari7800 detect2600/cart2600)
+    # Mark any .v/.sv file without a module/package/interface/primitive decl as Verilog Header (fixes ao486 autogen/*.v, defines.v)
+    include_only_set = set(os.path.abspath(p) for p in include_only_paths)
+    for kind, fp in rtl_files:
+        ap = os.path.abspath(fp)
+        if ap in include_only_set:
+            continue
+        if fp.endswith((".v", ".sv", ".vh", ".svh", ".inc", ".i")) and os.path.exists(fp):
+            ft_nc = re.sub(r"//.*", "", open(fp, "r", errors="ignore").read())
+            ft_nc = re.sub(r"/\*.*?\*/", "", ft_nc, flags=re.S)
+            if not re.search(r"\b(?:module|macromodule|package|interface|primitive)\b", ft_nc):
+                include_only_paths.append(ap)
+                include_only_set.add(ap)
+    # Extract file-scope typedef enum/struct and file-scope parameter blocks preceding module/interface/package into kv260_unit_pkg.sv
+    # (fixes atari7800, msx package.sv $unit enums & msx_config.sv CONF_STR_*, atarist stBlitter.sv blt_clks struct)
     unit_typedefs = []
-    td_re = re.compile(r"(typedef\s+enum\b[\s\S]*?\}\s*[A-Za-z_][A-Za-z0-9_]*\s*;)", re.M)
+    td_re = re.compile(r'((?:typedef\s+(?:enum|struct(?:\s+packed)?)\b[\s\S]*?\}\s*[A-Za-z_][A-Za-z0-9_]*\s*;)|(?:^\s*parameter\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:[^";]|"[^"]*")*;))', re.M)
+    top_decl_re = re.compile(r"^\s*(?:module|interface|package)\s+", re.M)
     new_rtl_files = []
     for kind, fp in rtl_files:
-        if fp.endswith(".sv"):
+        if fp.endswith(".sv") and os.path.abspath(fp) not in include_only_set:
             with open(fp, "r", errors="ignore") as f:
                 svt = f.read()
-            mod_pos = svt.find("module ")
-            if mod_pos > 0 and ("package " not in svt[:mod_pos]):
-                head = svt[:mod_pos]
+            tm = top_decl_re.search(svt)
+            if tm and tm.start() > 0:
+                head = svt[:tm.start()]
                 tds = list(td_re.finditer(head))
                 if tds:
                     for td in tds:
-                        unit_typedefs.append(td.group(1))
-                    new_head = td_re.sub("// [kv260] moved to unit_typedefs.svh", head)
+                        item_s = td.group(1).strip()
+                        if item_s.startswith("parameter "):
+                            item_s = "localparam " + item_s[len("parameter "):]
+                        unit_typedefs.append(item_s)
+                    new_head = td_re.sub("// [kv260] moved to kv260_unit_pkg", head)
+                    rest = svt[tm.start():]
+                    if "package MSX;" in rest and "import kv260_unit_pkg::*;" not in rest:
+                        rest = rest.replace("package MSX;", "package MSX;\n    import kv260_unit_pkg::*;", 1)
                     pf = os.path.join(out_src_dir, f"td_{os.path.basename(fp)}")
                     with open(pf, "w") as f:
-                        f.write(new_head + svt[mod_pos:])
+                        f.write(new_head + rest)
                     new_rtl_files.append((kind, pf))
                     continue
         new_rtl_files.append((kind, fp))
     rtl_files = new_rtl_files
+    unit_pkg_files = []
     if unit_typedefs:
         dedup_td, seen_td = [], set()
         for td_s in unit_typedefs:
-            nm = re.search(r"\}\s*([A-Za-z_][A-Za-z0-9_]*)\s*;", td_s)
+            nm = re.search(r"\}\s*([A-Za-z_][A-Za-z0-9_]*)\s*;", td_s) or re.match(r"localparam\s+([A-Za-z_][A-Za-z0-9_]*)\b", td_s)
             key = nm.group(1) if nm else td_s
             if key not in seen_td:
                 seen_td.add(key)
                 dedup_td.append(td_s)
-        td_path = os.path.join(out_src_dir, "unit_typedefs.svh")
-        _bt = chr(96)
-        with open(td_path, "w") as f:
-            f.write(_bt + "ifndef KV260_UNIT_TYPEDEFS_SVH\n" + _bt + "define KV260_UNIT_TYPEDEFS_SVH\n" + "\n".join(dedup_td) + "\n" + _bt + "endif\n")
+        pkg_path = os.path.join(out_src_dir, "kv260_unit_pkg.sv")
+        with open(pkg_path, "w") as f:
+            f.write("package kv260_unit_pkg;\n" + "\n".join(dedup_td) + "\nendpackage\n")
+        unit_pkg_files = [pkg_path]
+        # Import kv260_unit_pkg in emu_patched.sv and all non-package .sv files
+        if os.path.exists(_emu_p):
+            et = open(_emu_p, "r", errors="ignore").read()
+            if "import kv260_unit_pkg::*;" not in et:
+                et = re.sub(r"^([ \t]*module\s+emu\b)", "import kv260_unit_pkg::*;\n\\1", et, count=1, flags=re.M)
+                open(_emu_p, "w").write(et)
         inc_rtl = []
         for idx_f, (kind, fp) in enumerate(rtl_files):
-            if fp.endswith(".sv"):
+            if fp.endswith(".sv") and os.path.abspath(fp) not in include_only_set:
                 svt = open(fp, "r", errors="ignore").read()
-                if "unit_typedefs.svh" not in svt:
-                    pf = os.path.join(out_src_dir, f"tdi{idx_f}_{os.path.basename(fp)}")
-                    open(pf, "w").write(_bt + 'include "unit_typedefs.svh"\n' + svt)
-                    inc_rtl.append((kind, pf))
-                    continue
+                if "import kv260_unit_pkg::*;" not in svt:
+                    # Inject before first module or interface (not before standalone package files)
+                    svt2, n_imp = re.subn(r"^([ \t]*(?:module|interface)\b)", "import kv260_unit_pkg::*;\n\\1", svt, count=1, flags=re.M)
+                    if n_imp > 0:
+                        pf = os.path.join(out_src_dir, f"tdi{idx_f}_{os.path.basename(fp)}")
+                        open(pf, "w").write(svt2)
+                        inc_rtl.append((kind, pf))
+                        continue
             inc_rtl.append((kind, fp))
-        rtl_files = [("SV", td_path)] + inc_rtl
+        rtl_files = inc_rtl
 
-    all_files = kv_rtl + [fp for _, fp in rtl_files]
+    # Put kv260_unit_pkg.sv before emu_patched.sv so package imports resolve in compile order
+    emu_idx = next((i for i, p in enumerate(kv_rtl) if p.endswith("emu_patched.sv")), len(kv_rtl))
+    all_files = kv_rtl[:emu_idx] + unit_pkg_files + kv_rtl[emu_idx:] + [fp for _, fp in rtl_files] + list(mem_files)
     files_tcl = " \\\n  ".join([f'"{p}"' for p in all_files])
+    vh_tcl = "\n".join([f'catch {{ set_property file_type {{Verilog Header}} [get_files -quiet "{p}"] }}' for p in include_only_paths])
     inc_tcl = " ".join([f'"{d}"' for d in ([out_src_dir] + inc_dirs)])
     macro_list = [m for m in macros if m and ("=" in m or m.isidentifier())]
     macro_tcl = f"set_property verilog_define [list {' '.join(macro_list)}] [current_fileset]" if macro_list else ""
@@ -608,6 +932,7 @@ set rtl_files [list \\
   {files_tcl} \\
 ]
 add_files -norecurse $rtl_files
+{vh_tcl}
 foreach f [get_files -filter {{FILE_TYPE == Verilog && NAME !~ *bd_wrapper.v}}] {{
   set fh [open $f r]; set ftxt [read $fh]; close $fh
   regsub -all -line {{//.*$}} $ftxt "" ftxt_nc
@@ -616,7 +941,8 @@ foreach f [get_files -filter {{FILE_TYPE == Verilog && NAME !~ *bd_wrapper.v}}] 
   }}
 }}
 catch {{ set_property library altera_mf [get_files *altera_mf_components.vhd] }}
-catch {{ set_property is_global_include true [get_files *unit_typedefs.svh] }}
+catch {{ set_property file_type {{VHDL 2008}} [get_files -quiet *bram.vhd] }}
+catch {{ set_property file_type {{Memory Initialization Files}} [get_files -quiet *.hex] }}
 set_property include_dirs [list {inc_tcl}] [current_fileset]
 {macro_tcl}
 add_files -fileset constrs_1 -norecurse "{dirtfox_dir}/vivado/kv260_template.xdc"
@@ -676,10 +1002,7 @@ add_files -norecurse $build_dir/$proj_name.gen/sources_1/bd/{proj_name}_bd/hdl/{
 set_property top {proj_name}_bd_wrapper [current_fileset]
 set xdc_clk "$build_dir/core_async_clks.xdc"
 set xfh [open $xdc_clk w]
-puts $xfh {{set_clock_groups -asynchronous -group [get_clocks -of_objects [get_pins -hier *u_clk_rst/u_mmcm/CLKOUT0]] -group [get_clocks -of_objects [get_pins -hier *u_clk_rst/u_mmcm_dp/CLKOUT0]]}}
-puts $xfh {{set core_clks [get_clocks -quiet -of_objects [get_pins -quiet -hier *u_core_emu*/u_mmcm/CLKOUT*]]}}
-puts $xfh {{if {{[llength $core_clks] > 0}} {{ set_clock_groups -asynchronous -group [get_clocks -of_objects [get_pins -hier *u_clk_rst/u_mmcm/CLKOUT0]] -group $core_clks }}}}
-puts $xfh {{if {{[llength $core_clks] > 0}} {{ set_clock_groups -asynchronous -group [get_clocks -of_objects [get_pins -hier *u_clk_rst/u_mmcm_dp/CLKOUT0]] -group $core_clks }}}}
+puts $xfh {{set_clock_groups -asynchronous -group [get_clocks -quiet -of_objects [get_pins -quiet -hier -filter {{NAME =~ *u_clk/u_mmcm/CLKOUT0}}]] -group [get_clocks -quiet -include_generated_clocks -of_objects [get_pins -quiet -hier -filter {{NAME =~ *u_clk/u_mmcm_dp/CLKOUT0}}]] -group [get_clocks -quiet -include_generated_clocks -of_objects [get_pins -quiet -hier -filter {{NAME =~ *u_core_emu*/u_mmcm/CLKOUT*}}]]}}
 close $xfh
 add_files -fileset constrs_1 -norecurse $xdc_clk
 launch_runs synth_1 -jobs {jobs}
@@ -740,6 +1063,11 @@ enabled=1
 def patch_upstream_sv(vtxt, is_v):
     vnew = vtxt
     changed = False
+    if "defparam" in vnew:
+        vconv = convert_altsyncram_defparam(vnew)
+        if vconv != vnew:
+            vnew = vconv
+            changed = True
     nettype_re = re.compile(r"^(\s*)`default_nettype\s+none\b", re.M)
     if nettype_re.search(vnew):
         vnew = nettype_re.sub(r"\1// default_nettype none (disabled for Vivado)", vnew)
@@ -785,8 +1113,9 @@ def patch_upstream_sv(vtxt, is_v):
             and "import regs_savestates" not in vnew and "regs_savestates::" not in vnew):
         vnew = re.sub(r"^(\s*module\s+)", r"import regs_savestates::*;\n\1", vnew, count=1, flags=re.M)
         changed = True
-    # frogger: procedural assignment to inout SDRAM_DQ -> internal reg + continuous assign
+    # frogger/msx/ao486: procedural assignment to inout SDRAM_DQ -> internal reg + continuous assign (and strip inout reg)
     if re.search(r"\binout\b[^;\n]*\bSDRAM_DQ\b", vnew) and re.search(r"\bSDRAM_DQ\s*(?:\}\s*)?<=", vnew):
+        vnew = re.sub(r"(\binout\s+)reg(\s+(?:\[[^\]]+\]\s*)?SDRAM_DQ\b)", r"\1\2", vnew)
         mod_hdr = re.search(r"\bmodule\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:#\s*\([^;]*?\))?\s*\([^;]*?\)\s*;", vnew, re.S)
         if mod_hdr:
             ins = "\nreg [15:0] kv260_sdram_dq_out;\nreg kv260_sdram_dq_oe;\nassign SDRAM_DQ = kv260_sdram_dq_oe ? kv260_sdram_dq_out : 16'hZZZZ;\n"
@@ -869,11 +1198,11 @@ def patch_upstream_sv(vtxt, is_v):
     if "reg  [7:0] spt_addr;" in vnew and "if(EDSK) begin" in vnew:
         vnew = vnew.replace("\t\treg  [7:0] spt_addr;\n", "", 1).replace("generate\n\tif(EDSK) begin", "reg [7:0] spt_addr;\ngenerate\n\tif(EDSK) begin", 1)
         changed = True
-    # c64 rtl/sdram.v: inout reg [15:0] sd_data procedural assignment not permitted in Vivado
-    if "inout  reg [15:0]\tsd_data," in vnew and "sd_data <= 16'bZ;" in vnew:
-        vnew = vnew.replace("inout  reg [15:0]\tsd_data,", "inout  [15:0]\tsd_data,")
-        vnew = vnew.replace("always @(posedge clk) begin", "reg [15:0] sd_data_out = 16'bZ;\nassign sd_data = sd_data_out;\nalways @(posedge clk) begin", 1)
-        vnew = vnew.replace("sd_data <=", "sd_data_out <=")
+    # c64 & atarist rtl/sdram.v: inout reg [15:0] sd_data procedural assignment not permitted in Vivado
+    if re.search(r"\binout\s+reg\s+\[15:0\]\s*sd_data\b", vnew) and re.search(r"\bsd_data\s*<=\s*16'[bBhH][zZ_]+\s*;", vnew):
+        vnew = re.sub(r"(\binout\s+)reg(\s+\[15:0\]\s*sd_data\b)", r"\1\2", vnew)
+        vnew = re.sub(r"(always\s*@\(\s*posedge\s+clk[A-Za-z0-9_]*)", "reg [15:0] sd_data_out = 16'hZZZZ;\nassign sd_data = sd_data_out;\n\\1", vnew, count=1)
+        vnew = re.sub(r"\bsd_data\s*<=", "sd_data_out <=", vnew)
         changed = True
     # snes main.v: SNI_JOY driven by output port connection -> output wire, not output reg
     if "output reg [63:0] SNI_JOY," in vnew:
@@ -901,16 +1230,112 @@ def patch_upstream_sv(vtxt, is_v):
             vnew2 = vnew2.replace("output logic phase_valid", "output logic phase_valid = 1'b0", 1)
             vnew = vnew2
             changed = True
-    # msx rtl/package.sv: package MSX cannot reference $unit::device_t / DEV_* in IEEE 1800-2017 Vivado SV
-    if "package MSX;" in vnew and "function automatic logic [2:0] dev_slots(input device_t d);" in vnew:
+    # msx/general SV: initial + always_ff triggers Vivado single-driver error (Synth 8-9084 / 8-6859) -> plain always
+    if re.search(r"\binitial\b", vnew) and re.search(r"\balways_ff\b", vnew) and "module cpu_phase_controller" not in vnew:
+        vnew = re.sub(r"\balways_ff\b", "always", vnew)
+        changed = True
+    # amiga akiko_nvram.v: untyped parameter INIT_FILE passed to VHDL string generic -> parameter string
+    if "module akiko_nvram" in vnew and "parameter INIT_FILE =" in vnew:
+        vnew = vnew.replace("parameter INIT_FILE =", "parameter string INIT_FILE =")
+        changed = True
+    # ao486 cdda.v: redundant reg init + initial block on filled_cnt
+    if "reg [BUFFER_WIDTH:0] filled_cnt = 0;" in vnew and "initial filled_cnt = 0;" in vnew:
+        vnew = vnew.replace("initial filled_cnt = 0;", "// [kv260] redundant initial removed")
+        changed = True
+    # atarist linedoubler.v / latch.v / register.v / fdc1772.sv: body parameters referenced in ANSI port list
+    if "module linedoubler" in vnew and "parameter COLOR_DEPTH = 4;" in vnew:
+        vnew = vnew.replace("module linedoubler\n(", "module linedoubler #(\n\tparameter HCNT_WIDTH = 10,\n\tparameter COLOR_DEPTH = 4\n) (", 1)
+        vnew = vnew.replace("parameter HCNT_WIDTH  = 10;", "// [kv260] hoisted HCNT_WIDTH")
+        vnew = vnew.replace("parameter COLOR_DEPTH = 4;", "// [kv260] hoisted COLOR_DEPTH")
+        changed = True
+    for _mname in ("stlatch", "register"):
+        if f"module {_mname} (" in vnew and "parameter WIDTH = 1;" in vnew:
+            vnew = vnew.replace(f"module {_mname} (", f"module {_mname} #(parameter WIDTH = 1) (", 1)
+            vnew = vnew.replace("parameter WIDTH = 1;", "// [kv260] hoisted WIDTH")
+            changed = True
+    if "module fdc1772 (" in vnew and "localparam W    = FD_NUM - 1;" in vnew:
         vnew = vnew.replace(
-            "function automatic logic [2:0] dev_slots(input device_t d);",
-            "function automatic logic [2:0] dev_slots(input logic [4:0] d);\n"
-            "        localparam logic [4:0] DEV_OPLL = 5'd1, DEV_SCC = 5'd2, DEV_WD2793 = 5'd3, DEV_MSX2_RAM = 5'd4,\n"
-            "            DEV_LATCH_PORT = 5'd5, DEV_PSG = 5'd11, DEV_RESET_STATUS = 5'd13, DEV_TC8566AF = 5'd14,\n"
-            "            DEV_OPM = 5'd15, DEV_DAC = 5'd17, DEV_OPL4 = 5'd22;"
+            "module fdc1772 (",
+            "module fdc1772 #(\n"
+            "\tparameter CLK_EN = 16'd8000,\n"
+            "\tparameter CLKCPU_KHZ = 32000,\n"
+            "\tparameter FD_NUM = 2,\n"
+            "\tparameter MODEL = 2,\n"
+            "\tparameter EXT_MOTOR = 1'b0,\n"
+            "\tparameter INVERT_HEAD_RA = 1'b0,\n"
+            "\tparameter IMG_TYPE = 0\n"
+            ") (",
+            1
+        )
+        vnew = re.sub(r"\[W:0\]", "[FD_NUM-1:0]", vnew)
+        vnew = re.sub(r"^\s*parameter\s+(?:CLK_EN|CLKCPU_KHZ|FD_NUM|MODEL|EXT_MOTOR|INVERT_HEAD_RA|IMG_TYPE)\s*=.*;\s*(?://.*)?$", "// [kv260] hoisted param", vnew, flags=re.M)
+        changed = True
+    # atarist fdc1772_dpram: packed 2D array written by 2 always blocks fails Vivado TDP BRAM inference (8192x DRC MDRV-1)
+    if "module fdc1772_dpram" in vnew and "logic [1:0][7:0] ram" in vnew:
+        vnew = re.sub(
+            r"module\s+fdc1772_dpram\b[\s\S]*?endmodule",
+            """module fdc1772_dpram #(parameter ADDRWIDTH=9)
+(
+	input                  clock,
+	input  [ADDRWIDTH-2:0] address_a,
+	input           [15:0] data_a,
+	input                  wren_a,
+	output          [15:0] q_a,
+	input  [ADDRWIDTH-1:0] address_b,
+	input            [7:0] data_b,
+	input                  wren_b,
+	output           [7:0] q_b
+);
+	wire [7:0] qa_lo, qa_hi, qb_lo, qb_hi;
+	reg        qb_sel;
+	always @(posedge clock) qb_sel <= address_b[0];
+	altsyncram #(
+		.operation_mode("BIDIR_DUAL_PORT"), .width_a(8), .widthad_a(ADDRWIDTH-1),
+		.width_b(8), .widthad_b(ADDRWIDTH-1), .address_reg_b("CLOCK0"),
+		.outdata_reg_a("UNREGISTERED"), .outdata_reg_b("UNREGISTERED")
+	) u_lo (
+		.clock0(clock), .clock1(clock), .clocken0(1'b1), .clocken1(1'b1), .clocken2(1'b1), .clocken3(1'b1),
+		.aclr0(1'b0), .aclr1(1'b0), .addressstall_a(1'b0), .addressstall_b(1'b0),
+		.byteena_a(1'b1), .byteena_b(1'b1), .rden_a(1'b1), .rden_b(1'b1), .eccstatus(),
+		.address_a(address_a), .data_a(data_a[7:0]), .wren_a(wren_a), .q_a(qa_lo),
+		.address_b(address_b[ADDRWIDTH-1:1]), .data_b(data_b), .wren_b(wren_b & ~address_b[0]), .q_b(qb_lo)
+	);
+	altsyncram #(
+		.operation_mode("BIDIR_DUAL_PORT"), .width_a(8), .widthad_a(ADDRWIDTH-1),
+		.width_b(8), .widthad_b(ADDRWIDTH-1), .address_reg_b("CLOCK0"),
+		.outdata_reg_a("UNREGISTERED"), .outdata_reg_b("UNREGISTERED")
+	) u_hi (
+		.clock0(clock), .clock1(clock), .clocken0(1'b1), .clocken1(1'b1), .clocken2(1'b1), .clocken3(1'b1),
+		.aclr0(1'b0), .aclr1(1'b0), .addressstall_a(1'b0), .addressstall_b(1'b0),
+		.byteena_a(1'b1), .byteena_b(1'b1), .rden_a(1'b1), .rden_b(1'b1), .eccstatus(),
+		.address_a(address_a), .data_a(data_a[15:8]), .wren_a(wren_a), .q_a(qa_hi),
+		.address_b(address_b[ADDRWIDTH-1:1]), .data_b(data_b), .wren_b(wren_b & address_b[0]), .q_b(qb_hi)
+	);
+	assign q_a = {qa_hi, qa_lo};
+	assign q_b = qb_sel ? qb_hi : qb_lo;
+endmodule""",
+            vnew, count=1
         )
         changed = True
+    # msx FDC package: avoid collision with Xilinx UNISIM primitive FDC (Synth 8-11475)
+    if re.search(r"\bpackage\s+FDC\s*;", vnew):
+        vnew = re.sub(r"\bpackage\s+FDC\s*;", "package FDC_pkg;", vnew)
+        changed = True
+    if "FDC::" in vnew:
+        vnew = vnew.replace("FDC::", "FDC_pkg::")
+        changed = True
+    # General per-module late localparam/reg/wire hoister for SV-promoted upstream files (fixes atarist & ao486 forward refs)
+    if ((not is_v) or (not re.search(r"\bdo\b", v_no_esc))) and "module emu" not in vnew:
+        mod_blk_re = re.compile(r"(\bmodule\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:#\s*\([^;]*?\))?\s*\([^;]*?\)\s*;)([\s\S]*?)(\bendmodule\b)")
+        def _hoist_mod(mm):
+            nonlocal changed
+            hdr, mbody, endm = mm.group(1), mm.group(2), mm.group(3)
+            nb, hch = hoist_module_late_decls(mbody, promote_wires=False)
+            if hch:
+                changed = True
+                return hdr + "\n" + nb + "\n" + endm
+            return mm.group(0)
+        vnew = mod_blk_re.sub(_hoist_mod, vnew)
     return vnew, changed
 
 def patch_upstream_vhd(vtxt):
@@ -1107,6 +1532,16 @@ def patch_upstream_vhd(vtxt):
         if vnew2 != vnew:
             vnew = vnew2
             changed = True
+    # bbcmicro bbc_micro_core.vhd: VHDL-2008 process(all) and implicit std_logic boolean if (cpu_clken)
+    if "entity bbc_micro_core is" in vnew:
+        vnew2 = vnew.replace(
+            "process(all)",
+            "process(m128_mode, cpu_dout_us, cpu_addr_us, cpu_r_nw_c02, cpu_sync_c02, cpu_do_t65, cpu_a_t65, cpu_r_nw_t65, cpu_sync_t65)"
+        )
+        vnew2 = vnew2.replace("if (cpu_clken) then", "if (cpu_clken = '1') then")
+        if vnew2 != vnew:
+            vnew = vnew2
+            changed = True
     return vnew, changed
 
 def main():
@@ -1129,6 +1564,7 @@ def main():
     files = [(k, p) for (k, p) in files if os.path.abspath(p) != os.path.abspath(emu_path)]
     # Patch Quartus-permissive VHDL/SV/V idioms for Vivado 2024.1
     patched_files = []
+    mem_files = []
     for idx, (k, p) in enumerate(files):
         pl = p.lower()
         if pl.endswith((".vhd", ".vhdl")):
@@ -1140,9 +1576,13 @@ def main():
                 patched_files.append((k, out_v))
                 continue
         elif pl.endswith((".v", ".sv")):
-            vtxt = open(p, "r", errors="ignore").read()
+            vtxt = read_hdl_text(p)
             vnew, changed = patch_upstream_sv(vtxt, pl.endswith(".v"))
-            if changed:
+            vnew, m_changed = rewrite_mif_and_mem_refs(vnew, p, args.repo, out_src, mem_files)
+            if changed or m_changed or ("\r" in open(p, "rb").read().decode("utf-8", errors="ignore").replace("\r\n", "")):
+                orig_d = os.path.dirname(os.path.abspath(p))
+                if orig_d not in inc_dirs:
+                    inc_dirs.append(orig_d)
                 out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
                 open(out_v, "w").write(vnew)
                 patched_files.append((k, out_v))
@@ -1152,8 +1592,8 @@ def main():
     freqs = extract_pll_freqs(args.repo)
     sol = solve_mmcm(freqs)
     generate_pll_sv(sol, os.path.join(out_src, "pll.sv"))
-    _, _, n_hps = patch_emu_and_build_adapter(emu_path, args.repo, args.core, out_src)
-    tcl_path = generate_vivado_tcl(args.core, args.dirtfox, build_dir, out_src, files, inc_dirs, macros, args.jobs)
+    _, _, n_hps = patch_emu_and_build_adapter(emu_path, args.repo, args.core, out_src, mem_files)
+    tcl_path = generate_vivado_tcl(args.core, args.dirtfox, build_dir, out_src, files, inc_dirs, macros, args.jobs, mem_files)
     kvcore_path = os.path.join(args.out_root, args.core, f"{args.core}.kvcore")
     write_kvcore_manifest(args.core, args.category, kvcore_path)
     print(f"PREPARED {args.core:14s} cat={args.category:8s} files={len(files):3d} hps_sub={n_hps} pll_c0={freqs.get(0,50.0):.3f}MHz err={sol['err_pct']:.3f}%")

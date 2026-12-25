@@ -186,7 +186,8 @@ module hps_io #(
 
 	// Optional MiSTer ports
 	output wire [15:0] uart_mode,
-	output wire [35:0] EXT_BUS
+	output wire [31:0] uart_speed,
+	inout  wire [35:0] EXT_BUS
 );
 	// 2-FF CDC from clk_sys (AXI) to core clk_sys when different
 	(* ASYNC_REG = "TRUE" *) reg [63:0] status_s0, status_s1;
@@ -275,10 +276,17 @@ module hps_io #(
 	assign ioctl_rd           = 1'b0;
 	assign ioctl_file_ext     = 32'd0;
 
-	assign img_mounted        = kv260_hps_in.img_mounted[VDNUM-1:0];
+	generate
+		if (VDNUM <= 4) begin : g_vd_le4
+			assign img_mounted = kv260_hps_in.img_mounted[VDNUM-1:0];
+			assign sd_ack      = kv260_hps_in.sd_ack[VDNUM-1:0];
+		end else begin : g_vd_gt4
+			assign img_mounted = {{(VDNUM-4){1'b0}}, kv260_hps_in.img_mounted};
+			assign sd_ack      = {{(VDNUM-4){1'b0}}, kv260_hps_in.sd_ack};
+		end
+	endgenerate
 	assign img_readonly       = kv260_hps_in.img_readonly[0];
 	assign img_size           = kv260_hps_in.img_size;
-	assign sd_ack             = kv260_hps_in.sd_ack[VDNUM-1:0];
 	assign sd_buff_addr       = kv260_hps_in.sd_buff_addr;
 	assign sd_buff_dout       = WIDE ? {8'd0, kv260_hps_in.sd_buff_dout} : kv260_hps_in.sd_buff_dout;
 	assign sd_buff_wr         = kv260_hps_in.sd_buff_wr;
@@ -286,15 +294,19 @@ module hps_io #(
 	assign RTC                = kv260_hps_in.rtc;
 	assign TIMESTAMP          = kv260_hps_in.timestamp;
 	assign uart_mode          = 16'd0;
-	assign EXT_BUS            = 36'd0;
+	assign uart_speed         = 32'd0;
+	assign EXT_BUS[31:16]     = 16'd0;
+	assign EXT_BUS[35:33]     = 3'd0;
 
 	always_comb begin
 		kv260_hps_out             = '0;
 		kv260_hps_out.ioctl_wait  = ioctl_wait;
 		kv260_hps_out.sd_lba_0    = sd_lba[0];
 		kv260_hps_out.sd_lba_1    = (VDNUM > 1) ? sd_lba[1] : 32'd0;
-		kv260_hps_out.sd_rd       = {{(4-VDNUM){1'b0}}, sd_rd};
-		kv260_hps_out.sd_wr       = {{(4-VDNUM){1'b0}}, sd_wr};
+		for (int vdi = 0; vdi < ((VDNUM < 4) ? VDNUM : 4); vdi = vdi + 1) begin
+			kv260_hps_out.sd_rd[vdi] = sd_rd[vdi];
+			kv260_hps_out.sd_wr[vdi] = sd_wr[vdi];
+		end
 		kv260_hps_out.sd_buff_din = sd_buff_din[0][7:0];
 		kv260_hps_out.info_req    = info_req;
 		kv260_hps_out.info_code   = info;
@@ -467,8 +479,9 @@ module video_mixer #(
 	input  wire        ce_pix,
 	input  wire        scandoubler,
 	input  wire        hq2x,
-	input  wire [21:0] gamma_bus,
-	input  wire        freeze_sync,
+	input  wire [21:0] gamma_bus = 22'd0,
+	input  wire        HDMI_FREEZE = 1'b0,
+	output wire        freeze_sync,
 	input  wire [HALF_DEPTH ? 3 : 7:0] R,
 	input  wire [HALF_DEPTH ? 3 : 7:0] G,
 	input  wire [HALF_DEPTH ? 3 : 7:0] B,
@@ -483,7 +496,8 @@ module video_mixer #(
 	output reg         VGA_HS,
 	output reg         VGA_DE
 );
-	assign CE_PIXEL = ce_pix;
+	assign CE_PIXEL    = ce_pix;
+	assign freeze_sync = 1'b0;
 	wire [7:0] r8 = HALF_DEPTH ? {R[3:0], R[3:0]} : R[7:0];
 	wire [7:0] g8 = HALF_DEPTH ? {G[3:0], G[3:0]} : G[7:0];
 	wire [7:0] b8 = HALF_DEPTH ? {B[3:0], B[3:0]} : B[7:0];
@@ -704,25 +718,110 @@ module video_cleaner (
 	input  wire [7:0] B,
 	input  wire       HSync,
 	input  wire       VSync,
-	input  wire       HBlank,
-	input  wire       VBlank,
-	output wire       VGA_R,
-	output wire       VGA_G,
-	output wire       VGA_B,
+	input  wire       HBlank = 1'b1,
+	input  wire       VBlank = 1'b1,
+	input  wire       DE_in = 1'b0,
+	input  wire       interlace = 1'b0,
+	input  wire       f1 = 1'b0,
+	output wire [7:0] VGA_R,
+	output wire [7:0] VGA_G,
+	output wire [7:0] VGA_B,
 	output wire       VGA_VS,
 	output wire       VGA_HS,
 	output wire       VGA_DE,
 	output wire       HBlank_out,
-	output wire       VBlank_out
+	output wire       VBlank_out,
+	output wire       DE_out
 );
-	assign VGA_R      = R[0];
-	assign VGA_G      = G[0];
-	assign VGA_B      = B[0];
+	assign VGA_R      = R;
+	assign VGA_G      = G;
+	assign VGA_B      = B;
 	assign VGA_HS     = HSync;
 	assign VGA_VS     = VSync;
-	assign VGA_DE     = ~(HBlank | VBlank);
+	assign VGA_DE     = DE_in | ~(HBlank | VBlank);
 	assign HBlank_out = HBlank;
 	assign VBlank_out = VBlank;
+	assign DE_out     = DE_in | ~(HBlank | VBlank);
+endmodule
+
+module gamma_fast (
+	input  wire        clk_vid,
+	input  wire        ce_pix,
+	inout  wire [21:0] gamma_bus,
+	input  wire        HSync,
+	input  wire        VSync,
+	input  wire        HBlank = 1'b0,
+	input  wire        VBlank = 1'b0,
+	input  wire        DE = 1'b0,
+	input  wire [23:0] RGB_in,
+	output wire        HSync_out,
+	output wire        VSync_out,
+	output wire        HBlank_out,
+	output wire        VBlank_out,
+	output wire        DE_out,
+	output wire [23:0] RGB_out
+);
+	assign HSync_out  = HSync;
+	assign VSync_out  = VSync;
+	assign HBlank_out = HBlank;
+	assign VBlank_out = VBlank;
+	assign DE_out     = DE;
+	assign RGB_out    = RGB_in;
+endmodule
+
+module video_scale_int (
+	input  wire        CLK_VIDEO,
+	input  wire [11:0] HDMI_WIDTH,
+	input  wire [11:0] HDMI_HEIGHT,
+	input  wire [2:0]  SCALE,
+	input  wire [11:0] hsize,
+	input  wire [11:0] vsize,
+	input  wire [11:0] arx_i,
+	input  wire [11:0] ary_i,
+	output wire [12:0] arx_o,
+	output wire [12:0] ary_o
+);
+	assign arx_o = {1'b0, arx_i};
+	assign ary_o = {1'b0, ary_i};
+endmodule
+
+module mt32pi (
+	input  wire        CLK_AUDIO,
+	input  wire        CLK_VIDEO,
+	input  wire        CE_PIXEL,
+	input  wire        VGA_VS,
+	input  wire        VGA_DE,
+	input  wire [6:0]  USER_IN,
+	output wire [6:0]  USER_OUT,
+	input  wire        reset,
+	input  wire        midi_tx,
+	output wire        midi_rx,
+	output wire [15:0] mt32_i2s_r,
+	output wire [15:0] mt32_i2s_l,
+	output wire        mt32_available,
+	input  wire        mt32_mode_req,
+	input  wire [1:0]  mt32_rom_req,
+	input  wire [7:0]  mt32_sf_req,
+	output wire [7:0]  mt32_mode,
+	output wire [7:0]  mt32_rom,
+	output wire [7:0]  mt32_sf,
+	output wire        mt32_newmode,
+	output wire        mt32_lcd_en,
+	output wire        mt32_lcd_pix,
+	output wire        mt32_lcd_update
+);
+	assign USER_OUT        = 7'h7F;
+	assign midi_rx         = USER_IN[0];
+	assign mt32_i2s_r      = 16'd0;
+	assign mt32_i2s_l      = 16'd0;
+	assign mt32_available  = 1'b0;
+	assign mt32_mode       = 8'd0;
+	assign mt32_rom        = 8'd0;
+	assign mt32_sf         = 8'd0;
+	assign mt32_newmode    = 1'b0;
+	assign mt32_lcd_en     = 1'b0;
+	assign mt32_lcd_pix    = 1'b0;
+	assign mt32_lcd_update = 1'b0;
 endmodule
 
 module gamma_corr (

@@ -108,10 +108,13 @@ package altera_mf_components is
       inclocken  : in  std_logic := '1';
       outclock   : in  std_logic := '0';
       outclocken : in  std_logic := '1';
-      aclr       : in  std_logic := '0';
-      wren       : in  std_logic := '0';
-      rden       : in  std_logic := '1';
-      wraddress  : in  std_logic_vector(widthad-1 downto 0);
+      aclr           : in  std_logic := '0';
+      sclr           : in  std_logic := '0';
+      wren           : in  std_logic := '0';
+      rden           : in  std_logic := '1';
+      wraddressstall : in  std_logic := '0';
+      rdaddressstall : in  std_logic := '0';
+      wraddress      : in  std_logic_vector(widthad-1 downto 0);
       rdaddress  : in  std_logic_vector(widthad-1 downto 0);
       data       : in  std_logic_vector(width-1 downto 0);
       byteena    : in  std_logic_vector(width_byteena-1 downto 0) := (others => '1');
@@ -162,6 +165,8 @@ package altera_mf_components is
       use_eab                : string  := "ON";
       rdsync_delaypipe       : natural := 4;
       wrsync_delaypipe       : natural := 4;
+      read_aclr_synch        : string  := "OFF";
+      write_aclr_synch       : string  := "OFF";
       intended_device_family : string  := "Cyclone V";
       lpm_type               : string  := "dcfifo";
       lpm_hint               : string  := "UNUSED"
