@@ -16,6 +16,8 @@ set rtl_files [list \
   rtl/kv260_gamma_lut.sv \
   rtl/kv260_crt_filter.sv \
   rtl/kv260_osd_overlay.sv \
+  rtl/kv260_input_hud.sv \
+  rtl/kv260_latency_meter.sv \
   rtl/kv260_audio_lpf.sv \
   rtl/kv260_sys/kv260_hq2x.sv \
   rtl/kv260_sys/kv260_scandoubler.sv \

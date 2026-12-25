@@ -86,7 +86,10 @@ SAVES=$(curl -sf "http://127.0.0.1:$PORT/api/saves")
 echo "$SAVES" | grep -q '"core":"snes"'
 echo "$SAVES" | grep -q '"file":"zelda.sav"'
 # v5: /api/scaler GET + POST + invalid rejection
-curl -sf "http://127.0.0.1:${PORT}/api/scaler" | grep -q '"filter":"sharp_bilinear"'
+SC=$(curl -sf "http://127.0.0.1:${PORT}/api/scaler")
+echo "$SC" | grep -q '"filter":"sharp_bilinear"'
+echo "$SC" | grep -q '"latency_us":'
+curl -sf "http://127.0.0.1:${PORT}/api/status" | grep -q '"latency_us":'
 curl -sf -X POST -H 'Content-Type: application/json' -d '{"filter":"sharp_bilinear","rotate":"90","scanlines":"50"}' "http://127.0.0.1:${PORT}/api/scaler" | grep -q '"ascal_ctrl":"0x15"'
 curl -sf "http://127.0.0.1:${PORT}/api/scaler" | grep -q '"rotate":"90"'
 BAD_SC=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"filter":"bogus"}' "http://127.0.0.1:${PORT}/api/scaler")

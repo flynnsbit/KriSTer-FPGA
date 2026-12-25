@@ -1,0 +1,20 @@
+#!/bin/sh
+# kv260-sync-clock - Sync KV260 system clock from HTTP Date header when RTC is unset (<2025).
+set -eu
+YEAR="$(date -u +%Y 2>/dev/null || echo 1970)"
+if [ "$YEAR" -ge 2025 ] 2>/dev/null; then
+    exit 0
+fi
+HDR_DATE=""
+if command -v curl >/dev/null 2>&1; then
+    HDR_DATE="$(curl -fsSI --max-time 6 http://1.1.1.1 2>/dev/null | awk 'tolower($1)=="date:"{$1=""; sub(/^ /,""); print; exit}' | tr -d '')"
+fi
+if [ -n "$HDR_DATE" ]; then
+    # BusyBox/GNU date accepts RFC 2822 or parsed YYYY-MM-DD HH:MM:SS via python3
+    if command -v python3 >/dev/null 2>&1; then
+        ISO="$(python3 -c 'import sys, email.utils; dt=email.utils.parsedate_to_datetime(sys.argv[1]); print(dt.strftime("%Y-%m-%d %H:%M:%S"))' "$HDR_DATE" 2>/dev/null || true)"
+        if [ -n "$ISO" ]; then
+            date -u -s "$ISO" >/dev/null 2>&1 || true
+        fi
+    fi
+fi

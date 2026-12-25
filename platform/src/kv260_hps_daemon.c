@@ -49,6 +49,9 @@
 #define KV260_REG_AUD_FIFO_DATA 0x2028u
 #define KV260_REG_AUD_FIFO_STAT 0x202Cu
 #define KV260_REG_AUD_PEAK      0x2030u
+#define KV260_REG_HUD_CTRL      0x2034u
+#define KV260_REG_LATENCY_0     0x2038u /* [15:0]=last_us, [31:16]=max_us */
+#define KV260_REG_LATENCY_1     0x203Cu /* [15:0]=avg_us,  [31:16]=samples */
 #define KV260_DEFAULT_SYS_CLK_HZ 50000000u
 #define KV260_TELEMETRY_PATH "/run/kv260-core-telemetry.json"
 
@@ -119,6 +122,8 @@ static int daemon_mmio_open(daemon_mmio_t *m, bool dry_run, uint32_t base_addr,
         m->mock_regs[KV260_REG_AXI_ERR     >> 2] = 0x00000001u;
         m->mock_regs[KV260_REG_CORE_FTIME  >> 2] = 834167u; /* 59.94 Hz @ 50 MHz */
         m->mock_regs[KV260_REG_CORE_FRAMES >> 2] = 120u;
+        m->mock_regs[KV260_REG_LATENCY_0   >> 2] = (420u << 16) | 185u;
+        m->mock_regs[KV260_REG_LATENCY_1   >> 2] = (12u  << 16) | 210u;
         return 0;
     }
 
@@ -477,7 +482,7 @@ static void *daemon_alsa_thread(void *arg) {
 static void write_telemetry_json(const char *path, const char *core_name,
                                  uint32_t ascal_meas, uint32_t ftime,
                                  uint32_t frames, double core_fps,
-                                 uint32_t axi_err) {
+                                 uint32_t axi_err, uint32_t lat0, uint32_t lat1) {
     if (!path || !path[0]) return;
     char tmp[320];
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -485,10 +490,16 @@ static void write_telemetry_json(const char *path, const char *core_name,
     if (!fp) return;
     unsigned mw = ascal_meas & 0xFFFu;
     unsigned mh = (ascal_meas >> 12) & 0xFFFu;
+    unsigned lat_last = lat0 & 0xFFFFu;
+    unsigned lat_max  = (lat0 >> 16) & 0xFFFFu;
+    unsigned lat_avg  = lat1 & 0xFFFFu;
+    unsigned lat_cnt  = (lat1 >> 16) & 0xFFFFu;
     fprintf(fp,
             "{\"core\":\"%s\",\"core_fps\":%.2f,\"core_ftime_cycles\":%u,"
-            "\"core_frames\":%u,\"core_res\":\"%ux%u\",\"axi_err\":%u}\n",
-            core_name, core_fps, ftime, frames, mw, mh, axi_err);
+            "\"core_frames\":%u,\"core_res\":\"%ux%u\",\"axi_err\":%u,"
+            "\"latency_us\":%u,\"latency_avg_us\":%u,\"latency_max_us\":%u,\"latency_samples\":%u}\n",
+            core_name, core_fps, ftime, frames, mw, mh, axi_err,
+            lat_last, lat_avg, lat_max, lat_cnt);
     fclose(fp);
     (void)rename(tmp, path);
 }
@@ -678,8 +689,10 @@ int main(int argc, char **argv) {
                 uint32_t frames_now = mmio_read32(&mmio, KV260_REG_CORE_FRAMES);
                 uint32_t aerr_now   = mmio_read32(&mmio, KV260_REG_AXI_ERR);
                 double fps_now = (ftime_now > 0u) ? ((double)sys_clk_hz / (double)ftime_now) : 0.0;
+                uint32_t lat0_now   = mmio_read32(&mmio, KV260_REG_LATENCY_0);
+                uint32_t lat1_now   = mmio_read32(&mmio, KV260_REG_LATENCY_1);
                 write_telemetry_json(telemetry_path, core_name, meas_now, ftime_now,
-                                     frames_now, fps_now, aerr_now);
+                                     frames_now, fps_now, aerr_now, lat0_now, lat1_now);
             }
             last_rtc_ms = t_ms;
         }

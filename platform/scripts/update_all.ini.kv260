@@ -1,0 +1,14 @@
+# KV260-safe Update_All_MiSTer settings (/media/fat/Scripts/.config/update_all/update_all.ini)
+[main]
+encc_forks = devel
+download_beta_cores = false
+names_region = US
+names_char_code = CHAR28
+names_sort_code = Common
+arcade_organizer = false
+bios_getter = true
+arcade_roms_db_downloader = true
+names_txt_updater = true
+wait_time_for_reading = 0
+countdown_time = 0
+autoreboot = false

@@ -323,6 +323,11 @@ module kv260_sys_top #(
 	reg [7:0]  pcm_fifo_ovf;
 	reg [15:0] aud_peak_l, aud_peak_r;
 	reg [5:0]  ascal_ctrl_reg; // [1:0]=rot, [2]=rot_ovr, [5:4]=filter_mode (00=NN,01=SharpBL,10=BL)
+	reg        hud_enable_reg;
+	reg [7:0]  hud_fps_bcd_reg;
+	reg        lat_clear_reg;
+	wire [15:0] lat_last_us, lat_min_us, lat_max_us, lat_avg_us, lat_samples;
+	wire        lat_armed;
 	reg        sdram_flush_req_reg;
 	reg        sdram_flush_done_lat;
 	wire       sdram_flush_done;
@@ -402,6 +407,9 @@ module kv260_sys_top #(
 			pcm_fifo_clr_reg     <= 1'b0;
 			aud_peak_clr_reg     <= 1'b0;
 			ascal_ctrl_reg       <= 6'd0;
+			hud_enable_reg       <= 1'b0;
+			hud_fps_bcd_reg      <= 8'h60;
+			lat_clear_reg        <= 1'b0;
 			sdram_flush_req_reg  <= 1'b0;
 			sdram_flush_done_lat <= 1'b0;
 		end else begin
@@ -409,6 +417,7 @@ module kv260_sys_top #(
 			sdram_flush_req_reg <= 1'b0;
 			pcm_fifo_clr_reg    <= 1'b0;
 			aud_peak_clr_reg    <= 1'b0;
+			lat_clear_reg       <= 1'b0;
 			sys_awready         <= 1'b0;
 			sys_wready          <= 1'b0;
 
@@ -455,6 +464,12 @@ module kv260_sys_top #(
 					end
 					8'h2C: pcm_fifo_clr_reg <= sys_w_data_lat[0];
 					8'h30: aud_peak_clr_reg <= 1'b1;
+					8'h34: begin
+						hud_enable_reg <= sys_w_data_lat[0];
+						lat_clear_reg  <= sys_w_data_lat[1];
+						if (sys_w_data_lat[15:8] != 8'd0)
+							hud_fps_bcd_reg <= sys_w_data_lat[15:8];
+					end
 					default: ;
 				endcase
 			end
@@ -476,6 +491,10 @@ module kv260_sys_top #(
 					8'h28: sys_rdata <= pcm_fifo_dout;
 					8'h2C: sys_rdata <= {pcm_fifo_ovf, 10'd0, pcm_fifo_full, pcm_fifo_empty, pcm_fifo_cnt};
 					8'h30: sys_rdata <= {aud_peak_r, aud_peak_l};
+					8'h34: sys_rdata <= {16'd0, hud_fps_bcd_reg, 7'd0, hud_enable_reg};
+					8'h38: sys_rdata <= {lat_max_us, lat_last_us};
+					8'h3C: sys_rdata <= {lat_samples, lat_avg_us};
+					8'h40: sys_rdata <= {15'd0, lat_armed, lat_min_us};
 					default: sys_rdata <= 32'h0;
 				endcase
 			end
@@ -882,6 +901,7 @@ module kv260_sys_top #(
 	);
 
 	// Dual-clock gamma LUT: AXI4-Lite strictly in clk_sys, video lookup in clk_dp
+	wire       gam_valid;
 	wire [7:0] gam_r, gam_g, gam_b;
 	kv260_gamma_lut u_gamma_lut (
 		.s_axi_clk    (clk_sys),
@@ -909,7 +929,7 @@ module kv260_sys_top #(
 		.in_r         (ascal_r),
 		.in_g         (ascal_g),
 		.in_b         (ascal_b),
-		.out_valid    (dp_valid),
+		.out_valid    (gam_valid),
 		.out_r        (gam_r),
 		.out_g        (gam_g),
 		.out_b        (gam_b)
@@ -997,6 +1017,7 @@ module kv260_sys_top #(
 		.out_b   (crt_b)
 	);
 
+	wire [7:0] osd_r, osd_g, osd_b;
 	kv260_osd_overlay u_osd_overlay (
 		.clk_sys    (clk_sys),
 		.rst_sys    (rst_sys),
@@ -1013,9 +1034,54 @@ module kv260_sys_top #(
 		.in_r       (crt_r),
 		.in_g       (crt_g),
 		.in_b       (crt_b),
-		.out_r      (dp_r),
-		.out_g      (dp_g),
-		.out_b      (dp_b)
+		.out_r      (osd_r),
+		.out_g      (osd_g),
+		.out_b      (osd_b)
+	);
+
+	// 1-cycle pipelined Hardware Controller Input Overlay + Live FPS HUD
+	reg dp_valid_r;
+	always @(posedge clk_dp) begin
+		if (rst_dp) dp_valid_r <= 1'b0;
+		else        dp_valid_r <= gam_valid;
+	end
+	assign dp_valid = dp_valid_r;
+
+	kv260_input_hud u_input_hud (
+		.clk_sys     (clk_sys),
+		.rst_sys     (rst_sys),
+		.hud_enable  (hud_enable_reg),
+		.joystick_0  (hps_joy0[15:0]),
+		.core_fps_bcd(hud_fps_bcd_reg),
+		.clk_dp      (clk_dp),
+		.rst_dp      (rst_dp),
+		.hcnt        (dp_hcnt_d[8]),
+		.vcnt        (dp_vcnt_d[8]),
+		.in_r        (osd_r),
+		.in_g        (osd_g),
+		.in_b        (osd_b),
+		.out_r       (dp_r),
+		.out_g       (dp_g),
+		.out_b       (dp_b)
+	);
+
+	// Hardware Zero-Lag Input-to-Display Latency Meter (0x2038 / 0x203C / 0x2040)
+	kv260_latency_meter #(
+		.CYCLES_PER_US(50)
+	) u_latency_meter (
+		.clk_sys        (clk_sys),
+		.rst_sys        (rst_sys),
+		.input_bits     (hps_joy0[15:0]),
+		.clear_stats    (lat_clear_reg),
+		.clk_dp         (clk_dp),
+		.rst_dp         (rst_dp),
+		.dp_vsync       (dp_v_last),
+		.last_latency_us(lat_last_us),
+		.min_latency_us (lat_min_us),
+		.max_latency_us (lat_max_us),
+		.avg_latency_us (lat_avg_us),
+		.sample_count   (lat_samples),
+		.armed          (lat_armed)
 	);
 
 	// =========================================================================

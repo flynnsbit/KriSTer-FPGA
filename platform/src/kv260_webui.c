@@ -62,6 +62,9 @@ static char          g_rewind_core[64] = "mister_breakout";
 #define WEBUI_GAMMA_MAGIC    0x47414D00u
 #define WEBUI_REG_CRT_CTRL   0x2000u
 #define WEBUI_REG_ASCAL_CTRL 0x2010u
+#define WEBUI_REG_HUD_CTRL   0x2034u
+#define WEBUI_REG_LATENCY_0  0x2038u
+#define WEBUI_REG_LATENCY_1  0x203Cu
 
 static bool is_safe_core_id(const char *s) {
     if (!s || !s[0] || strlen(s) >= 48) return false;
@@ -160,7 +163,7 @@ static bool webui_fpga_operating(void) {
     return ok;
 }
 
-static bool webui_apply_scaler_mmio(bool allow_live, uint32_t ascal_ctrl, int scanlines_code) {
+static bool webui_apply_scaler_mmio(bool allow_live, uint32_t ascal_ctrl, int scanlines_code, int hud_en) {
     if (!allow_live) return false;
     struct stat tst;
     if (stat("/run/kv260-core-telemetry.json", &tst) != 0 || (time(NULL) - tst.st_mtime) > 10)
@@ -179,11 +182,35 @@ static bool webui_apply_scaler_mmio(bool allow_live, uint32_t ascal_ctrl, int sc
             uint32_t cur_crt = mmio[WEBUI_REG_CRT_CTRL >> 2];
             mmio[WEBUI_REG_CRT_CTRL >> 2] = (cur_crt & ~0x3u) | (uint32_t)(scanlines_code & 3);
         }
+        if (hud_en >= 0) {
+            uint32_t cur_hud = mmio[WEBUI_REG_HUD_CTRL >> 2];
+            mmio[WEBUI_REG_HUD_CTRL >> 2] = (cur_hud & ~0x3u) | (uint32_t)(hud_en & 1);
+        }
         ok = true;
     }
     munmap(p, WEBUI_MMIO_SIZE);
     close(fd);
     return ok;
+}
+
+static void webui_read_latency_telemetry(unsigned *lat_us, unsigned *lat_avg_us,
+                                         unsigned *lat_max_us, unsigned *lat_samples) {
+    *lat_us = 0; *lat_avg_us = 0; *lat_max_us = 0; *lat_samples = 0;
+    struct stat tst;
+    if (stat("/run/kv260-core-telemetry.json", &tst) == 0 && (time(NULL) - tst.st_mtime) <= 10) {
+        FILE *tf = fopen("/run/kv260-core-telemetry.json", "r");
+        if (tf) {
+            char tbuf[512];
+            if (fgets(tbuf, sizeof(tbuf), tf)) {
+                const char *p;
+                if ((p = strstr(tbuf, "\"latency_us\":")) != NULL)      *lat_us      = (unsigned)strtoul(p + 13, NULL, 10);
+                if ((p = strstr(tbuf, "\"latency_avg_us\":")) != NULL)  *lat_avg_us  = (unsigned)strtoul(p + 17, NULL, 10);
+                if ((p = strstr(tbuf, "\"latency_max_us\":")) != NULL)  *lat_max_us  = (unsigned)strtoul(p + 17, NULL, 10);
+                if ((p = strstr(tbuf, "\"latency_samples\":")) != NULL) *lat_samples = (unsigned)strtoul(p + 18, NULL, 10);
+            }
+            fclose(tf);
+        }
+    }
 }
 
 static bool is_safe_relpath(const char *s) {
@@ -705,15 +732,18 @@ static void handle_client(int cfd, int sfd) {
                 fclose(tf);
             }
         }
-        char out[1280];
+        unsigned lat_us = 0, lat_avg_us = 0, lat_max_us = 0, lat_samples = 0;
+        webui_read_latency_telemetry(&lat_us, &lat_avg_us, &lat_max_us, &lat_samples);
+        char out[1536];
         int ol = snprintf(out, sizeof(out),
             "{\"active_core\":\"%s\",\"core_fps\":%.2f,\"core_frames\":%u,\"core_res\":\"%s\","
+            "\"latency_us\":%u,\"latency_avg_us\":%u,\"latency_max_us\":%u,\"latency_samples\":%u,"
             "\"has_temp\":%s,\"die_temp_c\":%.2f,"
             "\"has_power\":%s,\"power_w\":%.3f,\"voltage_v\":%.3f,\"current_a\":%.3f,"
             "\"load1\":%.2f,\"mem_used_mb\":%u,\"mem_total_mb\":%u,\"uptime_sec\":%llu,"
             "\"ip\":\"%s\",\"video_mode\":\"%s\",\"boot_debug\":\"%s\","
             "\"scanlines\":\"%s\",\"shadow_mask\":\"%s\",\"direct_video\":\"%s\",\"direct_video_mode\":\"%s\",\"vscale_mode\":\"%s\",\"vga_scaler\":\"%s\"}",
-            active, core_fps, core_frames, core_res, t.has_temp ? "true" : "false", t.die_temp_c,
+            active, core_fps, core_frames, core_res, lat_us, lat_avg_us, lat_max_us, lat_samples, t.has_temp ? "true" : "false", t.die_temp_c,
             t.has_power ? "true" : "false", t.power_w, t.voltage_v, t.current_a,
             t.load1, used, t.mem_total_mb, (unsigned long long)t.uptime_sec, t.ip_addr,
             mister_ini_get(&ini, "MiSTer", "video_mode", "1080p60"),
@@ -914,13 +944,17 @@ static void handle_client(int cfd, int sfd) {
     }
     if (strcmp(method, "GET") == 0 && strcmp(path, "/api/scaler") == 0) {
         mister_ini_t sc_ini; mister_ini_init(&sc_ini); mister_ini_load(&sc_ini, ini_path);
-        char out[320];
+        unsigned lat_us = 0, lat_avg_us = 0, lat_max_us = 0, lat_samples = 0;
+        webui_read_latency_telemetry(&lat_us, &lat_avg_us, &lat_max_us, &lat_samples);
+        char out[448];
         int ol = snprintf(out, sizeof(out),
-            "{\"filter\":\"%s\",\"rotate\":\"%s\",\"scanlines\":\"%s\",\"input_hud\":\"%s\"}",
+            "{\"filter\":\"%s\",\"rotate\":\"%s\",\"scanlines\":\"%s\",\"input_hud\":\"%s\","
+            "\"latency_us\":%u,\"latency_avg_us\":%u,\"latency_max_us\":%u,\"latency_samples\":%u}",
             mister_ini_get(&sc_ini, "MiSTer", "scaler_filter", "sharp_bilinear"),
             mister_ini_get(&sc_ini, "MiSTer", "tate_rotate", "0"),
             mister_ini_get(&sc_ini, "MiSTer", "scanlines", "0"),
-            mister_ini_get(&sc_ini, "MiSTer", "input_hud", "0"));
+            mister_ini_get(&sc_ini, "MiSTer", "input_hud", "0"),
+            lat_us, lat_avg_us, lat_max_us, lat_samples);
         send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
         return;
     }
@@ -950,13 +984,15 @@ static void handle_client(int cfd, int sfd) {
         uint32_t fcode = (strcmp(ef, "sharp_bilinear") == 0) ? 1u : (strcmp(ef, "bilinear") == 0) ? 2u : 0u;
         uint32_t rcode = (strcmp(er, "90") == 0) ? 1u : (strcmp(er, "180") == 0) ? 2u : (strcmp(er, "270") == 0) ? 3u : 0u;
         int scode      = (strcmp(es, "25") == 0) ? 1  : (strcmp(es, "50") == 0) ? 2  : (strcmp(es, "75") == 0) ? 3  : 0;
+        const char *eh = mister_ini_get(&sc_ini, "MiSTer", "input_hud", "0");
+        int hcode = (strcmp(eh, "1") == 0) ? 1 : 0;
         uint32_t ascal_ctrl = (fcode << 4) | 0x04u | (rcode & 3u);
-        bool live_ok = webui_apply_scaler_mmio(!g_root[0], ascal_ctrl, scode);
+        bool live_ok = webui_apply_scaler_mmio(!g_root[0], ascal_ctrl, scode, hcode);
 
-        char out[256];
+        char out[320];
         int ol = snprintf(out, sizeof(out),
-            "{\"ok\":true,\"filter\":\"%s\",\"rotate\":\"%s\",\"scanlines\":\"%s\",\"ascal_ctrl\":\"0x%02X\",\"live_applied\":%s}",
-            ef, er, es, ascal_ctrl, live_ok ? "true" : "false");
+            "{\"ok\":true,\"filter\":\"%s\",\"rotate\":\"%s\",\"scanlines\":\"%s\",\"input_hud\":\"%s\",\"ascal_ctrl\":\"0x%02X\",\"live_applied\":%s}",
+            ef, er, es, eh, ascal_ctrl, live_ok ? "true" : "false");
         send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
         return;
     }

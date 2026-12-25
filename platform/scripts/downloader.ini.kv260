@@ -1,0 +1,28 @@
+# KV260-safe MiSTer Downloader configuration (/media/fat/downloader.ini)
+# Uses official MiSTer-devel/Downloader_MiSTer + Update_All_MiSTer databases
+# while excluding DE10-Nano Cyclone V .rbf cores, ARM32 MiSTer binary, and DE10 Linux.
+
+[mister]
+update_linux = false
+allow_delete = 1
+verbose = false
+filter = !cores !misterfirmware !menu
+
+[distribution_mister]
+db_url = https://raw.githubusercontent.com/MiSTer-devel/Distribution_MiSTer/main/db.json.zip
+filter = !cores !misterfirmware !menu !cheats
+
+[jtcores]
+db_url = https://raw.githubusercontent.com/jotego/jtcores_mister/main/jtbindb.json.zip
+filter = !cores !alternatives
+
+[bios_db]
+db_url = https://raw.githubusercontent.com/ajgowans/BiosDB_MiSTer/db/bios_db.json.zip
+
+[arcade_roms_db]
+db_url = https://raw.githubusercontent.com/zakk4223/ArcadeROMsDB_MiSTer/db/arcade_roms_db.json.zip
+# Top 10 Arcade ROM sets by default (~120 MB); remove/clear filter for full 4.5 GB archive:
+filter = arcadepacman arcadedonkeykong arcadegalaga arcadespaceinvaders arcadescramble arcadecentipede arcadedefender arcadedigdug arcaderobotron jtcps1
+
+[names_txt]
+db_url = https://raw.githubusercontent.com/ThreepwoodLeBrush/Names_MiSTer/dbs/names_CHAR28_Common_US.json

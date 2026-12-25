@@ -236,7 +236,7 @@ int main(int argc, char **argv) {
         dut->dp_hcnt = x;
         dut->dp_vcnt = y;
         dut->dp_de   = 1;
-        for (int p = 0; p < 9; p++) tick_both(dut);
+        for (int p = 0; p < 10; p++) tick_both(dut);
         return std::tuple<uint8_t, uint8_t, uint8_t>(dut->dp_r, dut->dp_g, dut->dp_b);
     };
 
@@ -374,7 +374,37 @@ int main(int argc, char **argv) {
     axi_write(dut, 0x200C, 0x00808001u); // restore normal audio
     printf("[PASS] Test 4: 2048-frame PCM FIFO (0x2028/0x202C), Peak Meter (0x2030) & PL Test Tone verified\n");
 
-    printf("ALL tb_sys_top TESTS PASSED (4/4)\n");
+    // 5. Verify Hardware Input HUD (0x2034) & Input-to-Display Latency Meter (0x2038/0x203C/0x2040)
+    axi_write(dut, 0x2034, 0x00005903u); // hud_enable=1, lat_clear=1, fps_bcd=0x59
+    uint32_t hud_rb = axi_read(dut, 0x2034);
+    assert((hud_rb & 0xFFFFu) == 0x5901u);
+    assert((axi_read(dut, 0x203C) >> 16) == 0u);
+
+    // Trigger joystick_0 rising edge via hps_io (offset 0x0008 = JOY0) then wait ~100 cycles (2 us @ 50 MHz) & pulse dp_v_last
+    axi_write(dut, 0x0008, 0x00000000u);
+    for (int i = 0; i < 4; i++) tick_both(dut);
+    axi_write(dut, 0x0008, 0x00000010u);
+    for (int i = 0; i < 150; i++) tick_both(dut);
+    dut->dp_v_last = 1; tick_both(dut);
+    dut->dp_v_last = 0;
+    for (int i = 0; i < 45; i++) tick_both(dut);
+    uint32_t lat38 = axi_read(dut, 0x2038);
+    uint32_t lat3c = axi_read(dut, 0x203C);
+    uint32_t lat40 = axi_read(dut, 0x2040);
+    uint16_t lat_last = (uint16_t)(lat38 & 0xFFFFu);
+    uint16_t lat_max  = (uint16_t)(lat38 >> 16);
+    uint16_t lat_avg  = (uint16_t)(lat3c & 0xFFFFu);
+    uint16_t lat_cnt  = (uint16_t)(lat3c >> 16);
+    uint16_t lat_min  = (uint16_t)(lat40 & 0xFFFFu);
+    printf("LATENCY_METER: last=%uus min=%uus max=%uus avg=%uus samples=%u\n",
+           lat_last, lat_min, lat_max, lat_avg, lat_cnt);
+    assert(lat_cnt == 1u && lat_last >= 2u && lat_last <= 6u);
+    assert(lat_min == lat_last && lat_max == lat_last && lat_avg == lat_last);
+    axi_write(dut, 0x2034, 0x00006002u); // hud_enable=0, clear_stats=1
+    assert((axi_read(dut, 0x203C) >> 16) == 0u);
+    printf("[PASS] Test 5: Hardware Input HUD (0x2034) & Latency Meter (0x2038/0x203C/0x2040) verified\n");
+
+    printf("ALL tb_sys_top TESTS PASSED (5/5)\n");
     delete dut;
     return 0;
 }
