@@ -1,3 +1,4 @@
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -80,7 +81,7 @@ static RGB sample_out(Vtb_ascal *dut, int x, int y) {
     dut->out_x  = x;
     dut->out_y  = y;
     dut->out_de = 1;
-    for (int p = 0; p < 6; p++) tick_out(dut);
+    for (int p = 0; p < 8; p++) tick_out(dut);
     RGB c { (uint8_t)dut->out_r, (uint8_t)dut->out_g, (uint8_t)dut->out_b, dut->out_in_vp != 0 };
     return c;
 }
@@ -102,6 +103,7 @@ int main(int argc, char **argv) {
     dut->rst_out   = 1;
     dut->out_w     = 1920;
     dut->out_h     = 1080;
+    dut->filter_mode = 0;
     for (int i = 0; i < 5; i++) { tick_vid(dut); tick_out(dut); }
     dut->rst_video = 0;
     dut->rst_out   = 0;
@@ -192,7 +194,61 @@ int main(int argc, char **argv) {
     assert(corner0.in_vp && corner0.r == 0xE0 && corner0.g == 0 && corner0.b == 0);
     printf("[PASS] Test 3: Dynamic resolution switch 256x224 (16:9) -> 320x240 (4:3) auto-relocked cleanly\n");
 
-    printf("ALL tb_ascal TESTS PASSED (3/3)\n");
+    // =========================================================================
+    // TEST 4: Sharp-Bilinear (filter_mode=1) & Smooth Bilinear (filter_mode=2)
+    //   Scan across the TL(Red 0xE0) -> TR(Green 0x00) horizontal boundary at
+    //   src_x=160 (out_x = 240 + 720 = 960) on row y=54 (src_y=12)
+    // =========================================================================
+    // Helper to scan a horizontal line segment [x0..x1] with 8-cycle pipeline flush
+    auto scan_line = [&](int mode, int y, int x0, int x1, std::vector<RGB> &out) {
+        dut->filter_mode = mode;
+        out.clear();
+        int len = x1 - x0 + 1;
+        for (int i = 0; i < len + 8; i++) {
+            int cx = (i < len) ? (x0 + i) : x1;
+            dut->out_x  = cx;
+            dut->out_y  = y;
+            dut->out_de = (i < len) ? 1 : 0;
+            tick_out(dut);
+            if (i >= 7 && (i - 7) < len) {
+                out.push_back({(uint8_t)dut->out_r, (uint8_t)dut->out_g, (uint8_t)dut->out_b, dut->out_in_vp != 0});
+            }
+        }
+    };
+
+    // Prime previous source row (src_y=10 at y=46) into ping-pong row buffer, then scan src_y=11 interior (y=51, fy~85>=64)
+    std::vector<RGB> dummy, line_nn, line_sb, line_bl;
+    scan_line(0, 46, 945, 975, dummy);
+    scan_line(0, 51, 945, 975, line_nn);
+    scan_line(1, 51, 945, 975, line_sb);
+    scan_line(2, 51, 945, 975, line_bl);
+
+    // 1) Nearest-neighbor: abrupt jump 0xE0 -> 0x00 with NO intermediate values
+    int nn_mid = 0;
+    for (auto &c : line_nn) if (c.r > 0 && c.r < 0xE0) nn_mid++;
+    assert(nn_mid == 0);
+
+    // 2) Sharp-Bilinear: crisp interiors (exact 0xE0 on left, exact 0x00 on right)
+    //    AND smooth intermediate blend right on the edge!
+    //    With 320->1440 (4.5x upscale), pixel 160 starts at vx=720 (out_x=960, fx=0).
+    //    At x=960 (idx 15): fx=0 -> blend starts at 0xE0; x=961 (idx 16): fx~57 -> blended!
+    //    At x=962..964 (idx 17..19): fx>=64 -> crisp 0x00 interior!
+    int sb_blended = 0, sb_crisp_l = 0, sb_crisp_r = 0;
+    for (size_t i = 0; i < line_sb.size(); i++) {
+        if (line_sb[i].r == 0xE0) sb_crisp_l++;
+        else if (line_sb[i].r == 0x00) sb_crisp_r++;
+        else sb_blended++;
+    }
+    assert(sb_crisp_l >= 8 && sb_crisp_r >= 8 && sb_blended >= 1 && sb_blended <= 3);
+
+    // 3) Smooth Bilinear: wider gradual ramp across the full 4.5-pixel source width
+    int bl_blended = 0;
+    for (auto &c : line_bl) if (c.r > 0 && c.r < 0xE0) bl_blended++;
+    assert(bl_blended >= sb_blended && bl_blended >= 3);
+
+    printf("[PASS] Test 4: Filter modes verified (NN mid=%d, Sharp-Bilinear crispL=%d/mid=%d/crispR=%d, Bilinear mid=%d)\n",
+           nn_mid, sb_crisp_l, sb_blended, sb_crisp_r, bl_blended);
+    printf("ALL tb_ascal TESTS PASSED (4/4)\n");
     delete dut;
     return 0;
 }

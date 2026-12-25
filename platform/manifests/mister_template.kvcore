@@ -1,0 +1,15 @@
+# KV260 Drop-In Core Manifest: Template_MiSTer/sys Reference Core (URAM288 Kit)
+id=mister_template
+name=MiSTer Template Core (URAM288 Kit)
+category=System
+description=Template_MiSTer/sys Drop-In Kit (URAM288 ascal + HP0/HP1 DDR4 + HPS_IO v2)
+bitstream=/lib/firmware/mister-template/mister_template_kv260.bit.bin
+dtbo=/lib/firmware/mister-template/mister_template_kv260.dtbo
+overlay=mister-template
+launcher=/usr/local/bin/kv260-hps-daemon
+args=--base 0x80000000 --core mister_template
+hps_daemon=1
+hps_base=0x80000000
+config_section=mister_template
+nvram_dir=/media/fat/config/nvram/mister_template
+enabled=1

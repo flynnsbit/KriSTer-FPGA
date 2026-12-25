@@ -202,7 +202,7 @@ int main(int argc, char **argv) {
     //    - emu DDRAM write/readback via kv260_ddram_axi
     //    - >1 full 256x224 video frame (~127k clk_sys cycles) into kv260_ascal
     int aud_nonzero = 0;
-    for (int i = 0; i < 140000; i++) {
+    for (int i = 0; i < 270000; i++) {
         dut->aud_sample_en = ((i & 0x3FF) == 0) ? 1 : 0;
         tick_both(dut);
         if (dut->aud_out_valid && (dut->aud_out_l != 0 || dut->aud_out_r != 0))
@@ -236,7 +236,7 @@ int main(int argc, char **argv) {
         dut->dp_hcnt = x;
         dut->dp_vcnt = y;
         dut->dp_de   = 1;
-        for (int p = 0; p < 7; p++) tick_both(dut);
+        for (int p = 0; p < 9; p++) tick_both(dut);
         return std::tuple<uint8_t, uint8_t, uint8_t>(dut->dp_r, dut->dp_g, dut->dp_b);
     };
 
@@ -248,6 +248,18 @@ int main(int argc, char **argv) {
     assert(trr == 0x10 && trg == 0xE0);
     auto [brr, brg, brb] = sample_dp(240 + 1300, 900); // Bottom-Right -> Yellow (0xF0, 0xF0, 0x10)
     assert(brr == 0xF0 && brg == 0xF0);
+    // Verify ASCAL_CTRL filter_mode[5:4] write/readback & hardware Core-FPS / Frame-Time telemetry
+    axi_write(dut, 0x2010, 0x10u); // Sharp-Bilinear
+    assert(axi_read(dut, 0x2010) == 0x10u);
+    axi_write(dut, 0x2010, 0x00u); // Restore Nearest
+
+    uint32_t ftime  = axi_read(dut, 0x2020);
+    uint32_t frames = axi_read(dut, 0x2024);
+    printf("SYS_CORE_FTIME=%u cycles, SYS_CORE_FRAMES=%u (%.2f Hz @ 50 MHz)\n",
+           ftime, frames, ftime > 0 ? (50000000.0 / (double)ftime) : 0.0);
+    assert(frames >= 2);
+    assert(ftime > 50000 && ftime < 200000);
+    printf("[PASS] Test 2b: Hardware Core-FPS / Frame-Time telemetry (0x2020/0x2024) & filter_mode verified\n");
     printf("[PASS] Test 2: Live video chain (emu -> video_mixer -> ascal -> gamma -> crt -> osd -> DP) verified\n");
 
     // 4. Verify registered AXI4-Lite router (W-before-AW, AW-before-W, gamma 0x1000, DECERR 0x3000) & sticky flush_done

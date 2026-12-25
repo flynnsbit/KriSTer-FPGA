@@ -46,11 +46,12 @@ module kv260_ascal #(
 	input  wire [11:0] out_x,       // Current output pixel X [0 .. out_w-1]
 	input  wire [11:0] out_y,       // Current output pixel Y [0 .. out_h-1]
 	input  wire        out_de,      // Output active display enable
+	input  wire [1:0]  filter_mode, // 00=Nearest, 01=Sharp-Bilinear, 10=Smooth Bilinear
 
 	output reg  [7:0]  out_r,
 	output reg  [7:0]  out_g,
 	output reg  [7:0]  out_b,
-	output reg         out_valid,   // 6-cycle delayed out_de
+	output reg         out_valid,   // 8-cycle delayed out_de
 	output reg         out_in_vp,   // 1 when delayed pixel is inside scaled viewport
 
 	// Measured source & computed viewport status (clk_out domain)
@@ -618,16 +619,33 @@ module kv260_ascal #(
 	wire [11:0] sx_safe = (sx < FB_W_U12) ? sx : (FB_W_U12 - 12'd1);
 	wire [11:0] sy_safe = (sy < FB_H_U12) ? sy : (FB_H_U12 - 12'd1);
 
-	// Stage 3a: register clamped + TATE-rotated (sx, sy) cleanly in FFs (breaks DSP->LUT->DSP)
-	reg [11:0] sx_s3a, sy_s3a;
-	reg        de_s3a, in_vp_s3a, bank_s3a;
+	// Stage 3a: register clamped + TATE-rotated (sx, sy) & sub-pixel coords (u, v, fx, fy)
+	localparam int ROW_BUF_D  = (FB_W > FB_H) ? FB_W : FB_H;
+	localparam int ROW_BUF_AW = $clog2(ROW_BUF_D);
+	localparam [11:0] ROW_BUF_MAX = ROW_BUF_D[11:0] - 12'd1;
+
+	/* verilator lint_off UNUSEDSIGNAL */
+	wire [11:0] u_row_safe = (u_clamped <= ROW_BUF_MAX) ? u_clamped : ROW_BUF_MAX;
+	/* verilator lint_on UNUSEDSIGNAL */
+
+	reg [11:0]           sx_s3a, sy_s3a;
+	reg [ROW_BUF_AW-1:0] u_s3a;
+	reg [11:0]           v_s3a;
+	reg [7:0]            fx_s3a, fy_s3a;
+	reg                  de_s3a, in_vp_s3a, bank_s3a;
 	always @(posedge clk_out) begin
 		if (rst_out) begin
 			sx_s3a <= 12'd0; sy_s3a <= 12'd0;
+			u_s3a  <= {ROW_BUF_AW{1'b0}}; v_s3a <= 12'd0;
+			fx_s3a <= 8'd0; fy_s3a <= 8'd0;
 			de_s3a <= 1'b0; in_vp_s3a <= 1'b0; bank_s3a <= 1'b0;
 		end else begin
 			sx_s3a    <= sx_safe;
 			sy_s3a    <= sy_safe;
+			u_s3a     <= u_row_safe[ROW_BUF_AW-1:0];
+			v_s3a     <= v_clamped;
+			fx_s3a    <= u_prod_s2[15:8];
+			fy_s3a    <= v_prod_s2[15:8];
 			de_s3a    <= de_s2;
 			in_vp_s3a <= in_vp_s2;
 			bank_s3a  <= bank_s2;
@@ -648,40 +666,181 @@ module kv260_ascal #(
 	                           {12'd0, sx_div3};
 	/* verilator lint_on UNUSEDSIGNAL */
 
-	reg [URAM_AW-1:0] rd_addr_s3;
-	reg [1:0]         slot_s3;
-	reg               de_s3, in_vp_s3;
+	reg [URAM_AW-1:0]    rd_addr_s3;
+	reg [1:0]            slot_s3;
+	reg [ROW_BUF_AW-1:0] u_s3;
+	reg [11:0]           v_s3;
+	reg [7:0]            fx_s3, fy_s3;
+	reg                  de_s3, in_vp_s3;
 	always @(posedge clk_out) begin
 		if (rst_out) begin
 			rd_addr_s3 <= {URAM_AW{1'b0}}; slot_s3 <= 2'd0;
+			u_s3 <= {ROW_BUF_AW{1'b0}}; v_s3 <= 12'd0;
+			fx_s3 <= 8'd0; fy_s3 <= 8'd0;
 			de_s3 <= 1'b0; in_vp_s3 <= 1'b0;
 		end else begin
 			rd_addr_s3 <= rd_addr_full[URAM_AW-1:0];
 			slot_s3    <= sx_mod3;
+			u_s3       <= u_s3a;
+			v_s3       <= v_s3a;
+			fx_s3      <= fx_s3a;
+			fy_s3      <= fy_s3a;
 			de_s3      <= de_s3a;
 			in_vp_s3   <= in_vp_s3a;
 		end
 	end
 
-	// Stage 4: Reset-free Simple Dual-Port UltraRAM Port B synchronous read
+	// Ping-pong 1-row neighbor line buffers for vertical 2-tap bilinear/sharp-bilinear
+	// For FB_W=320, FB_H=240: 2 x (320 x 24b) -> 2 x RAMB18E2 (0 RAMB36E2!)
+	(* ram_style = "block" *) reg [23:0] row_buf_0 [0:ROW_BUF_D-1];
+	(* ram_style = "block" *) reg [23:0] row_buf_1 [0:ROW_BUF_D-1];
+
+	// Stage 4: Reset-free SDP UltraRAM + SDP Row-Buffer synchronous reads
 	reg [71:0] fb_q_s4;
+	reg [23:0] row0_q_s4, row1_q_s4;
 	always @(posedge clk_out) begin
-		fb_q_s4 <= fb_uram[rd_addr_s3];
+		fb_q_s4   <= fb_uram[rd_addr_s3];
+		row0_q_s4 <= row_buf_0[u_s3];
+		row1_q_s4 <= row_buf_1[u_s3];
 	end
 
-	reg [1:0] slot_s4;
-	reg       de_s4, in_vp_s4;
+	reg [1:0]            slot_s4;
+	reg [ROW_BUF_AW-1:0] u_s4;
+	reg [11:0]           v_s4;
+	reg [7:0]            fx_s4, fy_s4;
+	reg                  de_s4, in_vp_s4;
 	always @(posedge clk_out) begin
 		if (rst_out) begin
-			slot_s4 <= 2'd0; de_s4 <= 1'b0; in_vp_s4 <= 1'b0;
+			slot_s4 <= 2'd0;
+			u_s4 <= {ROW_BUF_AW{1'b0}}; v_s4 <= 12'd0;
+			fx_s4 <= 8'd0; fy_s4 <= 8'd0;
+			de_s4 <= 1'b0; in_vp_s4 <= 1'b0;
 		end else begin
 			slot_s4  <= slot_s3;
+			u_s4     <= u_s3;
+			v_s4     <= v_s3;
+			fx_s4    <= fx_s3;
+			fy_s4    <= fy_s3;
 			de_s4    <= de_s3;
 			in_vp_s4 <= in_vp_s3;
 		end
 	end
 
-	// Stage 5: 3-pixel slot mux & viewport blanking output register
+	// Combinational 3-pixel slot unpack at Stage 4 output
+	wire [23:0] cur_rgb_c4 = (slot_s4 == 2'd0) ? fb_q_s4[23:0]  :
+	                         (slot_s4 == 2'd1) ? fb_q_s4[47:24] :
+	                                             fb_q_s4[71:48];
+	wire [23:0] prev_row_c4 = (v_s4 == 12'd0) ? cur_rgb_c4 :
+	                          (v_s4[0]        ? row0_q_s4  : row1_q_s4);
+
+	// Ping-pong row buffer write (reset-free SDP Port A)
+	always @(posedge clk_out) begin
+		if (in_vp_s4) begin
+			if (!v_s4[0])
+				row_buf_0[u_s4] <= cur_rgb_c4;
+			else
+				row_buf_1[u_s4] <= cur_rgb_c4;
+		end
+	end
+
+	// Stage 5: Assemble 2x2 bilinear neighborhood (P00, P10, P01, P11) & filter weights (wx, wy)
+	reg [ROW_BUF_AW-1:0] last_u_s5;
+	reg [23:0] last_cur_s5, last_prow_s5;
+	reg [23:0] hold_p01_s5, hold_p00_s5;
+	reg [23:0] p00_s5, p10_s5, p01_s5, p11_s5;
+	reg [7:0]  wx_s5, wy_s5;
+	reg        de_s5, in_vp_s5;
+
+	wire [7:0] wx_c4 = (filter_mode == 2'b01) ? ((fx_s4 < 8'd64) ? {fx_s4[5:0], 2'b00} : 8'd255) :
+	                   (filter_mode == 2'b10) ? fx_s4 : 8'd255;
+	wire [7:0] wy_c4 = (filter_mode == 2'b01) ? ((fy_s4 < 8'd64) ? {fy_s4[5:0], 2'b00} : 8'd255) :
+	                   (filter_mode == 2'b10) ? fy_s4 : 8'd255;
+
+	always @(posedge clk_out) begin
+		if (rst_out) begin
+			last_u_s5    <= {ROW_BUF_AW{1'b0}};
+			last_cur_s5  <= 24'd0;
+			last_prow_s5 <= 24'd0;
+			hold_p01_s5  <= 24'd0;
+			hold_p00_s5  <= 24'd0;
+			p00_s5 <= 24'd0; p10_s5 <= 24'd0; p01_s5 <= 24'd0; p11_s5 <= 24'd0;
+			wx_s5  <= 8'd255; wy_s5 <= 8'd255;
+			de_s5  <= 1'b0; in_vp_s5 <= 1'b0;
+		end else begin
+			de_s5    <= de_s4;
+			in_vp_s5 <= in_vp_s4;
+			wx_s5    <= wx_c4;
+			wy_s5    <= wy_c4;
+			p11_s5   <= cur_rgb_c4;
+			p10_s5   <= prev_row_c4;
+			if (in_vp_s4) begin
+				if (u_s4 == {ROW_BUF_AW{1'b0}}) begin
+					p01_s5      <= cur_rgb_c4;
+					p00_s5      <= prev_row_c4;
+					hold_p01_s5 <= cur_rgb_c4;
+					hold_p00_s5 <= prev_row_c4;
+				end else if (u_s4 != last_u_s5) begin
+					p01_s5      <= last_cur_s5;
+					p00_s5      <= last_prow_s5;
+					hold_p01_s5 <= last_cur_s5;
+					hold_p00_s5 <= last_prow_s5;
+				end else begin
+					p01_s5 <= hold_p01_s5;
+					p00_s5 <= hold_p00_s5;
+				end
+				last_u_s5    <= u_s4;
+				last_cur_s5  <= cur_rgb_c4;
+				last_prow_s5 <= prev_row_c4;
+			end else begin
+				p01_s5 <= 24'd0;
+				p00_s5 <= 24'd0;
+			end
+		end
+	end
+
+	// Exact 8-bit linear interpolation: w=0 -> a, w=255 -> b (bit-exact nearest/sharp interior)
+	function automatic [7:0] lerp8(input [7:0] a, input [7:0] b, input [7:0] w);
+		/* verilator lint_off UNUSEDSIGNAL */
+		reg [16:0] acc;
+		/* verilator lint_on UNUSEDSIGNAL */
+		begin
+			if (w == 8'd255) begin
+				lerp8 = b;
+			end else if (w == 8'd0) begin
+				lerp8 = a;
+			end else begin
+				acc = ({9'd0, a} * (17'd256 - {9'd0, w})) + ({9'd0, b} * {9'd0, w}) + 17'd128;
+				lerp8 = acc[15:8];
+			end
+		end
+	endfunction
+
+	// Stage 6: Horizontal 2-tap interpolation
+	reg [23:0] h0_rgb_s6, h1_rgb_s6;
+	reg [7:0]  wy_s6;
+	reg        de_s6, in_vp_s6;
+	always @(posedge clk_out) begin
+		if (rst_out) begin
+			h0_rgb_s6 <= 24'd0; h1_rgb_s6 <= 24'd0;
+			wy_s6 <= 8'd255; de_s6 <= 1'b0; in_vp_s6 <= 1'b0;
+		end else begin
+			de_s6    <= de_s5;
+			in_vp_s6 <= in_vp_s5;
+			wy_s6    <= wy_s5;
+			h0_rgb_s6 <= {
+				lerp8(p00_s5[23:16], p10_s5[23:16], wx_s5),
+				lerp8(p00_s5[15:8],  p10_s5[15:8],  wx_s5),
+				lerp8(p00_s5[7:0],   p10_s5[7:0],   wx_s5)
+			};
+			h1_rgb_s6 <= {
+				lerp8(p01_s5[23:16], p11_s5[23:16], wx_s5),
+				lerp8(p01_s5[15:8],  p11_s5[15:8],  wx_s5),
+				lerp8(p01_s5[7:0],   p11_s5[7:0],   wx_s5)
+			};
+		end
+	end
+
+	// Stage 7: Vertical 2-tap interpolation & viewport blanking output register (8 cycles total)
 	always @(posedge clk_out) begin
 		if (rst_out) begin
 			out_r     <= 8'd0;
@@ -690,26 +849,12 @@ module kv260_ascal #(
 			out_valid <= 1'b0;
 			out_in_vp <= 1'b0;
 		end else begin
-			out_valid <= de_s4;
-			out_in_vp <= in_vp_s4;
-			if (in_vp_s4) begin
-				case (slot_s4)
-					2'd0: begin
-						out_r <= fb_q_s4[23:16];
-						out_g <= fb_q_s4[15:8];
-						out_b <= fb_q_s4[7:0];
-					end
-					2'd1: begin
-						out_r <= fb_q_s4[47:40];
-						out_g <= fb_q_s4[39:32];
-						out_b <= fb_q_s4[31:24];
-					end
-					default: begin
-						out_r <= fb_q_s4[71:64];
-						out_g <= fb_q_s4[63:56];
-						out_b <= fb_q_s4[55:48];
-					end
-				endcase
+			out_valid <= de_s6;
+			out_in_vp <= in_vp_s6;
+			if (in_vp_s6) begin
+				out_r <= lerp8(h0_rgb_s6[23:16], h1_rgb_s6[23:16], wy_s6);
+				out_g <= lerp8(h0_rgb_s6[15:8],  h1_rgb_s6[15:8],  wy_s6);
+				out_b <= lerp8(h0_rgb_s6[7:0],   h1_rgb_s6[7:0],   wy_s6);
 			end else begin
 				out_r <= 8'd0;
 				out_g <= 8'd0;
@@ -719,5 +864,3 @@ module kv260_ascal #(
 	end
 
 endmodule
-
-

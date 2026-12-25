@@ -21,6 +21,7 @@ module tb_ascal (
 	input  wire [11:0] out_x,
 	input  wire [11:0] out_y,
 	input  wire        out_de,
+	input  wire [1:0]  filter_mode,
 
 	output wire [7:0]  out_r,
 	output wire [7:0]  out_g,
@@ -65,6 +66,7 @@ module tb_ascal (
 		.out_x(out_x),
 		.out_y(out_y),
 		.out_de(out_de),
+		.filter_mode(filter_mode),
 		.out_r(out_r),
 		.out_g(out_g),
 		.out_b(out_b),

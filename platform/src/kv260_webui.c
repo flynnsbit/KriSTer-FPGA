@@ -524,14 +524,37 @@ static void handle_client(int cfd, int sfd) {
         char active[64];
         detect_active_core(active, sizeof(active));
         uint32_t used = (t.mem_total_mb >= t.mem_avail_mb) ? (t.mem_total_mb - t.mem_avail_mb) : 0;
-        char out[1024];
+        double core_fps = 0.0;
+        unsigned core_frames = 0;
+        char core_res[32] = "";
+        struct stat tst;
+        if (stat("/run/kv260-core-telemetry.json", &tst) == 0 && (time(NULL) - tst.st_mtime) <= 10) {
+            FILE *tf = fopen("/run/kv260-core-telemetry.json", "r");
+            if (tf) {
+                char tbuf[256];
+                if (fgets(tbuf, sizeof(tbuf), tf)) {
+                    const char *p;
+                    if ((p = strstr(tbuf, "\"core_fps\":")) != NULL) core_fps = atof(p + 11);
+                    if ((p = strstr(tbuf, "\"core_frames\":")) != NULL) core_frames = (unsigned)strtoul(p + 14, NULL, 10);
+                    if ((p = strstr(tbuf, "\"core_res\":\"")) != NULL) {
+                        p += 12;
+                        size_t ri = 0;
+                        while (p[ri] && p[ri] != '"' && ri + 1 < sizeof(core_res)) { core_res[ri] = p[ri]; ri++; }
+                        core_res[ri] = '\0';
+                    }
+                }
+                fclose(tf);
+            }
+        }
+        char out[1280];
         int ol = snprintf(out, sizeof(out),
-            "{\"active_core\":\"%s\",\"has_temp\":%s,\"die_temp_c\":%.2f,"
+            "{\"active_core\":\"%s\",\"core_fps\":%.2f,\"core_frames\":%u,\"core_res\":\"%s\","
+            "\"has_temp\":%s,\"die_temp_c\":%.2f,"
             "\"has_power\":%s,\"power_w\":%.3f,\"voltage_v\":%.3f,\"current_a\":%.3f,"
             "\"load1\":%.2f,\"mem_used_mb\":%u,\"mem_total_mb\":%u,\"uptime_sec\":%llu,"
             "\"ip\":\"%s\",\"video_mode\":\"%s\",\"boot_debug\":\"%s\","
             "\"scanlines\":\"%s\",\"shadow_mask\":\"%s\",\"direct_video\":\"%s\",\"direct_video_mode\":\"%s\",\"vscale_mode\":\"%s\",\"vga_scaler\":\"%s\"}",
-            active, t.has_temp ? "true" : "false", t.die_temp_c,
+            active, core_fps, core_frames, core_res, t.has_temp ? "true" : "false", t.die_temp_c,
             t.has_power ? "true" : "false", t.power_w, t.voltage_v, t.current_a,
             t.load1, used, t.mem_total_mb, (unsigned long long)t.uptime_sec, t.ip_addr,
             mister_ini_get(&ini, "MiSTer", "video_mode", "1080p60"),

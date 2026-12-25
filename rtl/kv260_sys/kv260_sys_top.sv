@@ -312,7 +312,7 @@ module kv260_sys_top #(
 	reg        aud_mute_reg;
 	reg [15:0] aud_vol_l_reg;
 	reg [15:0] aud_vol_r_reg;
-	reg [2:0]  ascal_ctrl_reg;
+	reg [5:0]  ascal_ctrl_reg; // [1:0]=rot, [2]=rot_ovr, [5:4]=filter_mode (00=NN,01=SharpBL,10=BL)
 	reg        sdram_flush_req_reg;
 	reg        sdram_flush_done_lat;
 	wire       sdram_flush_done;
@@ -332,6 +332,32 @@ module kv260_sys_top #(
 			ascal_meas_w_s1 <= ascal_meas_w_s0;
 			ascal_meas_h_s0 <= ascal_meas_h;
 			ascal_meas_h_s1 <= ascal_meas_h_s0;
+		end
+	end
+
+	// Hardware Core-FPS & Frame-Time Telemetry Counter (clk_sys cycles between core_vga_vs rising edges)
+	(* ASYNC_REG = "TRUE" *) reg core_vs_s0, core_vs_s1, core_vs_s2;
+	reg [31:0] core_ftime_cnt, core_ftime_lat, core_frame_cnt;
+	always @(posedge clk_sys) begin
+		if (rst_sys) begin
+			core_vs_s0     <= 1'b0;
+			core_vs_s1     <= 1'b0;
+			core_vs_s2     <= 1'b0;
+			core_ftime_cnt <= 32'd0;
+			core_ftime_lat <= 32'd0;
+			core_frame_cnt <= 32'd0;
+		end else begin
+			core_vs_s0 <= core_vga_vs;
+			core_vs_s1 <= core_vs_s0;
+			core_vs_s2 <= core_vs_s1;
+			if (core_vs_s1 && !core_vs_s2) begin
+				if (core_frame_cnt != 32'd0)
+					core_ftime_lat <= core_ftime_cnt;
+				core_ftime_cnt <= 32'd1;
+				core_frame_cnt <= core_frame_cnt + 32'd1;
+			end else if (core_ftime_cnt != 32'hFFFF_FFFF) begin
+				core_ftime_cnt <= core_ftime_cnt + 32'd1;
+			end
 		end
 	end
 
@@ -362,7 +388,7 @@ module kv260_sys_top #(
 			aud_mute_reg         <= 1'b0;
 			aud_vol_l_reg        <= 16'h8000; // Unity Q1.15
 			aud_vol_r_reg        <= 16'h8000;
-			ascal_ctrl_reg       <= 3'd0;
+			ascal_ctrl_reg       <= 6'd0;
 			sdram_flush_req_reg  <= 1'b0;
 			sdram_flush_done_lat <= 1'b0;
 		end else begin
@@ -405,7 +431,7 @@ module kv260_sys_top #(
 						if (sys_w_data_lat[23:16] != 8'd0)
 							aud_vol_r_reg <= {sys_w_data_lat[23:16], 8'h00};
 					end
-					8'h10: ascal_ctrl_reg <= sys_w_data_lat[2:0];
+					8'h10: ascal_ctrl_reg <= sys_w_data_lat[5:0];
 					8'h1C: begin
 						sdram_flush_req_reg <= sys_w_data_lat[0];
 						if (sys_w_data_lat[0])
@@ -423,10 +449,12 @@ module kv260_sys_top #(
 					8'h00: sys_rdata <= {24'd0, crt_ctrl_reg};
 					8'h04: sys_rdata <= {24'd0, osd_ctrl_reg};
 					8'h0C: sys_rdata <= {8'd0, aud_vol_r_reg[15:8], aud_vol_l_reg[15:8], 4'd0, aud_mute_reg, aud_mono_reg, aud_lpf_mode_reg};
-					8'h10: sys_rdata <= {29'd0, ascal_ctrl_reg};
+					8'h10: sys_rdata <= {26'd0, ascal_ctrl_reg};
 					8'h14: sys_rdata <= {8'd0, ascal_meas_h_s1, ascal_meas_w_s1};
 					8'h18: sys_rdata <= emu_diag;
 					8'h1C: sys_rdata <= {29'd0, sdram_axi_err, ddram_axi_err, sdram_flush_done_lat};
+					8'h20: sys_rdata <= core_ftime_lat;
+					8'h24: sys_rdata <= core_frame_cnt;
 					default: sys_rdata <= 32'h0;
 				endcase
 			end
@@ -760,11 +788,23 @@ module kv260_sys_top #(
 			ascal_ctrl_vid_s0 <= 3'd0;
 			ascal_ctrl_vid_s1 <= 3'd0;
 		end else begin
-			ascal_ctrl_vid_s0 <= ascal_ctrl_reg;
+			ascal_ctrl_vid_s0 <= ascal_ctrl_reg[2:0];
 			ascal_ctrl_vid_s1 <= ascal_ctrl_vid_s0;
 		end
 	end
 	wire [1:0] eff_rotate = ascal_ctrl_vid_s1[2] ? ascal_ctrl_vid_s1[1:0] : core_rotate;
+
+	// 2-FF CDC for ascal filter_mode[1:0] (clk_sys -> clk_dp)
+	(* ASYNC_REG = "TRUE" *) reg [1:0] ascal_filter_dp_s0, ascal_filter_dp_s1;
+	always @(posedge clk_dp) begin
+		if (rst_dp) begin
+			ascal_filter_dp_s0 <= 2'd0;
+			ascal_filter_dp_s1 <= 2'd0;
+		end else begin
+			ascal_filter_dp_s0 <= ascal_ctrl_reg[5:4];
+			ascal_filter_dp_s1 <= ascal_filter_dp_s0;
+		end
+	end
 
 	wire [7:0] ascal_r, ascal_g, ascal_b;
 	wire       ascal_valid, ascal_in_vp;
@@ -800,6 +840,7 @@ module kv260_sys_top #(
 		.out_x         (dp_hcnt),
 		.out_y         ({1'b0, dp_vcnt}),
 		.out_de        (dp_de),
+		.filter_mode   (ascal_filter_dp_s1),
 		.out_r         (ascal_r),
 		.out_g         (ascal_g),
 		.out_b         (ascal_b),
@@ -854,17 +895,17 @@ module kv260_sys_top #(
 	);
 
 	// Shift-register delay for dp_hcnt/dp_vcnt/dp_h_last/dp_v_last:
-	//   ascal = 6 cycles, gamma = 1 cycle => total 7 cycles to gam_r/g/b (crt_r/g/b is 0-cycle comb)
-	//   u_osd_overlay has a 2-cycle BRAM+font pipeline => feed stage 5 (idx 4) so 5+2 = 7 cycles exact!
-	//   u_crt_filter & x_mod3/y_sub use stage 7 (idx 6) for exact 7-cycle alignment!
-	reg [11:0] dp_hcnt_d   [0:6];
-	reg [10:0] dp_vcnt_d   [0:6];
-	reg        dp_h_last_d [0:6];
-	reg        dp_v_last_d [0:6];
+	//   ascal = 8 cycles, gamma = 1 cycle => total 9 cycles to gam_r/g/b (crt_r/g/b is 0-cycle comb)
+	//   u_osd_overlay has a 2-cycle BRAM+font pipeline => feed stage 7 (idx 6) so 7+2 = 9 cycles exact!
+	//   u_crt_filter & x_mod3/y_sub use stage 9 (idx 8) for exact 9-cycle alignment!
+	reg [11:0] dp_hcnt_d   [0:8];
+	reg [10:0] dp_vcnt_d   [0:8];
+	reg        dp_h_last_d [0:8];
+	reg        dp_v_last_d [0:8];
 	integer di;
 	always @(posedge clk_dp) begin
 		if (rst_dp) begin
-			for (di = 0; di < 7; di = di + 1) begin
+			for (di = 0; di < 9; di = di + 1) begin
 				dp_hcnt_d[di]   <= 12'd0;
 				dp_vcnt_d[di]   <= 11'd0;
 				dp_h_last_d[di] <= 1'b0;
@@ -875,7 +916,7 @@ module kv260_sys_top #(
 			dp_vcnt_d[0]   <= dp_vcnt;
 			dp_h_last_d[0] <= dp_h_last;
 			dp_v_last_d[0] <= dp_v_last;
-			for (di = 1; di < 7; di = di + 1) begin
+			for (di = 1; di < 9; di = di + 1) begin
 				dp_hcnt_d[di]   <= dp_hcnt_d[di-1];
 				dp_vcnt_d[di]   <= dp_vcnt_d[di-1];
 				dp_h_last_d[di] <= dp_h_last_d[di-1];
@@ -907,13 +948,13 @@ module kv260_sys_top #(
 			y_sub_cnt  <= 2'd0;
 		end else begin
 			gam_in_vp <= ascal_in_vp;
-			if (dp_h_last_d[5]) begin
+			if (dp_h_last_d[7]) begin
 				x_mod3_cnt <= 2'd0;
 				y_sub_cnt  <= (y_sub_cnt == 2'd2) ? 2'd0 : (y_sub_cnt + 2'd1);
 			end else begin
 				x_mod3_cnt <= (x_mod3_cnt == 2'd2) ? 2'd0 : (x_mod3_cnt + 2'd1);
 			end
-			if (dp_v_last_d[5])
+			if (dp_v_last_d[7])
 				y_sub_cnt <= 2'd0;
 		end
 	end
@@ -926,7 +967,7 @@ module kv260_sys_top #(
 		.active  (gam_in_vp),
 		.x_mod3  (x_mod3_cnt),
 		.y_sub   (y_sub_cnt),
-		.vcnt_low(dp_vcnt_d[6][1:0]),
+		.vcnt_low(dp_vcnt_d[8][1:0]),
 		.in_r    (gam_r),
 		.in_g    (gam_g),
 		.in_b    (gam_b),
@@ -944,10 +985,10 @@ module kv260_sys_top #(
 		.osd_ctrl   (osd_ctrl_reg),
 		.clk_dp     (clk_dp),
 		.rst_dp     (rst_dp),
-		.hcnt       (dp_hcnt_d[4]),
-		.vcnt       (dp_vcnt_d[4]),
-		.h_last     (dp_h_last_d[4]),
-		.v_last     (dp_v_last_d[4]),
+		.hcnt       (dp_hcnt_d[6]),
+		.vcnt       (dp_vcnt_d[6]),
+		.h_last     (dp_h_last_d[6]),
+		.v_last     (dp_v_last_d[6]),
 		.in_r       (crt_r),
 		.in_g       (crt_g),
 		.in_b       (crt_b),

@@ -74,6 +74,10 @@ CORE_LAUNCHER=$(ini_get "$MANIFEST" "" "launcher" "")
 CORE_ARGS=$(ini_get "$MANIFEST" "" "args" "")
 CORE_ROM=$(ini_get "$MANIFEST" "" "rom" "")
 CORE_NVRAM=$(ini_get "$MANIFEST" "" "nvram_dir" "")
+CORE_HPS_DAEMON=$(ini_get "$MANIFEST" "" "hps_daemon" "0")
+CORE_HPS_BASE=$(ini_get "$MANIFEST" "" "hps_base" "0x80000000")
+CORE_HPS_ARGS=$(ini_get "$MANIFEST" "" "hps_args" "")
+HPS_DAEMON_PID=""
 
 if [ -z "$CORE_ID" ] || [ -z "$CORE_LAUNCHER" ]; then
     echo "kv260-core-run: invalid manifest (missing id or launcher): $MANIFEST" >&2
@@ -131,7 +135,33 @@ nvram_hook() {
     fi
 }
 
+stop_hps_daemon() {
+    if [ -n "$HPS_DAEMON_PID" ]; then
+        kill -TERM "$HPS_DAEMON_PID" 2>/dev/null || true
+        wait "$HPS_DAEMON_PID" 2>/dev/null || true
+        HPS_DAEMON_PID=""
+    fi
+    [ "$DRYRUN" = "1" ] || rm -f /run/kv260-core-telemetry.json 2>/dev/null || true
+}
+
+start_hps_daemon_bg() {
+    [ "$CORE_HPS_DAEMON" = "1" ] || return 0
+    # If launcher itself IS kv260-hps-daemon, it runs in foreground
+    case "$CORE_LAUNCHER" in
+        *kv260-hps-daemon) return 0 ;;
+    esac
+    local bin="/usr/local/bin/kv260-hps-daemon"
+    [ -x "$bin" ] || bin="kv260-hps-daemon"
+    if [ "$DRYRUN" = "1" ]; then
+        echo "[dryrun] spawn_bg: $bin --base $CORE_HPS_BASE --core $CORE_ID $CORE_HPS_ARGS"
+        return 0
+    fi
+    "$bin" --base "$CORE_HPS_BASE" --core "$CORE_ID" $CORE_HPS_ARGS &
+    HPS_DAEMON_PID="$!"
+}
+
 cleanup() {
+    stop_hps_daemon
     nvram_hook post
     restore_ps_axi
     restore_fb0
@@ -241,6 +271,7 @@ run_core() {
             ;;
         *)
             [ -n "$CORE_OVERLAY" ] && apply_overlay "$CORE_OVERLAY" "$CORE_DTBO"
+            start_hps_daemon_bg
             set -- "$CORE_LAUNCHER"
             [ -n "$DISK_ARG" ] && set -- "$@" "$DISK_ARG"
             if [ "$DRYRUN" = "1" ]; then

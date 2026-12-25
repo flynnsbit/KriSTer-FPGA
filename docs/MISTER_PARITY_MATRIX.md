@@ -200,3 +200,25 @@ Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped,
   - **7/7 Verilator `-Wall` suites** passing with **0 warnings** (`tb_sdram_bridge` 6/6, `tb_ascal` 3/3, `tb_hps_io` 13/13, `tb_ddram_axi` 6/6, `tb_audio_lpf` 4/4, `tb_crt_filter` 6/6, `tb_sys_top` 3/3).
   - **13/13 Host C tests** (`-Wall -Wextra -Werror`) + `kv260-hps-daemon --dry-run --once` + static `aarch64` cross-compile (832 KB ELF64) passing.
   - **Live KV260 Silicon Proof:** Deployed URAM288 `mister_template_kv260.bit.bin` + `linux/mister_template.dtsi` (`.dtbo`) + `/usr/local/bin/kv260-hps-daemon`; verified `GAMMA_STATUS=0x47414D00`, `ASCAL_MEAS=0x000E0100` (256×224), `EMU_DIAG=0xA55A000B` (HP1 URAM288 SDRAM L1 + HP0 DDRAM AXI4 + live RTC PASS), `AXI_ERR=0x00000001` (URAM288 SDRAM flush_done=1, 0 AXI errors), `ini=1`, `inputs=2`, clean `dmesg`, and `fb0`/`kv260-menu` restored.
+
+## Sprint 5B: DDR4 Triple-Buffered Framebuffer (480i Weave), Sharp-Bilinear `ascal`, Hardware Core-FPS Telemetry & `kv260-core-run` Integration (2026-12-25)
+
+- **`rtl/kv260_ddr_fb.sv` (`sim/tb_ddr_fb.sv/.cpp`):**
+  - Full MiSTer `ascal` DDR4 triple-buffered framebuffer supporting high-resolution cores up to `1024×768` (`640×480`, `720×480i`, `800×600`, `1024×768`).
+  - Lock-free triple-buffer bank rotation (`wr_buf`, `ready_buf`, `rd_buf`) with 2-FF `(* ASYNC_REG = "TRUE" *)` VSync CDC across 3 isolated clock domains (`clk_video` → 64-deep Gray-coded LUTRAM async FIFO → `m_axi_aclk` → dual-clock ping-pong line cache → `clk_out`).
+  - **480i Deinterlacing (`vga_f1`):** `deint_mode=0` (progressive), `1` (bob), `2` (weave — even lines on `f1=0`, odd lines on `f1=1`, atomic publish after field 1).
+  - **AXI4 64-bit Master Compliance:** Strict `APERTURE_MASK` DDR4 carveout clamping, automatic 4 KB boundary burst splitting (A3.4.1), explicit `awcache`/`arcache=4'b0011`, `awprot`/`arprot=3'b000`, and `bresp`/`rresp`/`rlast` sticky `axi_err`.
+  - **Verilator `-Wall` (0 warnings, 3/3 PASS):** 1,228,800 pixels bit-exact verified (`640×480` across all 3 triple-buffer banks + `480i` weave unified `640×480p`, 309,702 AW + 38,480 AR bursts, 2,400 4 KB boundary splits, 0 violations, `axi_err=0`).
+  - **Vivado 2024.1 OOC Synth (`xck26-sfvc784-2LV-c`):** **WNS = +4.859 ns**, **TNS = 0.000 ns** (0 / 2,224 failing), **483 LUTs (0.41%)**, **500 FFs (0.21%)**, **2× `RAMB36E2` (1.39%)**, **0 DSPs**.
+- **Sharp-Bilinear & Smooth Bilinear Scaling in `rtl/kv260_ascal.sv`:**
+  - Added selectable `filter_mode[1:0]` (`00`=Nearest-Neighbor, `01`=Sharp-Bilinear crisp pixel interiors + 4× anti-shimmer edge blend, `10`=Smooth 2D Bilinear) wired to `ASCAL_CTRL[5:4]` (`0x2010`) via 2-FF `ASYNC_REG` CDC.
+  - Preserves **13× `URAM288`** and **0 `RAMB36E2`** (adds 2× `RAMB18E2` ping-pong 1-row neighbor cache for vertical 2-tap interpolation across all 4 TATE rotations); exact 8-cycle pipeline latency with matched 9-cycle CRT/OSD delay alignment in `kv260_sys_top.sv`.
+  - **Verilator `-Wall` (0 warnings, 4/4 PASS):** Verified NN (`mid=0`), Sharp-Bilinear (`crispL=16/mid=1/crispR=14`), and Smooth Bilinear (`mid=6`).
+- **Hardware Core-FPS & Frame-Time Telemetry (`kv260_sys_top.sv`, `kv260_hps_daemon.c`, `kv260_webui.c`):**
+  - Added `SYS_CORE_FTIME` (`0x2020`, exact `clk_sys` cycles between consecutive `core_vga_vs` rising edges) and `SYS_CORE_FRAMES` (`0x2024`, 32-bit frame counter) with 3-FF `ASYNC_REG` VSync CDC.
+  - `kv260-hps-daemon` computes 0.01 Hz live `core_fps` and atomically publishes `/run/kv260-core-telemetry.json`; `kv260-webui` exposes `core_fps`, `core_frames`, and `core_res` in `/api/status`.
+- **End-to-End `kv260-core-run` + `kv260-menu` Integration & Live KV260 Verification:**
+  - Updated `platform/kv260-core-run.sh` to auto-spawn and cleanly tear down `kv260-hps-daemon` (and remove `/run/kv260-core-telemetry.json`) for `hps_daemon=1` manifests; added `platform/manifests/mister_template.kvcore`.
+  - **Vivado 2024.1 OOC Synth of updated `kv260_sys_top` (`xck26-sfvc784-2LV-c`):** **WNS = +1.442 ns**, **TNS = 0.000 ns** (0 / 13,990 failing), **0 `RAMB36E2` (0.00%)**, **6× `RAMB18E2` (2.08%)**, **15× `URAM288` (23.44%)**, 5,569 LUTs (4.75%), 3,241 FFs (1.38%), 12 DSPs (0.96%).
+  - **All 8/8 Verilator `-Wall` suites** passing (0 warnings) & **13/13 host C suites** (`-Wall -Wextra -Werror`) + static `aarch64` binaries green.
+  - **Live KV260 Verified:** Deployed `kv260-hps-daemon`, `kv260-webui`, `kv260-core-run`, and `mister_template.kvcore`; verified `/api/cores` lists `mister_template` alongside `dirtfox` & `z86_pc` (`count=3`), `/api/status` reports `core_fps`/`core_frames`/`core_res` with healthy INA260 telemetry (`3.490 W`, `5.046 V`, `0.691 A`), `direct_video=0`, and `kv260-menu`/`fb0` restored.

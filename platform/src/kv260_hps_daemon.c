@@ -36,9 +36,14 @@
 #define KV260_MMIO_SIZE      0x4000u     /* 16 KB: 0x0000 HPS, 0x1000 GAMMA, 0x2000 SYS */
 #define KV260_REG_GAMMA_STAT 0x100Cu
 #define KV260_GAMMA_MAGIC    0x47414D00u
+#define KV260_REG_ASCAL_CTRL 0x2010u
 #define KV260_REG_ASCAL_MEAS 0x2014u
 #define KV260_REG_EMU_DIAG   0x2018u
 #define KV260_REG_AXI_ERR    0x201Cu
+#define KV260_REG_CORE_FTIME 0x2020u
+#define KV260_REG_CORE_FRAMES 0x2024u
+#define KV260_DEFAULT_SYS_CLK_HZ 50000000u
+#define KV260_TELEMETRY_PATH "/run/kv260-core-telemetry.json"
 
 #define DAEMON_MAX_INPUTS    4u
 
@@ -103,8 +108,10 @@ static int daemon_mmio_open(daemon_mmio_t *m, bool dry_run, uint32_t base_addr,
     if (dry_run) {
         m->mock_regs[KV260_REG_GAMMA_STAT >> 2] = KV260_GAMMA_MAGIC;
         m->mock_regs[KV260_REG_ASCAL_MEAS >> 2] = 0x000E0100u; /* 256x224 */
-        m->mock_regs[KV260_REG_EMU_DIAG   >> 2] = 0xA55A5A0Fu;
-        m->mock_regs[KV260_REG_AXI_ERR    >> 2] = 0x00000001u;
+        m->mock_regs[KV260_REG_EMU_DIAG    >> 2] = 0xA55A5A0Fu;
+        m->mock_regs[KV260_REG_AXI_ERR     >> 2] = 0x00000001u;
+        m->mock_regs[KV260_REG_CORE_FTIME  >> 2] = 834167u; /* 59.94 Hz @ 50 MHz */
+        m->mock_regs[KV260_REG_CORE_FRAMES >> 2] = 120u;
         return 0;
     }
 
@@ -341,10 +348,33 @@ static int daemon_sram_read_cb(void *ctx, uint8_t *buf, size_t max_len, size_t *
     return 0;
 }
 
+static void write_telemetry_json(const char *path, const char *core_name,
+                                 uint32_t ascal_meas, uint32_t ftime,
+                                 uint32_t frames, double core_fps,
+                                 uint32_t axi_err) {
+    if (!path || !path[0]) return;
+    char tmp[320];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *fp = fopen(tmp, "w");
+    if (!fp) return;
+    unsigned mw = ascal_meas & 0xFFFu;
+    unsigned mh = (ascal_meas >> 12) & 0xFFFu;
+    fprintf(fp,
+            "{\"core\":\"%s\",\"core_fps\":%.2f,\"core_ftime_cycles\":%u,"
+            "\"core_frames\":%u,\"core_res\":\"%ux%u\",\"axi_err\":%u}\n",
+            core_name, core_fps, ftime, frames, mw, mh, axi_err);
+    fclose(fp);
+    (void)rename(tmp, path);
+}
+
 static void usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s [options]\n"
             "  --core <name>         Core name (default: template)\n"
+            "  --base <hex>          AXI-Lite MMIO base (default: 0x80000000)\n"
+            "  --sys-clk-hz <hz>     PL clk_sys Hz for FPS calc (default: 50000000)\n"
+            "  --filter <0|1|2>      ASCAL filter: 0=Nearest, 1=Sharp-Bilinear, 2=Bilinear\n"
+            "  --telemetry <path>    Live telemetry JSON path (default: /run/kv260-core-telemetry.json)\n"
             "  --game <name>         Game name for SRAM saves (default: default)\n"
             "  --root <dir>          MiSTer root dir (default: /media/fat)\n"
             "  --ini <path>          MiSTer.ini path (default: <root>/MiSTer.ini)\n"
@@ -366,6 +396,10 @@ int main(int argc, char **argv) {
     const char *input_dir  = "/dev/input";
     const char *cdrom_path = NULL;
     const char *slot_paths[HPS_MAX_VD_SLOTS] = { NULL, NULL, NULL, NULL };
+    uint32_t mmio_base = KV260_MMIO_BASE;
+    uint32_t sys_clk_hz = KV260_DEFAULT_SYS_CLK_HZ;
+    int filter_mode = -1;
+    const char *telemetry_path = NULL;
     bool dry_run  = false;
     bool once     = false;
     bool autoload = false;
@@ -374,6 +408,15 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) {
             core_name = argv[++i];
+        } else if (strcmp(argv[i], "--base") == 0 && i + 1 < argc) {
+            mmio_base = (uint32_t)strtoul(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--sys-clk-hz") == 0 && i + 1 < argc) {
+            sys_clk_hz = (uint32_t)strtoul(argv[++i], NULL, 0);
+            if (sys_clk_hz == 0) sys_clk_hz = KV260_DEFAULT_SYS_CLK_HZ;
+        } else if (strcmp(argv[i], "--filter") == 0 && i + 1 < argc) {
+            filter_mode = atoi(argv[++i]) & 3;
+        } else if (strcmp(argv[i], "--telemetry") == 0 && i + 1 < argc) {
+            telemetry_path = argv[++i];
         } else if (strcmp(argv[i], "--game") == 0 && i + 1 < argc) {
             game_name = argv[++i];
         } else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc) {
@@ -420,7 +463,8 @@ int main(int argc, char **argv) {
 
     /* Open MMIO safely */
     daemon_mmio_t mmio;
-    if (daemon_mmio_open(&mmio, dry_run, KV260_MMIO_BASE,
+    if (!telemetry_path && !dry_run) telemetry_path = KV260_TELEMETRY_PATH;
+    if (daemon_mmio_open(&mmio, dry_run, mmio_base,
                          "/sys/class/fpga_manager/fpga0/state") != 0) {
         return 1;
     }
@@ -428,6 +472,13 @@ int main(int argc, char **argv) {
     hps_io_host_t host;
     hps_io_reg_ops_t ops = { mmio_read32, mmio_write32, &mmio };
     hps_io_host_init(&host, ops);
+
+    /* Optional ASCAL filter_mode configuration (ASCAL_CTRL[5:4]) */
+    if (filter_mode >= 0) {
+        uint32_t ac = mmio_read32(&mmio, KV260_REG_ASCAL_CTRL);
+        ac = (ac & ~0x30u) | (((uint32_t)filter_mode & 3u) << 4);
+        mmio_write32(&mmio, KV260_REG_ASCAL_CTRL, ac);
+    }
 
     /* Optional boot.rom / boot0..3.rom auto-loader */
     int boot_roms_loaded = 0;
@@ -478,9 +529,18 @@ int main(int argc, char **argv) {
     do {
         uint64_t t_ms = now_ms();
 
-        /* 1 Hz live Linux RTC + Timestamp injection */
+        /* 1 Hz live Linux RTC + Timestamp injection & Core-FPS telemetry snapshot */
         if (last_rtc_ms == 0 || (t_ms - last_rtc_ms) >= 1000ULL) {
             hps_io_feed_rtc(&host, time(NULL));
+            if (telemetry_path) {
+                uint32_t meas_now   = mmio_read32(&mmio, KV260_REG_ASCAL_MEAS);
+                uint32_t ftime_now  = mmio_read32(&mmio, KV260_REG_CORE_FTIME);
+                uint32_t frames_now = mmio_read32(&mmio, KV260_REG_CORE_FRAMES);
+                uint32_t aerr_now   = mmio_read32(&mmio, KV260_REG_AXI_ERR);
+                double fps_now = (ftime_now > 0u) ? ((double)sys_clk_hz / (double)ftime_now) : 0.0;
+                write_telemetry_json(telemetry_path, core_name, meas_now, ftime_now,
+                                     frames_now, fps_now, aerr_now);
+            }
             last_rtc_ms = t_ms;
         }
 
@@ -505,6 +565,9 @@ int main(int argc, char **argv) {
     uint32_t ascal_meas = mmio_read32(&mmio, KV260_REG_ASCAL_MEAS);
     uint32_t emu_diag   = mmio_read32(&mmio, KV260_REG_EMU_DIAG);
     uint32_t axi_err    = mmio_read32(&mmio, KV260_REG_AXI_ERR);
+    uint32_t core_ftime = mmio_read32(&mmio, KV260_REG_CORE_FTIME);
+    uint32_t core_frms  = mmio_read32(&mmio, KV260_REG_CORE_FRAMES);
+    double   core_fps   = (core_ftime > 0u) ? ((double)sys_clk_hz / (double)core_ftime) : 0.0;
     uint32_t rtc_lo     = mmio_read32(&mmio, HPS_REG_RTC_LO);
     uint32_t rtc_hi     = mmio_read32(&mmio, HPS_REG_RTC_HI);
     uint32_t ts_reg     = mmio_read32(&mmio, HPS_REG_TIMESTAMP);
@@ -518,6 +581,8 @@ int main(int argc, char **argv) {
         printf("  GAMMA_STATUS=0x%08X ASCAL_MEAS=0x%08X (%ux%u) EMU_DIAG=0x%08X AXI_ERR=0x%08X\n",
                gamma_stat, ascal_meas, ascal_meas & 0xFFFu, (ascal_meas >> 12) & 0xFFFu,
                emu_diag, axi_err);
+        printf("  CORE_FTIME=%u CORE_FRAMES=%u CORE_FPS=%.2f Hz\n",
+               core_ftime, core_frms, core_fps);
         printf("  RTC_LO=0x%08X RTC_HI=0x%08X TIMESTAMP=0x%08X\n",
                rtc_lo, rtc_hi, ts_reg);
     }
