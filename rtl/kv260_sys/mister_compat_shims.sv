@@ -941,6 +941,78 @@ module kv260_pll_mmcm #(
 `endif
 endmodule
 
+
+module dcfifo_mixed_widths #(
+	parameter int    lpm_width              = 8,
+	parameter int    lpm_width_r            = 8,
+	parameter int    lpm_numwords           = 256,
+	parameter int    lpm_widthu             = 8,
+	parameter int    lpm_widthu_r           = 8,
+	parameter string lpm_showahead          = "OFF",
+	parameter string overflow_checking      = "ON",
+	parameter string underflow_checking     = "ON",
+	parameter string use_eab                = "ON",
+	parameter int    rdsync_delaypipe       = 4,
+	parameter int    wrsync_delaypipe       = 4,
+	parameter string read_aclr_synch        = "OFF",
+	parameter string write_aclr_synch       = "OFF",
+	parameter string intended_device_family = "Cyclone V",
+	parameter string lpm_type               = "dcfifo_mixed_widths",
+	parameter string lpm_hint               = "UNUSED"
+) (
+	input  wire                    aclr,
+	input  wire                    wrclk,
+	input  wire                    wrreq,
+	input  wire [lpm_width-1:0]    data,
+	output wire                    wrfull,
+	output wire                    wrempty,
+	output wire [lpm_widthu-1:0]   wrusedw,
+	input  wire                    rdclk,
+	input  wire                    rdreq,
+	output wire [lpm_width_r-1:0]  q,
+	output wire                    rdempty,
+	output wire                    rdfull,
+	output wire [lpm_widthu_r-1:0] rdusedw
+);
+	wire [lpm_width-1:0]  q_int;
+	wire [lpm_widthu-1:0] rdusedw_int;
+	dcfifo #(
+		.lpm_width(lpm_width),
+		.lpm_numwords(lpm_numwords),
+		.lpm_widthu(lpm_widthu),
+		.lpm_showahead(lpm_showahead),
+		.overflow_checking(overflow_checking),
+		.underflow_checking(underflow_checking),
+		.use_eab(use_eab),
+		.rdsync_delaypipe(rdsync_delaypipe),
+		.wrsync_delaypipe(wrsync_delaypipe),
+		.intended_device_family(intended_device_family),
+		.lpm_type("dcfifo"),
+		.lpm_hint(lpm_hint)
+	) u_dcfifo (
+		.aclr(aclr), .wrclk(wrclk), .wrreq(wrreq), .data(data),
+		.wrfull(wrfull), .wrempty(wrempty), .wrusedw(wrusedw),
+		.rdclk(rdclk), .rdreq(rdreq), .q(q_int),
+		.rdempty(rdempty), .rdfull(rdfull), .rdusedw(rdusedw_int)
+	);
+	assign q = q_int;
+	assign rdusedw = rdusedw_int;
+endmodule
+
+
+module ltc2308_tape #(
+	parameter int ADC_RATE = 120000,
+	parameter int CLK_RATE = 50000000
+) (
+	input  wire       clk,
+	inout  wire [3:0] ADC_BUS,
+	output wire       dout,
+	output wire       active
+);
+	assign dout   = 1'b0;
+	assign active = 1'b0;
+endmodule
+
 /* verilator lint_on WIDTHTRUNC */
 /* verilator lint_on WIDTHEXPAND */
 /* verilator lint_on UNUSEDSIGNAL */

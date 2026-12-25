@@ -11,7 +11,7 @@ SYS_EXCLUDE_BASENAMES = {
     "i2c.v", "ltc2944.sv", "mcp23009.sv", "joydb9md.sv", "joydb15.sv",
     "osd.sv", "sigma_delta_dac.v", "audio_out.v", "audio_mix.v",
     "ddr_svc.sv", "f2h_sdram.v", "soc_system.v",
-    "pll.v", "pll_0002.v", "pll_hdmi.v", "pll_hdmi_0002.v",
+    "pll.v", "pll_0002.v", "pll2.v", "pll2_0002.v", "pll_hdmi.v", "pll_hdmi_0002.v",
     "pll_audio.v", "pll_audio_0002.v", "pll_cfg.v", "pll_cfg_0002.v",
     "pll_hdmi_adj.vhd", "pll_q13.v", "pll_hdmi_q13.v", "pll_audio_q13.v",
     "sys_top.sdc", "avalon_st_adapter.v", "spi.v", "uart.v",
@@ -217,6 +217,31 @@ def generate_pll_sv(sol, out_path):
         "\t) u_mmcm (",
         "\t\t.refclk(refclk), .rst(rst), .outclk_0(outclk_0), .outclk_1(outclk_1),",
         "\t\t.outclk_2(outclk_2), .outclk_3(outclk_3), .outclk_4(outclk_4), .outclk_5(outclk_5), .locked(locked)",
+        "\t);",
+        "endmodule",
+        "module pll2 (",
+        "\tinput  wire        refclk,",
+        "\tinput  wire        rst,",
+        "\toutput wire        outclk_0,",
+        "\toutput wire        outclk_1,",
+        "\toutput wire        locked,",
+        "\tinput  wire [63:0] reconfig_to_pll,",
+        "\toutput wire [63:0] reconfig_from_pll",
+        ");",
+        "\tassign reconfig_from_pll = 64'd0;",
+        "\tkv260_pll_mmcm #(",
+        "\t\t.CLKIN_PERIOD_NS (20.000),",
+        "\t\t.MULT_F          (29.000),",
+        "\t\t.DIVCLK_DIVIDE   (1),",
+        "\t\t.CLK0_DIVIDE_F   (27.000),",
+        "\t\t.CLK1_DIVIDE     (27),",
+        "\t\t.CLK2_DIVIDE     (27),",
+        "\t\t.CLK3_DIVIDE     (27),",
+        "\t\t.CLK4_DIVIDE     (27),",
+        "\t\t.CLK5_DIVIDE     (27)",
+        "\t) u_mmcm (",
+        "\t\t.refclk(refclk), .rst(rst), .outclk_0(outclk_0), .outclk_1(outclk_1),",
+        "\t\t.outclk_2(), .outclk_3(), .outclk_4(), .outclk_5(), .locked(locked)",
         "\t);",
         "endmodule",
         "module pll_cfg (",
@@ -478,7 +503,7 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
                 ft = open(f, errors='ignore').read()
             except Exception:
                 continue
-            for im in re.finditer(r'`include\s+"([^"]+\.vh)"', ft):
+            for im in re.finditer(r'`include\s+"([^"]+\.(?:vh|v|svh|sv|inc|i))"', ft):
                 inc_name = im.group(1)
                 cands = [os.path.join(os.path.dirname(f), inc_name)] + [os.path.join(d, inc_name) for d in inc_dirs]
                 for cp in cands:
@@ -497,7 +522,7 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
             with open(fp, "r", errors="ignore") as f:
                 svt = f.read()
             mod_pos = svt.find("module ")
-            if mod_pos > 0:
+            if mod_pos > 0 and ("package " not in svt[:mod_pos]):
                 head = svt[:mod_pos]
                 tds = list(td_re.finditer(head))
                 if tds:
@@ -512,10 +537,28 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
         new_rtl_files.append((kind, fp))
     rtl_files = new_rtl_files
     if unit_typedefs:
+        dedup_td, seen_td = [], set()
+        for td_s in unit_typedefs:
+            nm = re.search(r"\}\s*([A-Za-z_][A-Za-z0-9_]*)\s*;", td_s)
+            key = nm.group(1) if nm else td_s
+            if key not in seen_td:
+                seen_td.add(key)
+                dedup_td.append(td_s)
         td_path = os.path.join(out_src_dir, "unit_typedefs.svh")
+        _bt = chr(96)
         with open(td_path, "w") as f:
-            f.write("// Auto-extracted $unit typedefs for Vivado SV\n" + "\n".join(unit_typedefs) + "\n")
-        rtl_files = [("SV", td_path)] + rtl_files
+            f.write(_bt + "ifndef KV260_UNIT_TYPEDEFS_SVH\n" + _bt + "define KV260_UNIT_TYPEDEFS_SVH\n" + "\n".join(dedup_td) + "\n" + _bt + "endif\n")
+        inc_rtl = []
+        for idx_f, (kind, fp) in enumerate(rtl_files):
+            if fp.endswith(".sv"):
+                svt = open(fp, "r", errors="ignore").read()
+                if "unit_typedefs.svh" not in svt:
+                    pf = os.path.join(out_src_dir, f"tdi{idx_f}_{os.path.basename(fp)}")
+                    open(pf, "w").write(_bt + 'include "unit_typedefs.svh"\n' + svt)
+                    inc_rtl.append((kind, pf))
+                    continue
+            inc_rtl.append((kind, fp))
+        rtl_files = [("SV", td_path)] + inc_rtl
 
     all_files = kv_rtl + [fp for _, fp in rtl_files]
     files_tcl = " \\\n  ".join([f'"{p}"' for p in all_files])
@@ -725,7 +768,7 @@ def patch_upstream_sv(vtxt, is_v):
                     if tm:
                         proc_assigned.add(tm.group(1))
         if proc_assigned:
-            out_re = re.compile(r"^(\s*output\s+)(?!reg\b|logic\b|wire\b|signed\s+reg\b|signed\s+logic\b)((?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*)(\s*(?:,|\)|;)?\s*(?://.*)?)$")
+            out_re = re.compile(r"^(\s*output\s+)(?:wire\s+)?(?!reg\b|logic\b|signed\s+reg\b|signed\s+logic\b)((?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*)((?:\s*\[[^\]]+\])*\s*(?:,|\)|;)?\s*(?://.*)?)$")
             wire_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)(\s*;\s*(?://.*)?)$")
             out_lines = []
             for ln in vnew.splitlines():
@@ -749,6 +792,38 @@ def patch_upstream_sv(vtxt, is_v):
     # neogeo irq.v: mixed initialized/uninitialized wire decls (Synth 8-1577)
     if "wire B56_Q, B56_nQ = ~B56_Q, B52_Q, B52_nQ = ~B52_Q, C52_Q;" in vnew:
         vnew = vnew.replace("wire B56_Q, B56_nQ = ~B56_Q, B52_Q, B52_nQ = ~B52_Q, C52_Q;", "wire B56_Q, B52_Q, C52_Q; wire B56_nQ = ~B56_Q; wire B52_nQ = ~B52_Q;")
+        changed = True
+    # General mixed initialized/uninitialized wire decls (general Synth 8-1577, fixes neogeo lspc2_a2.v/irq.v)
+    def _split_mixed_wire(m):
+        indent, wtype, body, cmt = m.group(1), m.group(2), m.group(3), m.group(4) or ""
+        if "=" not in body or "," not in body:
+            return m.group(0)
+        parts, depth, cur = [], 0, []
+        for ch in body:
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+            if ch == "," and depth == 0:
+                parts.append("".join(cur).strip())
+                cur = []
+            else:
+                cur.append(ch)
+        if cur:
+            parts.append("".join(cur).strip())
+        if not (any("=" in p for p in parts) and any("=" not in p for p in parts)):
+            return m.group(0)
+        return "\n".join(f"{indent}{wtype} {p};" for p in parts if p) + cmt
+    vnew2 = re.sub(r"^([ \t]*)(wire(?:\s+signed)?(?:\s*\[[^\]]+\])?)\s+([^;\n]+);([ \t]*(?://.*)?)$", _split_mixed_wire, vnew, flags=re.M)
+    if vnew2 != vnew:
+        vnew = vnew2
+        changed = True
+    # zxspectrum wd1793.sv: hoist buff_wr and spt_addr out of unnamed generate blocks
+    if "reg buff_wr;" in vnew and "if(RWMODE) begin" in vnew:
+        vnew = vnew.replace("\t\treg buff_wr;\n", "", 1).replace("generate\n\tif(RWMODE) begin", "reg buff_wr;\ngenerate\n\tif(RWMODE) begin", 1)
+        changed = True
+    if "reg  [7:0] spt_addr;" in vnew and "if(EDSK) begin" in vnew:
+        vnew = vnew.replace("\t\treg  [7:0] spt_addr;\n", "", 1).replace("generate\n\tif(EDSK) begin", "reg [7:0] spt_addr;\ngenerate\n\tif(EDSK) begin", 1)
         changed = True
     return vnew, changed
 
@@ -833,12 +908,55 @@ def patch_upstream_vhd(vtxt):
     if "dac_decay_timer'high" in vnew:
         vnew = vnew.replace("dac_decay_timer'high", "100")
         changed = True
+    # gba SyncRamDualByteEnable.vhd: force altsyncram (byte-banked BRAM shim) instead of 2-process 2D-array FF inference (523k FFs!)
+    if "entity SyncRamDualByteEnable is" in vnew and "gsynth_cyclone5 : if is_simu = '0' and is_cyclone5 = '1' generate" in vnew:
+        vnew = vnew.replace("gsynth : if is_simu = '0' and is_cyclone5 = '0' generate", "gsynth : if false generate")
+        vnew = vnew.replace("gsynth_cyclone5 : if is_simu = '0' and is_cyclone5 = '1' generate", "gsynth_cyclone5 : if is_simu = '0' generate")
+        changed = True
     # gba: library MEM / entity MEM.SyncRam* -> work
     if re.search(r"\b(?:library|entity)\s+mem\b", vnew, re.I):
         vnew = re.sub(r"^(\s*library\s+mem\s*;)", r"-- \1", vnew, flags=re.M | re.I)
         vnew = re.sub(r"^(\s*use\s+mem\.)", r"-- \1", vnew, flags=re.M | re.I)
         vnew = re.sub(r"\bentity\s+mem\.", "entity work.", vnew, flags=re.I)
         changed = True
+    # psx gte_mac0.vhd: VHDL-2008 implicit boolean + read from out port ir_writeback
+    if "if (MAC0req.checkOvf) then" in vnew:
+        vnew = vnew.replace("if (MAC0req.checkOvf) then", "if (MAC0req.checkOvf = '1') then")
+        changed = True
+    if "if (MAC0req.useIR) then" in vnew:
+        vnew = vnew.replace("if (MAC0req.useIR) then", "if (MAC0req.useIR = '1') then")
+        changed = True
+    if "ir_writeback   : out std_logic := '0';" in vnew and "process (ir_writeback," in vnew:
+        vnew = vnew.replace("signal IRshift_1     : std_logic;", "signal IRshift_1     : std_logic;\n   signal ir_writeback_i : std_logic := '0';")
+        vnew = vnew.replace("begin \n", "begin \n   ir_writeback <= ir_writeback_i;\n", 1)
+        vnew = vnew.replace("ir_writeback   <= '0';", "ir_writeback_i <= '0';")
+        vnew = vnew.replace("ir_writeback <= '1';", "ir_writeback_i <= '1';")
+        vnew = vnew.replace("process (ir_writeback,", "process (ir_writeback_i,")
+        vnew = vnew.replace("if (ir_writeback = '1') then", "if (ir_writeback_i = '1') then")
+        changed = True
+    # snes GSU.vhd: split dual-edge process(CLK, RST_N) into 2 disjoint processes
+    if "elsif falling_edge(CLK) then" in vnew and "elsif rising_edge(CLK) then" in vnew:
+        def _split_dual_edge(m):
+            hdr, decls, rst_blk, fall_blk, rise_blk = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+            fall_sigs = set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s*<=", fall_blk))
+            rise_sigs = set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s*<=", rise_blk))
+            if fall_sigs & rise_sigs:
+                return m.group(0)
+            fall_rst, rise_rst = [], []
+            for ln in rst_blk.splitlines():
+                sm = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)", ln)
+                if sm and sm.group(1) in fall_sigs:
+                    fall_rst.append(ln)
+                else:
+                    rise_rst.append(ln)
+            nl = "\n"
+            p_fall = hdr + nl + "begin" + nl + "\tif RST_N = '0' then" + nl + nl.join(fall_rst) + nl + "\telsif falling_edge(CLK) then" + fall_blk + "\tend if;" + nl + "end process;"
+            p_rise = hdr + decls + "begin" + nl + "\tif RST_N = '0' then" + nl + nl.join(rise_rst) + nl + "\telsif rising_edge(CLK) then" + rise_blk + "\tend if;" + nl + "end process;"
+            return p_fall + nl + p_rise
+        vnew2 = re.sub(r"(process\s*\(\s*CLK\s*,\s*RST_N\s*\))(.*?)\bbegin\s+if\s+RST_N\s*=\s*'0'\s+then(.*?)elsif\s+falling_edge\s*\(\s*CLK\s*\)\s+then(.*?)elsif\s+rising_edge\s*\(\s*CLK\s*\)\s+then(.*?)end\s+if\s*;\s*end\s+process\s*;", _split_dual_edge, vnew, flags=re.S | re.I)
+        if vnew2 != vnew:
+            vnew = vnew2
+            changed = True
     return vnew, changed
 
 def main():
