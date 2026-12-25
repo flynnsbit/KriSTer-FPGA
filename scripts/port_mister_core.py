@@ -566,7 +566,7 @@ def main():
     files = [(k, p) for (k, p) in files if os.path.abspath(p) != os.path.abspath(emu_path)]
     # Patch Quartus-style VHDL instantiations ("u_x : work.Foo" -> "u_x : entity work.Foo")
     # and neutralize Quartus-permissive `default_nettype none in upstream Verilog/SV files
-    vhdl_inst_re = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*)(work\.[A-Za-z_][A-Za-z0-9_]*)(\s*(?:--.*)?)$", re.M)
+    vhdl_inst_re = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*)(work\.[A-Za-z_][A-Za-z0-9_]*\b)", re.M)
     nettype_re = re.compile(r"^(\s*)`default_nettype\s+none\b", re.M)
     patched_files = []
     for idx, (k, p) in enumerate(files):
@@ -574,7 +574,7 @@ def main():
         if pl.endswith((".vhd", ".vhdl")):
             vtxt = open(p, "r", errors="ignore").read()
             if vhdl_inst_re.search(vtxt):
-                vnew = vhdl_inst_re.sub(r"\1entity \2\3", vtxt)
+                vnew = vhdl_inst_re.sub(r"\1entity \2", vtxt)
                 out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
                 open(out_v, "w").write(vnew)
                 patched_files.append((k, out_v))
