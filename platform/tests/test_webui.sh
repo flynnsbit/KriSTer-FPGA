@@ -27,7 +27,7 @@ PID=$!
 for _i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/" >/dev/null 2>&1 && break; sleep 0.2; done
 
 # 1. GET /
-curl -sf "http://127.0.0.1:$PORT/" | grep -q "KV260 MiSTer Platform"
+curl -sf "http://127.0.0.1:$PORT/" | grep -q "KriSTer FPGA"
 # 2. GET /api/status
 ST=$(curl -sf "http://127.0.0.1:$PORT/api/status")
 echo "$ST" | grep -q '"power_w":4.190'

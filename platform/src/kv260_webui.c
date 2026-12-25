@@ -1,4 +1,4 @@
-/* kv260_webui.c - Zero-dep C HTTP/1.1 Companion Web Control Plane (v6) for KV260 MiSTer. */
+/* kv260_webui.c - Zero-dep C HTTP/1.1 Companion Web Control Plane (v6) for KriSTer FPGA. */
 #define _GNU_SOURCE
 #include "core_manifest.h"
 #include "hw_telemetry.h"
@@ -426,7 +426,7 @@ static int count_session_frames(const char *sdir, uint64_t *total_bytes) {
 
 static const char *INDEX_HTML =
     "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>KV260 MiSTer Control Plane</title>"
+    "<title>KriSTer FPGA Control Plane</title>"
     "<style>body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0b1220;color:#e6f1ff;padding:16px}"
     "h1{color:#00e5ff;margin:0 0 12px;font-size:1.35rem}"
     ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;max-width:1100px;margin:auto}"
@@ -438,7 +438,7 @@ static const char *INDEX_HTML =
     "select{background:#0b1220;color:#e6f1ff;border:1px solid #334155;border-radius:5px;padding:5px}"
     "img{width:100%;border-radius:6px;border:1px solid #1f3354;background:#000}"
     "pre{background:#070c16;padding:8px;border-radius:6px;overflow:auto;max-height:180px;font-size:.8rem;color:#a7f3d0}</style></head>"
-    "<body><div style='max-width:1100px;margin:auto'><h1>KV260 MiSTer Platform - Companion WebUI</h1><div class='grid'>"
+    "<body><div style='max-width:1100px;margin:auto'><h1>KriSTer FPGA - Companion WebUI</h1><div class='grid'>"
     "<div class='card'><h2>Live Hardware Telemetry</h2><div id='corebadge' style='margin-bottom:8px;padding:6px 10px;border-radius:6px;background:#0f2942;border:1px solid #38bdf8;font-size:.9rem;font-weight:700;color:#7dd3fc'>Core Telemetry: idle</div><div id='telemetry'>Loading...</div></div>"
     "<div class='card'><h2>Live Scaler &amp; Hardware TATE</h2>"
     "<div class='stat'><span>Scaler Filter</span><div><button onclick=setScaler('nearest',null,null)>Nearest</button><button class='ok' onclick=setScaler('sharp_bilinear',null,null)>Sharp-Bilinear</button><button onclick=setScaler('bilinear',null,null)>Bilinear</button></div></div>"

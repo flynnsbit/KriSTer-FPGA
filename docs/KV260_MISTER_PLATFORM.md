@@ -1,4 +1,4 @@
-# KV260 MiSTer Platform Architecture & Roadmap
+# KriSTer FPGA — Platform Architecture & Roadmap
 
 First-principles mapping of `Main_MiSTer` core platform functionality onto the AMD Kria KV260 (Zynq UltraScale+ MPSoC: quad-core Cortex-A53 Linux PS + UltraScale+ PL).
 

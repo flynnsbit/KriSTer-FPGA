@@ -1,6 +1,6 @@
-# KV260 MiSTer Platform — Authoritative Feature Parity Matrix
+# KriSTer FPGA — Authoritative MiSTer Feature Parity Matrix
 
-This matrix audits upstream **Main_MiSTer** + **Template_MiSTer/sys** subsystem-by-subsystem against the **KV260 MiSTer Platform**, plus first-principles **KV260-Beyond** innovations enabled by ZynqMP (4x Cortex-A53, 4 GB DDR4, 256K LUTs, URAM, VCU H.264/H.265, DisplayPort 1.4, INA260 power telemetry, Gigabit Ethernet).
+This matrix audits upstream **Main_MiSTer** + **Template_MiSTer/sys** subsystem-by-subsystem against **KriSTer FPGA** (the KV260 MiSTer Platform), plus first-principles **KV260-Beyond** innovations enabled by ZynqMP (4x Cortex-A53, 4 GB DDR4, 256K LUTs, URAM, VCU H.264/H.265, DisplayPort 1.4, INA260 power telemetry, Gigabit Ethernet).
 
 Legend: **DONE** (shipped & live-verified on KV260) | **PARTIAL** (core shipped, advanced items remain) | **MISSING** (planned) | **KV260-BEYOND** (exceeds DE10-Nano MiSTer)
 

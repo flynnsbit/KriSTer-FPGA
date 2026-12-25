@@ -1,5 +1,5 @@
 /*
- * kv260_menu.c - MiSTer-inspired 1080p framebuffer platform menu for AMD Kria KV260.
+ * kv260_menu.c - KriSTer FPGA 1080p framebuffer platform menu for AMD Kria KV260.
  *
  * Tabs:
  *   1. Cores        - Drop-in .kvcore manifests grouped by category + bootcore auto-boot
@@ -551,7 +551,7 @@ static void draw_header(void) {
     fb_ui_fill_rect(&fb, 0, 0, (int)fb.w, 108, fb.theme.panel);
     fb_ui_fill_rect(&fb, 0, 106, (int)fb.w, 3, fb.theme.accent);
 
-    fb_ui_draw_text(&fb, 44, 26, "KV260 MiSTer v4", 4, fb.theme.accent);
+    fb_ui_draw_text(&fb, 44, 26, "KriSTer FPGA v4", 4, fb.theme.accent);
     hw_telemetry_read(&telem, NULL);
     hw_telemetry_format_bar(&telem, telem_bar, sizeof(telem_bar));
     fb_ui_draw_text(&fb, 48, 68, telem_bar[0] ? telem_bar : "AMD Kria ZynqMP FPGA Platform  |  /media/fat", 2, fb.theme.text_dim);

@@ -1,4 +1,4 @@
-# Porting MiSTer FPGA Cores to Xilinx Kria KV260
+# KriSTer FPGA — Porting MiSTer FPGA Cores to AMD Kria KV260
 
 This guide explains how to drop any upstream GitHub MiSTer FPGA core (`emu.sv`) onto the KV260 `Template_MiSTer/sys` Drop-In Core Kit (`rtl/kv260_sys/kv260_sys_top.sv`).
 
