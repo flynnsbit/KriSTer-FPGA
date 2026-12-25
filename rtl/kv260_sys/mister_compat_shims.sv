@@ -157,6 +157,48 @@ module altsyncram #(
 			end
 			assign q_a = P_OUTREG_A ? qa_reg : qa_r;
 			assign q_b = P_OUTREG_B ? qb_reg : qb_r;
+		end else if ((width_a == width_b) && ((width_byteena_a > 1) || (width_byteena_b > 1)) && (width_a == ((width_byteena_a > 1) ? width_byteena_a : width_byteena_b) * byte_size) && (init_file == "UNUSED" || init_file == "" || init_file == " ")) begin : g_byte_banks
+			localparam int NBYTES = (width_byteena_a > 1) ? width_byteena_a : width_byteena_b;
+			wire [width_a-1:0] qa_r;
+			reg  [width_a-1:0] qa_reg;
+			wire [width_b-1:0] qb_r;
+			reg  [width_b-1:0] qb_reg;
+			genvar by;
+			for (by = 0; by < NBYTES; by = by + 1) begin : g_by
+				(* ram_style = "auto" *) reg [byte_size-1:0] bmem [0:DEPTH_A-1];
+				reg [byte_size-1:0] bqa_r;
+				always @(posedge clk_a) begin
+					if (ce_a) begin
+						if (wren_a && P_NOT_ROM && ((width_byteena_a > 1) ? byteena_a[by] : 1'b1)) begin
+							bmem[address_a] <= data_a[by*byte_size +: byte_size];
+						end
+						bqa_r <= bmem[address_a];
+					end
+				end
+				assign qa_r[by*byte_size +: byte_size] = bqa_r;
+				if (P_HAS_PORT_B) begin : g_pb
+					reg [byte_size-1:0] bqb_r;
+					always @(posedge clk_b) begin
+						if (ce_b) begin
+							if (wren_b && P_IS_BIDIR && ((width_byteena_b > 1) ? byteena_b[by] : 1'b1)) begin
+								bmem[address_b] <= data_b[by*byte_size +: byte_size];
+							end
+							bqb_r <= bmem[address_b];
+						end
+					end
+					assign qb_r[by*byte_size +: byte_size] = bqb_r;
+				end else begin : g_nopb
+					assign qb_r[by*byte_size +: byte_size] = '0;
+				end
+			end
+			always @(posedge clk_a) begin
+				if (ce_a) qa_reg <= qa_r;
+			end
+			always @(posedge clk_b) begin
+				if (ce_b) qb_reg <= qb_r;
+			end
+			assign q_a = P_OUTREG_A ? qa_reg : qa_r;
+			assign q_b = P_HAS_PORT_B ? (P_OUTREG_B ? qb_reg : qb_r) : '0;
 		end else begin : g_std_mem
 			(* ram_style = "auto" *) reg [width_a-1:0] mem [0:DEPTH_A-1];
 
@@ -350,24 +392,34 @@ module scfifo #(
 	assign almost_full  = (almost_full_value  > 0) ? (cnt >= almost_full_value[lpm_widthu:0])  : full;
 	assign almost_empty = (almost_empty_value > 0) ? (cnt <  almost_empty_value[lpm_widthu:0]) : empty;
 
+	reg [lpm_width-1:0] q_ahead;
+	wire [lpm_widthu-1:0] rd_ptr_next = do_rd ? (rd_ptr + 1'b1) : rd_ptr;
+
+	// Separate synchronous BRAM write/read (no async reset on mem so Vivado infers BRAM)
+	always @(posedge clock) begin
+		if (!aclr && !sclr && do_wr) begin
+			mem[wr_ptr] <= data;
+		end
+		if (!aclr && !sclr && do_rd) begin
+			q_reg <= mem[rd_ptr];
+		end
+		q_ahead <= mem[rd_ptr_next];
+	end
+
 	always @(posedge clock or posedge aclr) begin
 		if (aclr) begin
 			cnt    <= '0;
 			wr_ptr <= '0;
 			rd_ptr <= '0;
-			q_reg  <= '0;
 		end else if (sclr) begin
 			cnt    <= '0;
 			wr_ptr <= '0;
 			rd_ptr <= '0;
-			q_reg  <= '0;
 		end else begin
 			if (do_wr) begin
-				mem[wr_ptr] <= data;
-				wr_ptr      <= wr_ptr + 1'b1;
+				wr_ptr <= wr_ptr + 1'b1;
 			end
 			if (do_rd) begin
-				q_reg  <= mem[rd_ptr];
 				rd_ptr <= rd_ptr + 1'b1;
 			end
 			case ({do_wr, do_rd})
@@ -378,7 +430,7 @@ module scfifo #(
 		end
 	end
 
-	assign q = (lpm_showahead == "ON") ? mem[rd_ptr] : q_reg;
+	assign q = (lpm_showahead == "ON") ? q_ahead : q_reg;
 endmodule
 
 // =============================================================================
@@ -447,7 +499,6 @@ module dcfifo #(
 			rd_gray_w1 <= rd_gray;
 			rd_gray_w2 <= rd_gray_w1;
 			if (wrreq && !wrfull) begin
-				mem[wr_bin[lpm_widthu-1:0]] <= data;
 				wr_bin  <= wr_bin_next;
 				wr_gray <= wr_gray_next;
 			end
@@ -464,18 +515,29 @@ module dcfifo #(
 	wire [lpm_widthu:0] rd_bin_next  = rd_bin + ((rdreq && !rdempty) ? 1'b1 : 1'b0);
 	wire [lpm_widthu:0] rd_gray_next = bin2gray(rd_bin_next);
 
+	reg [lpm_width-1:0] q_ahead;
+	always @(posedge wrclk) begin
+		if (!aclr && wrreq && !wrfull) begin
+			mem[wr_bin[lpm_widthu-1:0]] <= data;
+		end
+	end
+	always @(posedge rdclk) begin
+		if (!aclr && rdreq && !rdempty) begin
+			q_reg <= mem[rd_bin[lpm_widthu-1:0]];
+		end
+		q_ahead <= mem[rd_bin_next[lpm_widthu-1:0]];
+	end
+
 	always @(posedge rdclk or posedge aclr) begin
 		if (aclr) begin
 			rd_bin     <= '0;
 			rd_gray    <= '0;
 			wr_gray_r1 <= '0;
 			wr_gray_r2 <= '0;
-			q_reg      <= '0;
 		end else begin
 			wr_gray_r1 <= wr_gray;
 			wr_gray_r2 <= wr_gray_r1;
 			if (rdreq && !rdempty) begin
-				q_reg   <= mem[rd_bin[lpm_widthu-1:0]];
 				rd_bin  <= rd_bin_next;
 				rd_gray <= rd_gray_next;
 			end
@@ -487,7 +549,7 @@ module dcfifo #(
 	assign rdempty = (rd_gray == wr_gray_r2);
 	assign rdfull  = (rd_diff >= DEPTH[lpm_widthu:0]);
 	assign rdusedw = rd_diff[lpm_widthu-1:0];
-	assign q       = (lpm_showahead == "ON") ? mem[rd_bin[lpm_widthu-1:0]] : q_reg;
+	assign q       = (lpm_showahead == "ON") ? q_ahead : q_reg;
 endmodule
 
 // =============================================================================

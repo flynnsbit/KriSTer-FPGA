@@ -361,8 +361,10 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir):
     if hoisted or wire_promoted:
         hdr = ("\n// Auto-hoisted late localparam/reg decls for Vivado SV\n" + "\n".join(hoisted) + "\n") if hoisted else "\n"
         patched = patched[:body_start] + hdr + "\n".join(new_lines) + patched[body_end:]
+    # Promote any procedurally-assigned emu output ports (e.g., c64 UART_TXD/RTS/DTR) from implicit wire to output logic
+    patched, _ = patch_upstream_sv(patched, False)
     emu_out = os.path.join(out_dir, "emu_patched.sv")
-    open(emu_out, "w").write(patched)
+    open(emu_out, "w").write("`default_nettype wire\n" + patched)
     has_ddram = "DDRAM_CLK" in port_names
     has_sdram_phy = ("SDRAM_A" in port_names and "SDRAM_DQ" in port_names)
     hps_w = port_widths.get("HPS_BUS", 49)
@@ -466,6 +468,26 @@ def generate_vivado_tcl(core_id, dirtfox_dir, build_dir, out_src_dir, rtl_files,
         f"{dirtfox_dir}/rtl/kv260_sys/kv260_template_bd_top.sv",
         f"{dirtfox_dir}/rtl/kv260_sys/kv260_template_bd_wrapper.v",
     ]
+    # Auto-add local .vh include files referenced by RTL (fixes apple2 filemgmt 56-591)
+    extra_vh = []
+    seen_all = set(os.path.abspath(f[1] if isinstance(f, tuple) else f) for f in rtl_files)
+    for item in list(rtl_files):
+        f = item[1] if isinstance(item, tuple) else item
+        if f.endswith(('.v', '.sv')) and os.path.exists(f):
+            try:
+                ft = open(f, errors='ignore').read()
+            except Exception:
+                continue
+            for im in re.finditer(r'`include\s+"([^"]+\.vh)"', ft):
+                inc_name = im.group(1)
+                cands = [os.path.join(os.path.dirname(f), inc_name)] + [os.path.join(d, inc_name) for d in inc_dirs]
+                for cp in cands:
+                    ap = os.path.abspath(cp)
+                    if os.path.exists(ap) and ap not in seen_all:
+                        seen_all.add(ap)
+                        extra_vh.append(('VERILOG_FILE', ap) if isinstance(item, tuple) else ap)
+                        break
+    rtl_files = extra_vh + list(rtl_files)
     # Extract file-scope typedef enum blocks preceding 'module' into global include (fixes atari7800 detect2600/cart2600)
     unit_typedefs = []
     td_re = re.compile(r"(typedef\s+enum\b[\s\S]*?\}\s*[A-Za-z_][A-Za-z0-9_]*\s*;)", re.M)
@@ -720,6 +742,14 @@ def patch_upstream_sv(vtxt, is_v):
                             changed = True
                 out_lines.append(ln)
             vnew = "\n".join(out_lines) + ("\n" if vnew.endswith("\n") else "")
+    # Reset leaking default_nettype none at EOF (fixes atari7800)
+    if re.search(r"`default_nettype\s+none\b", vnew) and not re.search(r"`default_nettype\s+wire\b\s*$", vnew):
+        vnew = vnew.rstrip() + "\n`default_nettype wire\n"
+        changed = True
+    # neogeo irq.v: mixed initialized/uninitialized wire decls (Synth 8-1577)
+    if "wire B56_Q, B56_nQ = ~B56_Q, B52_Q, B52_nQ = ~B52_Q, C52_Q;" in vnew:
+        vnew = vnew.replace("wire B56_Q, B56_nQ = ~B56_Q, B52_Q, B52_nQ = ~B52_Q, C52_Q;", "wire B56_Q, B52_Q, C52_Q; wire B56_nQ = ~B56_Q; wire B52_nQ = ~B52_Q;")
+        changed = True
     return vnew, changed
 
 def patch_upstream_vhd(vtxt):
@@ -782,6 +812,10 @@ def patch_upstream_vhd(vtxt):
         changed = True
     if "VOICE_ID_TYPE'range" in vnew:
         vnew = vnew.replace("VOICE_ID_TYPE'range", "VOICE_ID_TYPE'low to VOICE_ID_TYPE'high")
+        changed = True
+    # snes CX4Map.vhd: 22-bit CART_ADDR and 23-bit ROM_MASK(22 downto 0) -> zero-extend CART_ADDR
+    if "CART_ADDR and ROM_MASK(22 downto 0)" in vnew and "('0' & CART_ADDR)" not in vnew:
+        vnew = vnew.replace("CART_ADDR and ROM_MASK(22 downto 0)", "('0' & CART_ADDR) and ROM_MASK(22 downto 0)")
         changed = True
     # tg16 HUC6280/psg.vhd: 5-bit WF_DATA xor 4-bit "1000" -> 5-bit "10000"
     if 'xor "1000";' in vnew:
