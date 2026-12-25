@@ -1,4 +1,4 @@
-/* kv260_webui.c - Zero-dep C HTTP/1.1 Companion Web Control Plane (v4) for KV260 MiSTer. */
+/* kv260_webui.c - Zero-dep C HTTP/1.1 Companion Web Control Plane (v5) for KV260 MiSTer. */
 #define _GNU_SOURCE
 #include "core_manifest.h"
 #include "hw_telemetry.h"
@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -19,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -42,6 +44,48 @@ static hps_io_host_t g_hps;
 static cdrom_cue_t   g_cdrom;
 static bool          g_cdrom_mounted = false;
 static char          g_cdrom_path[256] = "";
+
+#define WEBUI_MMIO_BASE      0x80000000u
+#define WEBUI_MMIO_SIZE      0x4000u
+#define WEBUI_REG_GAMMA_STAT 0x100Cu
+#define WEBUI_GAMMA_MAGIC    0x47414D00u
+#define WEBUI_REG_CRT_CTRL   0x2000u
+#define WEBUI_REG_ASCAL_CTRL 0x2010u
+
+static bool webui_fpga_operating(void) {
+    FILE *fp = fopen("/sys/class/fpga_manager/fpga0/state", "r");
+    if (!fp) return false;
+    char buf[64];
+    bool ok = (fgets(buf, sizeof(buf), fp) != NULL && strncmp(buf, "operating", 9) == 0);
+    fclose(fp);
+    return ok;
+}
+
+static bool webui_apply_scaler_mmio(bool allow_live, uint32_t ascal_ctrl, int scanlines_code) {
+    if (!allow_live) return false;
+    struct stat tst;
+    if (stat("/run/kv260-core-telemetry.json", &tst) != 0 || (time(NULL) - tst.st_mtime) > 10)
+        return false;
+    if (!webui_fpga_operating()) return false;
+    int fd = open("/dev/mem", O_RDWR | O_SYNC);
+    if (fd < 0) return false;
+    void *p = mmap(NULL, WEBUI_MMIO_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)WEBUI_MMIO_BASE);
+    if (p == MAP_FAILED) { close(fd); return false; }
+    volatile uint32_t *mmio = (volatile uint32_t *)p;
+    uint32_t gstat = mmio[WEBUI_REG_GAMMA_STAT >> 2];
+    bool ok = false;
+    if ((gstat & 0xFFFFFF00u) == WEBUI_GAMMA_MAGIC) {
+        mmio[WEBUI_REG_ASCAL_CTRL >> 2] = ascal_ctrl;
+        if (scanlines_code >= 0 && scanlines_code <= 3) {
+            uint32_t cur_crt = mmio[WEBUI_REG_CRT_CTRL >> 2];
+            mmio[WEBUI_REG_CRT_CTRL >> 2] = (cur_crt & ~0x3u) | (uint32_t)(scanlines_code & 3);
+        }
+        ok = true;
+    }
+    munmap(p, WEBUI_MMIO_SIZE);
+    close(fd);
+    return ok;
+}
 
 static bool is_safe_relpath(const char *s) {
     if (!s || !*s || strlen(s) > 200) return false;
@@ -269,7 +313,12 @@ static const char *INDEX_HTML =
     "img{width:100%;border-radius:6px;border:1px solid #1f3354;background:#000}"
     "pre{background:#070c16;padding:8px;border-radius:6px;overflow:auto;max-height:180px;font-size:.8rem;color:#a7f3d0}</style></head>"
     "<body><div style='max-width:1100px;margin:auto'><h1>KV260 MiSTer Platform - Companion WebUI</h1><div class='grid'>"
-    "<div class='card'><h2>Live Hardware Telemetry</h2><div id='telemetry'>Loading...</div></div>"
+    "<div class='card'><h2>Live Hardware Telemetry</h2><div id='corebadge' style='margin-bottom:8px;padding:6px 10px;border-radius:6px;background:#0f2942;border:1px solid #38bdf8;font-size:.9rem;font-weight:700;color:#7dd3fc'>Core Telemetry: idle</div><div id='telemetry'>Loading...</div></div>"
+    "<div class='card'><h2>Live Scaler &amp; Hardware TATE</h2>"
+    "<div class='stat'><span>Scaler Filter</span><div><button onclick=setScaler('nearest',null,null)>Nearest</button><button class='ok' onclick=setScaler('sharp_bilinear',null,null)>Sharp-Bilinear</button><button onclick=setScaler('bilinear',null,null)>Bilinear</button></div></div>"
+    "<div class='stat'><span>TATE Rotation</span><div><button onclick=setScaler(null,'0',null)>0&deg;</button><button onclick=setScaler(null,'90',null)>90&deg;</button><button onclick=setScaler(null,'180',null)>180&deg;</button><button onclick=setScaler(null,'270',null)>270&deg;</button></div></div>"
+    "<div class='stat'><span>CRT Scanlines</span><div><button onclick=setScaler(null,null,'0')>Off</button><button onclick=setScaler(null,null,'25')>25%</button><button onclick=setScaler(null,null,'50')>50%</button><button onclick=setScaler(null,null,'75')>75%</button></div></div>"
+    "<pre id='sc_out'>Loading scaler state...</pre></div>"
     "<div class='card'><h2>Cores &amp; Launch</h2><div id='cores'>Loading...</div><div style='margin-top:8px'><button class='warn' onclick='stopCore()'>Stop Core / Menu</button></div></div>"
     "<div class='card'><h2>Live View &amp; Record</h2><img id='shot' src='/api/screenshot.png' alt='KV260'>"
     "<div style='margin-top:6px'><button onclick='refreshShot()'>Snapshot</button>"
@@ -300,6 +349,7 @@ static const char *INDEX_HTML =
     "async function loadStatus(){var s=await j('/api/status');"
     "var p=s.has_power?(s.power_w.toFixed(2)+' W ('+s.voltage_v.toFixed(2)+'V / '+s.current_a.toFixed(2)+'A)'):'N/A';"
     "var t=s.has_temp?(s.die_temp_c.toFixed(1)+' C'):'N/A';"
+    "var cb=document.getElementById('corebadge');if(cb){var fps=(s.core_fps&&s.core_fps>0)?(s.core_fps.toFixed(2)+' FPS'):'idle';var res=s.core_res||'--';var pw=s.has_power?(s.power_w.toFixed(2)+' W'):'N/A';cb.textContent='Core: '+s.active_core+' | '+fps+' | '+res+' | '+s.core_frames+' frames | '+pw;}"
     "document.getElementById('telemetry').innerHTML='<div class=stat><span>Active</span><b>'+s.active_core+'</b></div>'"
     "+'<div class=stat><span>Board Power</span><b>'+p+'</b></div>'"
     "+'<div class=stat><span>Die Temp</span><b>'+t+'</b></div>'"
@@ -316,7 +366,9 @@ static const char *INDEX_HTML =
     "async function runScr(n){document.getElementById('sout').textContent='Running '+n+'...';var r=await j('/api/scripts/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script:n})});document.getElementById('sout').textContent=r.output||'(no output)';}"
     "async function loadInputs(){var d=await j('/api/inputs');document.getElementById('inputs').innerHTML=d.devices.length?d.devices.map(function(x){return '<div class=stat><span>'+x.name+'</span><b>P'+x.slot+' '+x.bus+'</b></div>';}).join(''):'No USB/BT controllers detected.';}"
     "async function setDV(en,m){var r=await j('/api/direct_video',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({direct_video:en,direct_video_mode:m})});document.getElementById('dvout').textContent=JSON.stringify(r);loadStatus();}"
-    "loadStatus();loadCores();loadIni();loadScripts();loadInputs();loadRecs();loadPeers();"
+    "async function loadScaler(){var d=await j('/api/scaler');document.getElementById('sc_out').textContent='Filter: '+d.filter+' | TATE: '+d.rotate+' deg | Scanlines: '+d.scanlines+'%';}"
+    "async function setScaler(f,r,sl){var b={};if(f!==null)b.filter=f;if(r!==null)b.rotate=r;if(sl!==null)b.scanlines=sl;var res=await j('/api/scaler',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});document.getElementById('sc_out').textContent='Filter: '+res.filter+' | TATE: '+res.rotate+' deg | Scanlines: '+res.scanlines+'% | live='+res.live_applied;loadStatus();}"
+    "loadStatus();loadCores();loadIni();loadScripts();loadInputs();loadRecs();loadPeers();loadScaler();"
     "setInterval(function(){loadStatus();loadPeers();loadRecs();},5000);</script></body></html>";
 
 static void handle_stream_child(int cfd, const char *query) {
@@ -750,6 +802,50 @@ static void handle_client(int cfd, int sfd) {
             "{\"ok\":true,\"direct_video\":\"%s\",\"direct_video_mode\":\"%s\",\"edid_guard\":\"dry_run_safe\"}",
             mister_ini_get(&dv_ini, "MiSTer", "direct_video", "0"),
             mister_ini_get(&dv_ini, "MiSTer", "direct_video_mode", "1920x240p60"));
+        send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
+        return;
+    }
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/scaler") == 0) {
+        mister_ini_t sc_ini; mister_ini_init(&sc_ini); mister_ini_load(&sc_ini, ini_path);
+        char out[256];
+        int ol = snprintf(out, sizeof(out),
+            "{\"filter\":\"%s\",\"rotate\":\"%s\",\"scanlines\":\"%s\"}",
+            mister_ini_get(&sc_ini, "MiSTer", "scaler_filter", "sharp_bilinear"),
+            mister_ini_get(&sc_ini, "MiSTer", "tate_rotate", "0"),
+            mister_ini_get(&sc_ini, "MiSTer", "scanlines", "0"));
+        send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
+        return;
+    }
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/api/scaler") == 0) {
+        char flt[32] = "", rot[16] = "", sl[16] = "";
+        json_get_str(body, "filter", flt, sizeof(flt));
+        json_get_str(body, "rotate", rot, sizeof(rot));
+        json_get_str(body, "scanlines", sl, sizeof(sl));
+        if ((flt[0] && strcmp(flt, "nearest") != 0 && strcmp(flt, "sharp_bilinear") != 0 && strcmp(flt, "bilinear") != 0) ||
+            (rot[0] && strcmp(rot, "0") != 0 && strcmp(rot, "90") != 0 && strcmp(rot, "180") != 0 && strcmp(rot, "270") != 0) ||
+            (sl[0]  && strcmp(sl,  "0") != 0 && strcmp(sl,  "25") != 0 && strcmp(sl,  "50") != 0 && strcmp(sl,  "75") != 0)) {
+            send_resp(cfd, 400, "Bad Request", "application/json", "{\"error\":\"invalid scaler param\"}", 32);
+            return;
+        }
+        mister_ini_t sc_ini; mister_ini_init(&sc_ini); mister_ini_load(&sc_ini, ini_path);
+        if (flt[0]) mister_ini_set(&sc_ini, "MiSTer", "scaler_filter", flt);
+        if (rot[0]) mister_ini_set(&sc_ini, "MiSTer", "tate_rotate", rot);
+        if (sl[0])  mister_ini_set(&sc_ini, "MiSTer", "scanlines", sl);
+        mister_ini_save(&sc_ini, ini_path);
+
+        const char *ef = mister_ini_get(&sc_ini, "MiSTer", "scaler_filter", "sharp_bilinear");
+        const char *er = mister_ini_get(&sc_ini, "MiSTer", "tate_rotate", "0");
+        const char *es = mister_ini_get(&sc_ini, "MiSTer", "scanlines", "0");
+        uint32_t fcode = (strcmp(ef, "sharp_bilinear") == 0) ? 1u : (strcmp(ef, "bilinear") == 0) ? 2u : 0u;
+        uint32_t rcode = (strcmp(er, "90") == 0) ? 1u : (strcmp(er, "180") == 0) ? 2u : (strcmp(er, "270") == 0) ? 3u : 0u;
+        int scode      = (strcmp(es, "25") == 0) ? 1  : (strcmp(es, "50") == 0) ? 2  : (strcmp(es, "75") == 0) ? 3  : 0;
+        uint32_t ascal_ctrl = (fcode << 4) | 0x04u | (rcode & 3u);
+        bool live_ok = webui_apply_scaler_mmio(!g_root[0], ascal_ctrl, scode);
+
+        char out[256];
+        int ol = snprintf(out, sizeof(out),
+            "{\"ok\":true,\"filter\":\"%s\",\"rotate\":\"%s\",\"scanlines\":\"%s\",\"ascal_ctrl\":\"0x%02X\",\"live_applied\":%s}",
+            ef, er, es, ascal_ctrl, live_ok ? "true" : "false");
         send_resp(cfd, 200, "OK", "application/json", out, (size_t)ol);
         return;
     }

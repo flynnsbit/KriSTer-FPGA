@@ -331,7 +331,7 @@ module kv260_ascal #(
 
 	// Track parked raster (testbench idle) vs live raster for tear-free VBlank commit
 	reg [11:0] out_x_d, out_y_d;
-	wire vblank_commit = (!out_de && (out_y == 12'd0 || out_y >= lat_out_h || (out_x == out_x_d && out_y == out_y_d))) ||
+	wire vblank_commit = (!out_de && (out_y >= lat_out_h || (out_x == out_x_d && out_y == out_y_d))) ||
 	                     (out_x == 12'd0 && out_y == 12'd0);
 
 	// Iterative 32-bit unsigned restoring divider (3 sequential divisions: vp_dim, step_x, step_y)
@@ -751,10 +751,12 @@ module kv260_ascal #(
 	reg [7:0]  wx_s5, wy_s5;
 	reg        de_s5, in_vp_s5;
 
-	wire [7:0] wx_c4 = (filter_mode == 2'b01) ? ((fx_s4 < 8'd64) ? {fx_s4[5:0], 2'b00} : 8'd255) :
-	                   (filter_mode == 2'b10) ? fx_s4 : 8'd255;
-	wire [7:0] wy_c4 = (filter_mode == 2'b01) ? ((fy_s4 < 8'd64) ? {fy_s4[5:0], 2'b00} : 8'd255) :
-	                   (filter_mode == 2'b10) ? fy_s4 : 8'd255;
+	// Force nearest-neighbor when downscaling vertically (step_y > 1.0) so row_buf stays valid
+	wire [1:0] eff_filter = (step_y > 28'h001_0000) ? 2'b00 : filter_mode;
+	wire [7:0] wx_c4 = (eff_filter == 2'b01) ? ((fx_s4 < 8'd64) ? {fx_s4[5:0], 2'b00} : 8'd255) :
+	                   (eff_filter == 2'b10) ? fx_s4 : 8'd255;
+	wire [7:0] wy_c4 = (eff_filter == 2'b01) ? ((fy_s4 < 8'd64) ? {fy_s4[5:0], 2'b00} : 8'd255) :
+	                   (eff_filter == 2'b10) ? fy_s4 : 8'd255;
 
 	always @(posedge clk_out) begin
 		if (rst_out) begin

@@ -138,29 +138,41 @@ module kv260_ddr_fb #(
 	assign m_axi_arqos   = 4'd0;
 
 	// =========================================================================
-	// 1. Triple-Buffer Bank CDC (clk_video <-> clk_out)
+	// 1. Triple-Buffer Bank CDC (clk_video <-> m_axi_aclk <-> clk_out)
 	// =========================================================================
 	reg [1:0]  wr_buf_vid;
-	reg [1:0]  ready_buf_vid;
-	reg        ready_tog_vid;
-	reg [11:0] meas_w_vid, meas_h_vid;
+	reg [11:0] meas_w_vid;
 	reg [31:0] frames_written_vid;
+	reg        wfifo_ovf;
+
+	// Published from m_axi_aclk strictly after WS_B acks final burst of frame (EOF marker)
+	reg [1:0]  ready_buf_axi;
+	reg        ready_tog_axi;
+	reg [11:0] meas_w_axi, meas_h_axi;
+	reg [31:0] frames_written_axi;
 
 	assign wr_buf_idx    = wr_buf_vid;
-	assign ready_buf_idx = ready_buf_vid;
+	assign ready_buf_idx = ready_buf_axi;
 
-	reg [1:0] rd_buf_out;
+	reg [1:0]  rd_buf_out;
+	reg        rd_buf_tog_out;
 	assign rd_buf_idx = rd_buf_out;
 
-	// Sync rd_buf_out (clk_out -> clk_video)
-	(* ASYNC_REG = "TRUE" *) reg [1:0] rd_buf_vid_s0, rd_buf_vid_s1;
+	// Toggle-handshake CDC for rd_buf_out (clk_out -> clk_video, zero multi-bit skew)
+	(* ASYNC_REG = "TRUE" *) reg rd_buf_tog_vid_s0, rd_buf_tog_vid_s1, rd_buf_tog_vid_s2;
+	reg [1:0] rd_buf_vid_lat;
 	always @(posedge clk_video) begin
 		if (rst_video) begin
-			rd_buf_vid_s0 <= 2'd0;
-			rd_buf_vid_s1 <= 2'd0;
+			rd_buf_tog_vid_s0 <= 1'b0;
+			rd_buf_tog_vid_s1 <= 1'b0;
+			rd_buf_tog_vid_s2 <= 1'b0;
+			rd_buf_vid_lat    <= 2'd0;
 		end else begin
-			rd_buf_vid_s0 <= rd_buf_out;
-			rd_buf_vid_s1 <= rd_buf_vid_s0;
+			rd_buf_tog_vid_s0 <= rd_buf_tog_out;
+			rd_buf_tog_vid_s1 <= rd_buf_tog_vid_s0;
+			rd_buf_tog_vid_s2 <= rd_buf_tog_vid_s1;
+			if (rd_buf_tog_vid_s1 != rd_buf_tog_vid_s2)
+				rd_buf_vid_lat <= rd_buf_out;
 		end
 	end
 
@@ -178,11 +190,12 @@ module kv260_ddr_fb #(
 
 	// =========================================================================
 	// 2. Gray-Coded Async Write FIFO (clk_video -> m_axi_aclk)
-	//    Entry (86b): {buf[1:0], dst_y[10:0], beat_x[8:0], pix64[63:0]}
+	//    Entry (87b): {is_eof, buf[1:0], dst_y[10:0], beat_x[8:0], pix64[63:0]}
+	//    When is_eof=1, pix64 carries {8'd0, meas_w[11:0], meas_h[11:0], frames[31:0]}.
 	// =========================================================================
 	localparam int WFIFO_AW    = 6; // 64 entries
 	localparam int WFIFO_DEPTH = 1 << WFIFO_AW;
-	localparam int WFIFO_W     = 2 + 11 + 9 + 64;
+	localparam int WFIFO_W     = 1 + 2 + 11 + 9 + 64;
 
 	(* ram_style = "distributed" *) reg [WFIFO_W-1:0] wfifo_mem [0:WFIFO_DEPTH-1];
 
@@ -234,16 +247,17 @@ module kv260_ddr_fb #(
 	reg        last_f1;
 
 	wire [10:0] dst_y_cur = (deint_mode == 2'b10) ? {wr_y[9:0], vga_f1} : wr_y;
+	wire [10:0] dst_y_eol = (deint_mode == 2'b10) ? {wr_y[9:0], last_f1} : wr_y;
 	wire [31:0] cur_pix32 = {8'h00, vga_r, vga_g, vga_b};
+	wire [11:0] eof_meas_h = (deint_mode == 2'b10) ? {1'b0, wr_y[9:0], 1'b0} : {1'b0, wr_y};
+	wire [31:0] eof_frames = frames_written_vid + 32'd1;
 
 	always @(posedge clk_video) begin
 		if (rst_video) begin
 			wr_buf_vid         <= 2'd0;
-			ready_buf_vid      <= 2'd0;
-			ready_tog_vid      <= 1'b0;
 			meas_w_vid         <= 12'd0;
-			meas_h_vid         <= 12'd0;
 			frames_written_vid <= 32'd0;
+			wfifo_ovf          <= 1'b0;
 			wr_x               <= 11'd0;
 			wr_y               <= 11'd0;
 			pix_half           <= 1'b0;
@@ -262,25 +276,21 @@ module kv260_ddr_fb #(
 			prev_vs <= vga_vs;
 
 			if (vga_vs && !prev_vs) begin
-				// VSync rising edge: finalize frame/field
-				if (frame_had_de) begin
-					if (deint_mode == 2'b10) begin
-						// Weave: publish completed progressive frame after odd field (f1=1)
-						meas_h_vid <= {1'b0, wr_y[9:0], 1'b0};
-						if (last_f1) begin
-							ready_buf_vid      <= wr_buf_vid;
-							ready_tog_vid      <= ~ready_tog_vid;
-							wr_buf_vid         <= pick_next_buf(wr_buf_vid, rd_buf_vid_s1);
-							frames_written_vid <= frames_written_vid + 32'd1;
-						end
+				// VSync rising edge: push EOF marker into wfifo so m_axi_aclk publishes
+				// ready_tog_axi strictly after WS_B acks the final AXI4 write burst.
+				if (frame_had_de && ((deint_mode != 2'b10) || last_f1)) begin
+					if (!wfifo_full) begin
+						wfifo_mem[wfifo_wbin[WFIFO_AW-1:0]] <= {
+							1'b1, wr_buf_vid, 11'd0, 9'd0,
+							8'd0, meas_w_vid, eof_meas_h, eof_frames
+						};
+						wfifo_wbin  <= wfifo_wbin_next;
+						wfifo_wgray <= wfifo_wgray_next;
 					end else begin
-						// Progressive or Bob: publish every field/frame
-						meas_h_vid         <= {1'b0, wr_y};
-						ready_buf_vid      <= wr_buf_vid;
-						ready_tog_vid      <= ~ready_tog_vid;
-						wr_buf_vid         <= pick_next_buf(wr_buf_vid, rd_buf_vid_s1);
-						frames_written_vid <= frames_written_vid + 32'd1;
+						wfifo_ovf <= 1'b1;
 					end
+					wr_buf_vid         <= pick_next_buf(wr_buf_vid, rd_buf_vid_lat);
+					frames_written_vid <= eof_frames;
 				end
 				wr_x         <= 11'd0;
 				wr_y         <= 11'd0;
@@ -299,23 +309,29 @@ module kv260_ddr_fb #(
 						pix_half <= 1'b0;
 						if (!wfifo_full) begin
 							wfifo_mem[wfifo_wbin[WFIFO_AW-1:0]] <= {
-								wr_buf_vid, dst_y_cur, wr_x[9:1], cur_pix32, pix_lo
+								1'b0, wr_buf_vid, dst_y_cur, wr_x[9:1], cur_pix32, pix_lo
 							};
 							wfifo_wbin  <= wfifo_wbin_next;
 							wfifo_wgray <= wfifo_wgray_next;
+						end else begin
+							wfifo_ovf <= 1'b1;
 						end
 					end
 				end
 				wr_x <= wr_x + 11'd1;
 			end else if ((prev_de && !vga_de) || (vga_hs && !prev_hs && line_had_de)) begin
-				// End of active line
+				// End of active line (use last_f1 for weave odd-pixel flush)
 				if (line_had_de) begin
-					if (pix_half && wr_x <= MAX_W_U11 && dst_y_cur < MAX_H_U11 && !wfifo_full) begin
-						wfifo_mem[wfifo_wbin[WFIFO_AW-1:0]] <= {
-							wr_buf_vid, dst_y_cur, wr_x[9:1], 32'd0, pix_lo
-						};
-						wfifo_wbin  <= wfifo_wbin_next;
-						wfifo_wgray <= wfifo_wgray_next;
+					if (pix_half && wr_x <= MAX_W_U11 && dst_y_eol < MAX_H_U11) begin
+						if (!wfifo_full) begin
+							wfifo_mem[wfifo_wbin[WFIFO_AW-1:0]] <= {
+								1'b0, wr_buf_vid, dst_y_eol, wr_x[9:1], 32'd0, pix_lo
+							};
+							wfifo_wbin  <= wfifo_wbin_next;
+							wfifo_wgray <= wfifo_wgray_next;
+						end else begin
+							wfifo_ovf <= 1'b1;
+						end
 					end
 					if (wr_x > 11'd0)
 						meas_w_vid <= {1'b0, wr_x};
@@ -346,14 +362,16 @@ module kv260_ddr_fb #(
 	reg [1:0] w_state;
 
 	wire [WFIFO_W-1:0] wfifo_head = wfifo_mem[wfifo_rbin[WFIFO_AW-1:0]];
-	wire [1:0]  head_buf   = wfifo_head[85:84];
-	wire [10:0] head_y     = wfifo_head[83:73];
-	wire [8:0]  head_beat  = wfifo_head[72:64];
-	wire [63:0] head_pix64 = wfifo_head[63:0];
+	wire        head_is_eof = wfifo_head[86];
+	wire [1:0]  head_buf    = wfifo_head[85:84];
+	wire [10:0] head_y      = wfifo_head[83:73];
+	wire [8:0]  head_beat   = wfifo_head[72:64];
+	wire [63:0] head_pix64  = wfifo_head[63:0];
 
 	wire [8:0] wb_next_beat = wb_beat + {4'd0, wb_cnt};
-	wire head_contig = (wb_cnt == 5'd0) ||
-	                   ((head_buf == wb_buf) && (head_y == wb_y) && (head_beat == wb_next_beat));
+	wire head_contig = !head_is_eof &&
+	                   ((wb_cnt == 5'd0) ||
+	                    ((head_buf == wb_buf) && (head_y == wb_y) && (head_beat == wb_next_beat)));
 
 	wire [31:0] wr_raw_off  = ({30'd0, wb_buf} * BANK_STRIDE) +
 	                          ({21'd0, wb_y}   * LINE_STRIDE) +
@@ -383,13 +401,27 @@ module kv260_ddr_fb #(
 			m_axi_awlen   <= 8'd0;
 			m_axi_awvalid <= 1'b0;
 			m_axi_wdata   <= 64'd0;
-			m_axi_wlast   <= 1'b0;
-			m_axi_wvalid  <= 1'b0;
-			axi_wr_err    <= 1'b0;
+			m_axi_wlast        <= 1'b0;
+			m_axi_wvalid       <= 1'b0;
+			axi_wr_err         <= 1'b0;
+			ready_buf_axi      <= 2'd0;
+			ready_tog_axi      <= 1'b0;
+			meas_w_axi         <= 12'd0;
+			meas_h_axi         <= 12'd0;
+			frames_written_axi <= 32'd0;
 		end else begin
 			case (w_state)
 				WS_COLLECT: begin
-					if (!wfifo_empty && (wb_cnt < BURST_MAX) && head_contig) begin
+					if (!wfifo_empty && head_is_eof && (wb_cnt == 5'd0)) begin
+						// All prior bursts of this frame have been ACKed in WS_B; publish now!
+						ready_buf_axi      <= head_buf;
+						meas_w_axi         <= head_pix64[55:44];
+						meas_h_axi         <= head_pix64[43:32];
+						frames_written_axi <= head_pix64[31:0];
+						ready_tog_axi      <= ~ready_tog_axi;
+						wfifo_rbin         <= wfifo_rbin + {{WFIFO_AW{1'b0}}, 1'b1};
+						wfifo_rgray        <= bin2gray(wfifo_rbin + {{WFIFO_AW{1'b0}}, 1'b1});
+					end else if (!wfifo_empty && (wb_cnt < BURST_MAX) && head_contig) begin
 						if (wb_cnt == 5'd0) begin
 							wb_buf  <= head_buf;
 							wb_y    <= head_y;
@@ -588,11 +620,18 @@ module kv260_ddr_fb #(
 		end
 	end
 
+	(* ASYNC_REG = "TRUE" *) reg wfifo_ovf_axi_s0, wfifo_ovf_axi_s1;
 	always @(posedge m_axi_aclk) begin
-		if (!m_axi_aresetn)
-			axi_err <= 1'b0;
-		else if (axi_wr_err || axi_rd_err)
-			axi_err <= 1'b1;
+		if (!m_axi_aresetn) begin
+			wfifo_ovf_axi_s0 <= 1'b0;
+			wfifo_ovf_axi_s1 <= 1'b0;
+			axi_err          <= 1'b0;
+		end else begin
+			wfifo_ovf_axi_s0 <= wfifo_ovf;
+			wfifo_ovf_axi_s1 <= wfifo_ovf_axi_s0;
+			if (axi_wr_err || axi_rd_err || wfifo_ovf_axi_s1)
+				axi_err <= 1'b1;
+		end
 	end
 
 	// =========================================================================
@@ -614,6 +653,7 @@ module kv260_ddr_fb #(
 			ready_tog_out_s2  <= 1'b0;
 			ready_buf_lat_out <= 2'd0;
 			rd_buf_out        <= 2'd0;
+			rd_buf_tog_out    <= 1'b0;
 			meas_w            <= 12'd0;
 			meas_h            <= 12'd0;
 			frames_written    <= 32'd0;
@@ -624,22 +664,23 @@ module kv260_ddr_fb #(
 			pref_y_out        <= 11'd0;
 			pref_beats_out    <= 10'd320;
 		end else begin
-			ready_tog_out_s0 <= ready_tog_vid;
+			ready_tog_out_s0 <= ready_tog_axi;
 			ready_tog_out_s1 <= ready_tog_out_s0;
 			ready_tog_out_s2 <= ready_tog_out_s1;
 			prev_out_vs      <= out_vs;
 			prev_out_de      <= out_de;
 
 			if (ready_tog_out_s1 != ready_tog_out_s2) begin
-				ready_buf_lat_out <= ready_buf_vid;
-				meas_w            <= meas_w_vid;
-				meas_h            <= meas_h_vid;
-				frames_written    <= frames_written_vid;
+				ready_buf_lat_out <= ready_buf_axi;
+				meas_w            <= meas_w_axi;
+				meas_h            <= meas_h_axi;
+				frames_written    <= frames_written_axi;
 			end
 
 			if (out_vs && !prev_out_vs) begin
-				// Atomic tear-free bank swap at VBlank + prefetch line 0
+				// Atomic tear-free bank swap at VBlank + toggle CDC + prefetch line 0
 				rd_buf_out     <= ready_buf_lat_out;
+				rd_buf_tog_out <= ~rd_buf_tog_out;
 				pref_buf_out   <= ready_buf_lat_out;
 				pref_y_out     <= 11'd0;
 				pref_beats_out <= eff_beats;

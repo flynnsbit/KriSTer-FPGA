@@ -85,4 +85,10 @@ CODE5=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d '{"action":"mount","sl
 SAVES=$(curl -sf "http://127.0.0.1:$PORT/api/saves")
 echo "$SAVES" | grep -q '"core":"snes"'
 echo "$SAVES" | grep -q '"file":"zelda.sav"'
-echo "PASS: test_webui v4 (all v1..v3 + /api/media VD/.cue TOC + /api/saves)"
+# v5: /api/scaler GET + POST + invalid rejection
+curl -sf "http://127.0.0.1:${PORT}/api/scaler" | grep -q '"filter":"sharp_bilinear"'
+curl -sf -X POST -H 'Content-Type: application/json' -d '{"filter":"sharp_bilinear","rotate":"90","scanlines":"50"}' "http://127.0.0.1:${PORT}/api/scaler" | grep -q '"ascal_ctrl":"0x15"'
+curl -sf "http://127.0.0.1:${PORT}/api/scaler" | grep -q '"rotate":"90"'
+BAD_SC=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"filter":"bogus"}' "http://127.0.0.1:${PORT}/api/scaler")
+[ "$BAD_SC" = "400" ] || { echo "FAIL: expected 400 on bad scaler filter, got $BAD_SC"; exit 1; }
+echo "PASS: test_webui v5 (all v1..v4 + /api/scaler filter/TATE/scanlines + corebadge)"
