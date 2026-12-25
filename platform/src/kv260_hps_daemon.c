@@ -641,53 +641,141 @@ static bool mra_get_attr(const char *tag, const char *attr, char *out, size_t ou
     return true;
 }
 
+static int mra_hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 static size_t mra_parse_hex_bytes(const char *s, uint8_t *out, size_t max_len) {
     size_t n = 0;
     while (*s && n < max_len) {
         while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n' || *s == ',') s++;
         if (!*s) break;
-        char *end = NULL;
-        unsigned long v = strtoul(s, &end, 16);
-        if (end == s) break;
-        out[n++] = (uint8_t)(v & 0xFFu);
-        s = end;
+        if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+        int hi = mra_hex_val(s[0]);
+        if (hi < 0) break;
+        int lo = mra_hex_val(s[1]);
+        if (lo >= 0) {
+            out[n++] = (uint8_t)((hi << 4) | lo);
+            s += 2;
+        } else {
+            out[n++] = (uint8_t)hi;
+            s += 1;
+        }
     }
     return n;
 }
 
+static uint8_t *mra_unzip_entry(const char *zpath, const char *entry_name, size_t *out_len) {
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd), "unzip -p \"%s\" \"%s\" 2>/dev/null", zpath, entry_name);
+    FILE *pp = popen(cmd, "r");
+    if (!pp) return NULL;
+    size_t cap = 65536, len = 0;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) { pclose(pp); return NULL; }
+    for (;;) {
+        if (len + 16384 > cap) {
+            cap *= 2;
+            uint8_t *nb = (uint8_t *)realloc(buf, cap);
+            if (!nb) { free(buf); buf = NULL; break; }
+            buf = nb;
+        }
+        size_t r = fread(buf + len, 1, cap - len, pp);
+        if (r == 0) break;
+        len += r;
+    }
+    int st = pclose(pp);
+    if (buf && st == 0 && len > 0) {
+        *out_len = len;
+        return buf;
+    }
+    free(buf);
+    return NULL;
+}
+
+/* Match entry inside a MAME zip by CRC32 (case-insensitive) or basename fallback */
+static bool mra_find_zip_entry(const char *zpath, const char *want_crc, const char *want_name,
+                               char *out_entry, size_t out_sz) {
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd), "unzip -v \"%s\" 2>/dev/null", zpath);
+    FILE *pp = popen(cmd, "r");
+    if (!pp) return false;
+    char line[1024];
+    char base_match[512] = "";
+    bool found_crc = false;
+    while (fgets(line, sizeof(line), pp)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        /* unzip -v columns: Length Method Size Cmpr Date Time CRC-32 Name */
+        char *toks[8];
+        int nt = 0;
+        char *q = line;
+        while (*q && nt < 7) {
+            while (*q == ' ' || *q == '\t') q++;
+            if (!*q) break;
+            toks[nt++] = q;
+            while (*q && *q != ' ' && *q != '\t') q++;
+            if (*q) *q++ = '\0';
+        }
+        if (nt < 7) continue;
+        while (*q == ' ' || *q == '\t') q++;
+        if (!*q) continue;
+        const char *crc = toks[6];
+        const char *ename = q;
+        if (strlen(crc) != 8) continue;
+        if (want_crc && want_crc[0] && strcasecmp(crc, want_crc) == 0) {
+            snprintf(out_entry, out_sz, "%s", ename);
+            found_crc = true;
+            break;
+        }
+        if (!base_match[0] && want_name && want_name[0]) {
+            const char *slash = strrchr(ename, '/');
+            const char *bn = slash ? slash + 1 : ename;
+            if (strcasecmp(bn, want_name) == 0) {
+                snprintf(base_match, sizeof(base_match), "%s", ename);
+            }
+        }
+    }
+    pclose(pp);
+    if (found_crc) return true;
+    if (base_match[0]) {
+        snprintf(out_entry, out_sz, "%s", base_match);
+        return true;
+    }
+    return false;
+}
+
 static uint8_t *mra_extract_from_zips(const char *mame_dir, const char *zip_list,
-                                      const char *part_name, size_t *out_len) {
+                                      const char *part_name, const char *part_crc,
+                                      size_t *out_len) {
     char zcopy[512];
     snprintf(zcopy, sizeof(zcopy), "%s", zip_list);
     char *saveptr = NULL;
+    /* Pass 1: exact name match */
     for (char *tok = strtok_r(zcopy, "|", &saveptr); tok; tok = strtok_r(NULL, "|", &saveptr)) {
         char zpath[512];
         snprintf(zpath, sizeof(zpath), "%s/%s", mame_dir, tok);
         if (access(zpath, R_OK) != 0) continue;
-        char cmd[1024];
-        snprintf(cmd, sizeof(cmd), "unzip -p \"%s\" \"%s\" 2>/dev/null", zpath, part_name);
-        FILE *pp = popen(cmd, "r");
-        if (!pp) continue;
-        size_t cap = 65536, len = 0;
-        uint8_t *buf = (uint8_t *)malloc(cap);
-        if (!buf) { pclose(pp); continue; }
-        for (;;) {
-            if (len + 16384 > cap) {
-                cap *= 2;
-                uint8_t *nb = (uint8_t *)realloc(buf, cap);
-                if (!nb) { free(buf); buf = NULL; break; }
-                buf = nb;
-            }
-            size_t r = fread(buf + len, 1, cap - len, pp);
-            if (r == 0) break;
-            len += r;
+        if (part_name && part_name[0]) {
+            uint8_t *buf = mra_unzip_entry(zpath, part_name, out_len);
+            if (buf) return buf;
         }
-        int st = pclose(pp);
-        if (buf && st == 0 && len > 0) {
-            *out_len = len;
-            return buf;
+    }
+    /* Pass 2: MiSTer MRA parity fallback — match by CRC32 or merged-zip basename */
+    snprintf(zcopy, sizeof(zcopy), "%s", zip_list);
+    saveptr = NULL;
+    for (char *tok = strtok_r(zcopy, "|", &saveptr); tok; tok = strtok_r(NULL, "|", &saveptr)) {
+        char zpath[512];
+        snprintf(zpath, sizeof(zpath), "%s/%s", mame_dir, tok);
+        if (access(zpath, R_OK) != 0) continue;
+        char matched[512];
+        if (mra_find_zip_entry(zpath, part_crc, part_name, matched, sizeof(matched))) {
+            uint8_t *buf = mra_unzip_entry(zpath, matched, out_len);
+            if (buf) return buf;
         }
-        free(buf);
     }
     return NULL;
 }
@@ -774,16 +862,17 @@ static int daemon_load_mra(hps_io_host_t *host, daemon_mmio_t *mmio,
         } else if (strncmp(tag, "</rom", 5) == 0) {
             cur_rom_idx = -1;
         } else if (strncmp(tag, "<part", 5) == 0 && (tag[5] == ' ' || tag[5] == '>' || tag[5] == '/')) {
-            char pname[256] = "", rep_s[32] = "";
+            char pname[256] = "", pcrc[32] = "", rep_s[32] = "";
             bool has_name = mra_get_attr(tag, "name", pname, sizeof(pname)) && pname[0];
+            bool has_crc  = mra_get_attr(tag, "crc", pcrc, sizeof(pcrc)) && pcrc[0];
             size_t repeat = 1;
             if (mra_get_attr(tag, "repeat", rep_s, sizeof(rep_s)) && rep_s[0]) {
                 repeat = (size_t)strtoull(rep_s, NULL, 0);
                 if (repeat == 0) repeat = 1;
             }
-            if (cur_rom_idx == 0 && has_name && cur_zip[0]) {
+            if (cur_rom_idx == 0 && (has_name || has_crc) && cur_zip[0]) {
                 size_t plen = 0;
-                uint8_t *pdata = mra_extract_from_zips(mame_dir, cur_zip, pname, &plen);
+                uint8_t *pdata = mra_extract_from_zips(mame_dir, cur_zip, pname, pcrc, &plen);
                 if (!pdata) {
                     fprintf(stderr, "kv260-hps-daemon: MRA missing part '%s' in '%s'\n", pname, cur_zip);
                     free(rom0); free(xml);
@@ -807,8 +896,9 @@ static int daemon_load_mra(hps_io_host_t *host, daemon_mmio_t *mmio,
                     char *inner = (char *)calloc(1, ilen + 1);
                     if (inner) {
                         memcpy(inner, gt + 1, ilen);
-                        uint8_t tmpb[256];
-                        size_t nb = mra_parse_hex_bytes(inner, tmpb, sizeof(tmpb));
+                        size_t tmp_cap = ilen / 2 + 16;
+                        uint8_t *tmpb = (uint8_t *)malloc(tmp_cap);
+                        size_t nb = tmpb ? mra_parse_hex_bytes(inner, tmpb, tmp_cap) : 0;
                         free(inner);
                         if (cur_rom_idx == 1 && nb > 0) {
                             for (size_t k = 0; k < nb && mod_len < sizeof(mod_bytes); k++)
@@ -824,6 +914,7 @@ static int daemon_load_mra(hps_io_host_t *host, daemon_mmio_t *mmio,
                                 rom0_len += nb;
                             }
                         }
+                        free(tmpb);
                     }
                     p = endp + 7;
                     continue;

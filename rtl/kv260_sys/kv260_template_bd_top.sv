@@ -9,8 +9,8 @@
 // are strictly hardware-masked inside KV260's 64 MB reserved-memory region dirtfox_rom@40000000.
 
 module kv260_template_bd_top #(
-	parameter int FB_W = 320,
-	parameter int FB_H = 240
+	parameter int FB_W = 640,
+	parameter int FB_H = 256
 ) (
 	input  wire        pl_clk0,
 	input  wire        pl_clk1,

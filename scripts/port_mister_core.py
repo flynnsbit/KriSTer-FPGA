@@ -1127,6 +1127,51 @@ def patch_upstream_vhd(vtxt):
             changed = True
     return vnew, changed
 
+
+def collect_vhdl_default_one_ports(files):
+    """Find VHDL entities whose IN STD_LOGIC ports default to '1' (e.g. dpram enable_a/enable_b).
+    Vivado ties omitted Verilog->VHDL input ports to 1'b0 instead of honoring VHDL := '1'."""
+    out = {}
+    ent_re = re.compile(r"\bentity\s+([A-Za-z_][A-Za-z0-9_]*)\s+is\b(.*?)\bend\s+(?:entity\s+)?\1\s*;", re.I | re.S)
+    port_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*in\s+std_logic\s*:=\s*'1'", re.I)
+    for _k, p in files:
+        if not p.lower().endswith((".vhd", ".vhdl")):
+            continue
+        txt = open(p, "r", errors="ignore").read()
+        for m in ent_re.finditer(txt):
+            ename = m.group(1)
+            ports = [pm.group(1) for pm in port_re.finditer(m.group(2)) if not pm.group(1).lower().startswith("clock")]
+            if ports:
+                out[ename] = ports
+    return out
+
+def inject_vhdl_default_ones(vtxt, vhdl_def1):
+    """Inject .port(1'b1) on Verilog/SV named-port instantiations of VHDL entities that omit := '1' inputs."""
+    if not vhdl_def1:
+        return vtxt, False
+    changed = False
+    vnew = vtxt
+    for ename, ports in vhdl_def1.items():
+        if ename not in vnew:
+            continue
+        inst_re = re.compile(
+            r"(\b" + re.escape(ename) + r"\b\s*(?:#\s*\([^;]*?\)\s*)?[A-Za-z_][A-Za-z0-9_]*\s*\()([^;]*?)(\)\s*;)",
+            re.S,
+        )
+        def _repl(m):
+            nonlocal changed
+            head, body, tail = m.group(1), m.group(2), m.group(3)
+            if "." not in body:
+                return m.group(0)
+            missing = [pt for pt in ports if not re.search(r"\." + re.escape(pt) + r"\s*\(", body, re.I)]
+            if not missing:
+                return m.group(0)
+            changed = True
+            inj = "".join(f".{pt}(1'b1), " for pt in missing)
+            return head + inj + body + tail
+        vnew = inst_re.sub(_repl, vnew)
+    return vnew, changed
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--core", required=True)
@@ -1145,6 +1190,7 @@ def main():
     files, macros, inc_dirs = parse_qsf_and_qip(qsf, args.repo)
     emu_path = find_emu_file(files, args.repo)
     files = [(k, p) for (k, p) in files if os.path.abspath(p) != os.path.abspath(emu_path)]
+    vhdl_def1 = collect_vhdl_default_one_ports(files)
     # Patch Quartus-permissive VHDL/SV/V idioms for Vivado 2024.1
     patched_files = []
     for idx, (k, p) in enumerate(files):
@@ -1160,6 +1206,8 @@ def main():
         elif pl.endswith((".v", ".sv")):
             vtxt = open(p, "r", errors="ignore").read()
             vnew, changed = patch_upstream_sv(vtxt, pl.endswith(".v"))
+            vnew, c_def1 = inject_vhdl_default_ones(vnew, vhdl_def1)
+            changed = changed or c_def1
             if changed:
                 out_v = os.path.join(out_src, f"p{idx}_" + os.path.basename(p))
                 open(out_v, "w").write(vnew)
@@ -1171,6 +1219,11 @@ def main():
     sol = solve_mmcm(freqs)
     generate_pll_sv(sol, os.path.join(out_src, "pll.sv"))
     _, _, n_hps = patch_emu_and_build_adapter(emu_path, args.repo, args.core, out_src)
+    if vhdl_def1:
+        _ep = os.path.join(out_src, "emu_patched.sv")
+        _et, _ec = inject_vhdl_default_ones(open(_ep, "r", errors="ignore").read(), vhdl_def1)
+        if _ec:
+            open(_ep, "w").write(_et)
     tcl_path = generate_vivado_tcl(args.core, args.dirtfox, build_dir, out_src, files, inc_dirs, macros, args.jobs)
     kvcore_path = os.path.join(args.out_root, args.core, f"{args.core}.kvcore")
     write_kvcore_manifest(args.core, args.category, kvcore_path)

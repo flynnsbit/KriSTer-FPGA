@@ -1,7 +1,7 @@
 // Verilog-2001 wrapper for Vivado IP Integrator module reference around kv260_template_bd_top.sv
 module kv260_template_bd_wrapper #(
-	parameter FB_W = 320,
-	parameter FB_H = 240
+	parameter FB_W = 640,
+	parameter FB_H = 256
 ) (
 	(* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 pl_clk0 CLK" *)
 	input  wire        pl_clk0,

@@ -114,6 +114,9 @@ module kv260_ascal #(
 	// 1. Core video capture, async FIFO push & resolution measurement (clk_video)
 	// =========================================================================
 	reg [11:0]        cur_x;
+	reg [11:0]        raw_x;
+	reg [11:0]        raw_max_w;
+	reg               sub2_x;
 	reg [11:0]        cur_y;
 	reg [11:0]        frame_max_w;
 	reg [URAM_AW-1:0] wr_row_base;
@@ -143,6 +146,9 @@ module kv260_ascal #(
 	always @(posedge clk_video) begin
 		if (rst_video) begin
 			cur_x            <= 12'd0;
+			raw_x            <= 12'd0;
+			raw_max_w        <= 12'd0;
+			sub2_x           <= 1'b0;
 			cur_y            <= 12'd0;
 			frame_max_w      <= 12'd0;
 			wr_row_base      <= {URAM_AW{1'b0}};
@@ -178,25 +184,31 @@ module kv260_ascal #(
 				prev_vs <= vga_vs;
 				prev_hs <= vga_hs;
 
-				// Active pixel write -> push into async FIFO
+				// Active pixel write -> push into async FIFO (auto 2x H-subsample when raw_max_w > FB_W)
 				if (vga_de) begin
-					if (cur_x < FB_W_U12 && cur_y < FB_H_U12 && !fifo_full) begin
-						pix_fifo_mem[wr_bin[FIFO_AW-1:0]] <= {wr_word_addr, wr_x_slot, vga_r, vga_g, vga_b};
-						wr_bin  <= wr_bin_next;
-						wr_gray <= bin2gray(wr_bin_next);
-					end
-					ddr_wr_valid   <= 1'b1;
-					ddr_wr_pix_idx <= ddr_addr_full[19:0];
-					ddr_wr_rgb     <= {vga_r, vga_g, vga_b};
-					cur_x          <= cur_x + 12'd1;
-					if (wr_x_slot == 2'd2) begin
-						wr_x_slot <= 2'd0;
-						wr_x_word <= wr_x_word + {{(URAM_AW-1){1'b0}}, 1'b1};
-					end else begin
-						wr_x_slot <= wr_x_slot + 2'd1;
+					raw_x <= raw_x + 12'd1;
+					if (!sub2_x || !raw_x[0]) begin
+						if (cur_x < FB_W_U12 && cur_y < FB_H_U12 && !fifo_full) begin
+							pix_fifo_mem[wr_bin[FIFO_AW-1:0]] <= {wr_word_addr, wr_x_slot, vga_r, vga_g, vga_b};
+							wr_bin  <= wr_bin_next;
+							wr_gray <= bin2gray(wr_bin_next);
+						end
+						ddr_wr_valid   <= 1'b1;
+						ddr_wr_pix_idx <= ddr_addr_full[19:0];
+						ddr_wr_rgb     <= {vga_r, vga_g, vga_b};
+						cur_x          <= cur_x + 12'd1;
+						if (wr_x_slot == 2'd2) begin
+							wr_x_slot <= 2'd0;
+							wr_x_word <= wr_x_word + {{(URAM_AW-1){1'b0}}, 1'b1};
+						end else begin
+							wr_x_slot <= wr_x_slot + 2'd1;
+						end
 					end
 				end else if (prev_de || (vga_hs && !prev_hs)) begin
 					// End of active line
+					if (raw_x > raw_max_w)
+						raw_max_w <= raw_x;
+					raw_x <= 12'd0;
 					if (cur_x > 12'd0) begin
 						if (cur_x > frame_max_w)
 							frame_max_w <= cur_x;
@@ -220,10 +232,13 @@ module kv260_ascal #(
 						cdc_rd_idx       <= fb_wr_idx;
 						cdc_frame_toggle <= ~cdc_frame_toggle;
 
+						sub2_x    <= (((raw_x > raw_max_w) ? raw_x : raw_max_w) > FB_W_U12);
 						wr_bank   <= ~wr_bank;
 						fb_wr_idx <= (fb_wr_idx == 2'd2) ? 2'd0 : (fb_wr_idx + 2'd1);
 					end
 					cur_x       <= 12'd0;
+					raw_x       <= 12'd0;
+					raw_max_w   <= 12'd0;
 					cur_y       <= 12'd0;
 					wr_row_base <= {URAM_AW{1'b0}};
 					wr_x_word   <= {URAM_AW{1'b0}};
@@ -319,11 +334,16 @@ module kv260_ascal #(
 	wire [11:0] cdc_src_w_c = (cdc_src_w > FB_W_U12) ? FB_W_U12 : cdc_src_w;
 	wire [11:0] cdc_src_h_c = (cdc_src_h > FB_H_U12) ? FB_H_U12 : cdc_src_h;
 
-	// Pending rotated source dims/AR for iterative divider
+	// Pending rotated source dims/AR for iterative divider:
+	// Many MiSTer vertical arcade cores already emit portrait VIDEO_ARX < VIDEO_ARY (e.g. 3:4, 2219:2880).
+	// Avoid double-swapping: rotate=1/3 ALWAYS produces portrait (min:max, e.g. 3:4 -> 810x1080),
+	// while rotate=0/2 ALWAYS produces landscape (max:min, e.g. 4:3 -> 1440x1080).
 	wire [11:0] div_eff_sw  = pend_rotate[0] ? pend_meas_h : pend_meas_w;
 	wire [11:0] div_eff_sh  = pend_rotate[0] ? pend_meas_w : pend_meas_h;
-	wire [12:0] div_eff_arx = pend_rotate[0] ? lat_ary     : lat_arx;
-	wire [12:0] div_eff_ary = pend_rotate[0] ? lat_arx     : lat_ary;
+	wire [12:0] ar_min      = (lat_arx <= lat_ary) ? lat_arx : lat_ary;
+	wire [12:0] ar_max      = (lat_arx <= lat_ary) ? lat_ary : lat_arx;
+	wire [12:0] div_eff_arx = pend_rotate[0] ? ar_min      : ar_max;
+	wire [12:0] div_eff_ary = pend_rotate[0] ? ar_max      : ar_min;
 
 	// Active rotated source dims for Stage 3 readout
 	wire [11:0] eff_sw = act_rotate[0] ? meas_src_h : meas_src_w;

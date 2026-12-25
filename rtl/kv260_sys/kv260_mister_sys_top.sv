@@ -15,8 +15,8 @@
 //   - Standard MiSTer 'emu' module instantiated directly!
 
 module kv260_sys_top #(
-	parameter int        FB_W                = 320,
-	parameter int        FB_H                = 240,
+	parameter int        FB_W                = 640,
+	parameter int        FB_H                = 256,
 	parameter [31:0]     DDRAM_BASE_ADDR     = 32'h4000_0000,
 	parameter [31:0]     DDRAM_APERTURE_MASK = 32'h01FF_FFFF,
 	parameter [31:0]     SDRAM_BASE_ADDR     = 32'h4200_0000,
