@@ -16,7 +16,7 @@ SYS_EXCLUDE_BASENAMES = {
     "pll_hdmi_adj.vhd", "pll_q13.v", "pll_hdmi_q13.v", "pll_audio_q13.v",
     "sys_top.sdc", "avalon_st_adapter.v", "spi.v", "uart.v",
     "alsa.v", "i2s.v", "spdif.v", "lowpass2.v", "mcp23009_init.sv",
-    "cyc5_io.sv", "build_id.v", "hq2x.sv", "hq2x_table.sv", "hq2x_buf.sv", "hq2x_in.sv", "hq2x_out.sv", "video_mixer.sv", "arcade_video.v", "scandoubler.v", "screen_rotate.v", "video_freak.sv", "video_cleaner.sv", "gamma_corr.sv", "shadowmask.sv",
+    "cyc5_io.sv", "build_id.v", "build_id_num.v", "hq2x.sv", "hq2x_table.sv", "hq2x_buf.sv", "hq2x_in.sv", "hq2x_out.sv", "video_mixer.sv", "arcade_video.v", "scandoubler.v", "screen_rotate.v", "video_freak.sv", "video_cleaner.sv", "gamma_corr.sv", "shadowmask.sv",
 }
 SYS_EXCLUDE_PREFIXES = ("pll", "soc_system", "vip", "hdmi", "f2h_", "avalon_", "hps_io")
 
@@ -295,6 +295,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, sdram_row_
         if os.path.exists(vh_path):
             txt = txt[:inc_m.start()] + open(vh_path, "r", errors="ignore").read() + txt[inc_m.end():]
     txt = txt.replace(bt + 'include "build_id.v"', bt + 'define BUILD_DATE "261225"')
+    txt = txt.replace(bt + 'include "build_id_num.v"', bt + 'define BUILD_NUMBER "001"')
     txt = convert_altsyncram_defparam(txt)
     # nes: inject import regs_savestates in emu BEFORE mod_m search so offsets stay valid
     if ("SSREG_INDEX_" in txt and "package regs_savestates" not in txt
@@ -350,8 +351,9 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, sdram_row_
     new_lines = []
     seen_text = ""
     lp_re = re.compile(r"^\s*localparam\b.*;\s*(?://.*)?$")
-    reg_decl_re = re.compile(r"^\s*(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?)*)\s*;\s*(?://.*)?$")
-    wire_decl_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)?)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)(\s*;\s*(?://.*)?)$")
+    reg_decl_re = re.compile(r"^\s*(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)*([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?)*)\s*;\s*(?://.*)?$")
+    wire_decl_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)*)([A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]+\])?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]+\])?)*)(\s*;\s*(?://.*)?)$")
+    wire_init_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]+);(\s*(?://.*)?)$")
     blk_depth = 0
     ifdef_depth = 0
     wire_promoted = False
@@ -366,21 +368,39 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, sdram_row_
         n_end = len(re.findall(r"\bend\b", nc))
         wm = wire_decl_re.match(ln)
         if wm:
-            wnames = [w.strip() for w in wm.group(3).split(",")]
+            wnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", w.strip()).group(1) for w in wm.group(3).split(",")]
             if any(w in proc_assigned for w in wnames):
                 ln = wm.group(1) + "logic" + wm.group(2) + wm.group(3) + wm.group(4)
                 wire_promoted = True
+                wm = None
         if lp_re.match(ln) and ifdef_depth == 0:
             hoisted_lp.append(ln.strip())
             continue
-        rm = reg_decl_re.match(ln) if blk_depth == 0 else None
-        if rm:
-            rnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip()).group(1) for p in rm.group(1).split(",") if re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip())]
-            if any(re.search(r"\b" + re.escape(rn) + r"\b", seen_text) for rn in rnames):
-                hoisted_reg.append(ln.strip())
-                continue
+        if blk_depth == 0 and ifdef_depth == 0:
+            # Hoist forward-referenced wire decls (prevents Vivado Synth 8-8895 1-bit implicit wire truncation!)
+            if wm:
+                wnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", w.strip()).group(1) for w in wm.group(3).split(",")]
+                if any(re.search(r"(?<!\.)\b" + re.escape(wn) + r"\b", seen_text) for wn in wnames):
+                    hoisted_reg.append(ln.strip())
+                    continue
+            wim = wire_init_re.match(ln)
+            if wim:
+                wn = wim.group(3)
+                if re.search(r"(?<!\.)\b" + re.escape(wn) + r"\b", seen_text):
+                    hoisted_reg.append(f"wire{wim.group(2)}{wn};")
+                    ln = f"{wim.group(1)}assign {wn} = {wim.group(4)};{wim.group(5)}"
+                    new_lines.append(ln)
+                    seen_text += "\n" + re.sub(r"//.*", "", ln)
+                    blk_depth = max(0, blk_depth + n_beg - n_end)
+                    continue
+            rm = reg_decl_re.match(ln)
+            if rm:
+                rnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip()).group(1) for p in rm.group(1).split(",") if re.match(r"([A-Za-z_][A-Za-z0-9_]*)", p.strip())]
+                if any(re.search(r"(?<!\.)\b" + re.escape(rn) + r"\b", seen_text) for rn in rnames):
+                    hoisted_reg.append(ln.strip())
+                    continue
         new_lines.append(ln)
-        seen_text += "\n" + ln
+        seen_text += "\n" + nc
         blk_depth = max(0, blk_depth + n_beg - n_end)
     hoisted = hoisted_lp + hoisted_reg
     if hoisted or wire_promoted:
@@ -687,7 +707,7 @@ wait_on_run synth_1
 if {{ [get_property PROGRESS [get_runs synth_1]] != "100%" }} {{ error "synth_1 failed for {core_id}" }}
 set tmpl_dcp_src "$build_dir/$proj_name.runs/{proj_name}_bd_template_0_0_synth_1/{proj_name}_bd_template_0_0.dcp"
 set tmpl_dcp_dst "$build_dir/$proj_name.gen/sources_1/bd/{proj_name}_bd/ip/{proj_name}_bd_template_0_0/{proj_name}_bd_template_0_0.dcp"
-if {{ [file exists $tmpl_dcp_src] && ![file exists $tmpl_dcp_dst] }} {{ file copy -force $tmpl_dcp_src $tmpl_dcp_dst }}
+if {{ [file exists $tmpl_dcp_src] && ![file exists $tmpl_dcp_dst] }} {{ file copy -force $tmpl_dcp_src $tmpl_dcp_dst; add_files -norecurse $tmpl_dcp_src }}
 set_property STEPS.WRITE_BITSTREAM.ARGS.BIN_FILE true [get_runs impl_1]
 launch_runs impl_1 -to_step write_bitstream -jobs {jobs}
 wait_on_run impl_1
@@ -910,6 +930,156 @@ def patch_upstream_sv(vtxt, is_v):
             "            DEV_LATCH_PORT = 5'd5, DEV_PSG = 5'd11, DEV_RESET_STATUS = 5'd13, DEV_TC8566AF = 5'd14,\n"
             "            DEV_OPM = 5'd15, DEV_DAC = 5'd17, DEV_OPL4 = 5'd22;"
         )
+        changed = True
+    # c64 rtl/sid/sid_filter.sv & sid_tables.sv: Vivado SV rejects 'wire' in function argument lists
+    if re.search(r"\bfunction\b[^;\n]*\([^)]*\bwire\b", vnew):
+        vnew2 = re.sub(
+            r"(\bfunction\b[^;\n]*\()([^)]*\bwire\b[^)]*)(\)\s*;)",
+            lambda m: m.group(1) + re.sub(r"\bwire\b", "input logic", m.group(2)) + m.group(3),
+            vnew,
+        )
+        if vnew2 != vnew:
+            vnew = vnew2
+            changed = True
+    # c64 rtl/sid/sid_top.sv: _st_out/p_t_out/ps__out/pst_out procedurally assigned in always @(posedge clk) -> reg
+    if "wire  [7:0] _st_out[N*3];" in vnew and "_st_out[v] <= f__st_out;" in vnew:
+        for _sig in ("_st_out", "p_t_out", "ps__out", "pst_out"):
+            vnew = vnew.replace(f"wire  [7:0] {_sig}[N*3];", f"reg   [7:0] {_sig}[N*3];")
+        changed = True
+    # c64 rtl/opl3/opl3.sv: hoist initialized local reg counter out of always @(posedge clk) in module timer
+    if "module timer #(parameter OPLCLK)" in vnew and "reg [7:0] counter = 0;" in vnew:
+        vnew2 = re.sub(
+            r"always @\(posedge clk\) begin\s*reg \[7:0\] counter = 0;\s*reg\s+old_act;",
+            "reg [7:0] counter = 0;\nreg old_act;\nalways @(posedge clk) begin",
+            vnew,
+            count=1,
+        )
+        if vnew2 != vnew:
+            vnew = vnew2
+            changed = True
+    # c64 rtl/c1541/iecdrv_misc.sv: Vivado cannot infer 8-bit/1-bit mixed-width TDP RAM in iecdrv_bitmem -> 8x 1-bit TDP RAMs
+    if "module iecdrv_bitmem #(parameter ADDRWIDTH)" in vnew and "ram[address_b_d[ADDRWIDTH+2:3]][address_b_d[2:0]]" in vnew:
+        _new_bm = """module iecdrv_bitmem #(parameter ADDRWIDTH)
+(
+	input	                     clock_a,
+	input	     [ADDRWIDTH-1:0] address_a,
+	input	               [7:0] data_a,
+	input	                     wren_a,
+	output               [7:0] q_a,
+
+	input	                     clock_b,
+	input	     [ADDRWIDTH+2:0] address_b,
+	input	                     data_b,
+	input	                     wren_b,
+	output                     q_b
+);
+
+reg                 wren_a_d;
+reg [ADDRWIDTH-1:0] address_a_d;
+reg           [7:0] data_a_d;
+always @(posedge clock_a) begin
+	wren_a_d    <= wren_a;
+	address_a_d <= address_a;
+	data_a_d    <= data_a;
+end
+
+reg                 wren_b_d;
+reg [ADDRWIDTH+2:0] address_b_d;
+reg                 data_b_d;
+reg           [2:0] b_sel_q;
+always @(posedge clock_b) begin
+	wren_b_d    <= wren_b;
+	address_b_d <= address_b;
+	data_b_d    <= data_b;
+	b_sel_q     <= address_b_d[2:0];
+end
+
+wire [7:0] q_a_bits;
+wire [7:0] q_b_bits;
+genvar b;
+generate
+	for (b = 0; b < 8; b = b + 1) begin : bit_ram
+		reg ram[0:(1<<ADDRWIDTH)-1];
+		reg qa_r, qb_r;
+		always @(posedge clock_a) begin
+			if (wren_a_d) begin
+				ram[address_a_d] <= data_a_d[b];
+				qa_r <= data_a_d[b];
+			end else begin
+				qa_r <= ram[address_a_d];
+			end
+		end
+		always @(posedge clock_b) begin
+			if (wren_b_d && (address_b_d[2:0] == b[2:0])) begin
+				ram[address_b_d[ADDRWIDTH+2:3]] <= data_b_d;
+				qb_r <= data_b_d;
+			end else begin
+				qb_r <= ram[address_b_d[ADDRWIDTH+2:3]];
+			end
+		end
+		assign q_a_bits[b] = qa_r;
+		assign q_b_bits[b] = qb_r;
+	end
+endgenerate
+
+assign q_a = q_a_bits;
+assign q_b = q_b_bits[b_sel_q];
+
+endmodule"""
+        vnew2 = re.sub(
+            r"module iecdrv_bitmem #\(parameter ADDRWIDTH\).*?endmodule",
+            _new_bm,
+            vnew,
+            count=1,
+            flags=re.S,
+        )
+        if vnew2 != vnew:
+            vnew = vnew2
+            changed = True
+    # coco3 rtl/fdc.sv: WR[4] and RD_E[4] procedurally assigned in always @(negedge CLK or negedge RESET_N) -> reg
+    if "wire\t\t\tWR[4];" in vnew and "wire\t\t\tRD_E[4];" in vnew:
+        vnew = vnew.replace("wire\t\t\tWR[4];", "reg\t\t\tWR[4];").replace("wire\t\t\tRD_E[4];", "reg\t\t\tRD_E[4];")
+        changed = True
+    if "wire\t\t\tWR[2];" in vnew and "wire\t\t\tRD_E[2];" in vnew:
+        vnew = vnew.replace("wire\t\t\tWR[2];", "reg\t\t\tWR[2];").replace("wire\t\t\tRD_E[2];", "reg\t\t\tRD_E[2];")
+        changed = True
+    # atari7800 rtl/banks2600.sv: Vivado SV does not support unpacked array .sum() reduction method
+    if "header_array.sum()" in vnew:
+        vnew = vnew.replace(
+            "header_array.sum()",
+            "(header_array[0] + header_array[1] + header_array[2] + header_array[3] + header_array[4] + header_array[5] + header_array[6] + header_array[7])",
+        )
+        changed = True
+    # c64 rtl/opl3/opl3fm.sv: merge dual-write always blocks on same clk in opl3_mem to avoid DRC MDRV-1
+    if "module opl3_mem" in vnew and "ram[addr1 / RATIO][addr1 % RATIO] = data_in1;" in vnew:
+        _opl_old = """// Port A
+always@(posedge clk) if(we1) ram[addr1 / RATIO][addr1 % RATIO] = data_in1;
+always@(posedge clk) data_out1 <= ram[addr1 / RATIO][addr1 % RATIO];
+
+// port B
+always@(posedge clk) if(we2) ram[addr2] = data_in2;
+always@(posedge clk) data_out2 <= ram[addr2];"""
+        _opl_new = """// Merged single-clock dual-port access (avoids Vivado DRC MDRV-1)
+always @(posedge clk) begin
+	if (we1) ram[addr1 / RATIO][addr1 % RATIO] <= data_in1;
+	if (we2) ram[addr2] <= data_in2;
+	data_out1 <= ram[addr1 / RATIO][addr1 % RATIO];
+	data_out2 <= ram[addr2];
+end"""
+        if _opl_old in vnew:
+            vnew = vnew.replace(_opl_old, _opl_new)
+            changed = True
+    # atari7800 rtl/cache_ram.v: byte-enabled TDP BRAM read-first (Vivado rejects whole-word write-first mux with byteena)
+    if "q_a_out <= wren_a_i ? wdata_a_i : mem_q[addr_a_i];" in vnew and "q_b_out <= wren_b_i ? wdata_b_i : mem_q[addr_b_i];" in vnew:
+        vnew = vnew.replace("q_a_out <= wren_a_i ? wdata_a_i : mem_q[addr_a_i];", "q_a_out <= mem_q[addr_a_i];")
+        vnew = vnew.replace("q_b_out <= wren_b_i ? wdata_b_i : mem_q[addr_b_i];", "q_b_out <= mem_q[addr_b_i];")
+        changed = True
+    # amstrad rtl/Amstrad_motherboard.v: hoist crtc_dout/ppi_dout/kbd_out 8-bit wire decls before T80pa .di() (Vivado implicit 1-bit wire bug!)
+    if ".di(crtc_dout & ppi_dout & cpu_din)," in vnew and "wire  [7:0] crtc_dout;" in vnew:
+        vnew = vnew.replace("wire  [7:0] crtc_dout;", "// [kv260] hoisted crtc_dout")
+        vnew = vnew.replace("wire [7:0] ppi_dout;", "// [kv260] hoisted ppi_dout")
+        vnew = vnew.replace("wire [7:0] kbd_out;", "// [kv260] hoisted kbd_out")
+        vnew = vnew.replace("T80pa CPU", "wire [7:0] crtc_dout, ppi_dout, kbd_out;\nT80pa CPU", 1)
         changed = True
     return vnew, changed
 

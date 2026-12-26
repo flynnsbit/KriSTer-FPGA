@@ -285,10 +285,20 @@ module hps_io #(
 	assign ioctl_rd           = 1'b0;
 	assign ioctl_file_ext     = 32'd0;
 
-	assign img_mounted        = kv260_hps_in.img_mounted[VDNUM-1:0];
+	genvar gv_vd;
+	generate
+		for (gv_vd = 0; gv_vd < VDNUM; gv_vd = gv_vd + 1) begin : g_vd_in
+			if (gv_vd < 4) begin : g_vd_in_lo
+				assign img_mounted[gv_vd] = kv260_hps_in.img_mounted[gv_vd];
+				assign sd_ack[gv_vd]      = kv260_hps_in.sd_ack[gv_vd];
+			end else begin : g_vd_in_hi
+				assign img_mounted[gv_vd] = 1'b0;
+				assign sd_ack[gv_vd]      = 1'b0;
+			end
+		end
+	endgenerate
 	assign img_readonly       = kv260_hps_in.img_readonly[0];
 	assign img_size           = kv260_hps_in.img_size;
-	assign sd_ack             = kv260_hps_in.sd_ack[VDNUM-1:0];
 	assign sd_buff_addr       = kv260_hps_in.sd_buff_addr;
 	assign sd_buff_dout       = WIDE ? {8'd0, kv260_hps_in.sd_buff_dout} : kv260_hps_in.sd_buff_dout;
 	assign sd_buff_wr         = kv260_hps_in.sd_buff_wr;
@@ -304,8 +314,10 @@ module hps_io #(
 		kv260_hps_out.ioctl_wr_ack = tog_s2;
 		kv260_hps_out.sd_lba_0    = sd_lba[0];
 		kv260_hps_out.sd_lba_1    = (VDNUM > 1) ? sd_lba[1] : 32'd0;
-		kv260_hps_out.sd_rd       = {{(4-VDNUM){1'b0}}, sd_rd};
-		kv260_hps_out.sd_wr       = {{(4-VDNUM){1'b0}}, sd_wr};
+		for (int i = 0; i < 4; i++) begin
+			kv260_hps_out.sd_rd[i] = (i < VDNUM) ? sd_rd[i] : 1'b0;
+			kv260_hps_out.sd_wr[i] = (i < VDNUM) ? sd_wr[i] : 1'b0;
+		end
 		kv260_hps_out.sd_buff_din = sd_buff_din[0][7:0];
 		kv260_hps_out.info_req    = info_req;
 		kv260_hps_out.info_code   = info;
@@ -568,6 +580,7 @@ module video_mixer #(
 	input  wire        hq2x,
 	input  wire [21:0] gamma_bus,
 	input  wire        freeze_sync,
+	input  wire        HDMI_FREEZE = 1'b0,
 	input  wire [HALF_DEPTH ? 3 : 7:0] R,
 	input  wire [HALF_DEPTH ? 3 : 7:0] G,
 	input  wire [HALF_DEPTH ? 3 : 7:0] B,
