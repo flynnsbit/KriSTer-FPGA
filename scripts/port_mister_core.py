@@ -1344,6 +1344,13 @@ begin
         if vnew2 != vnew:
             vnew = vnew2
             changed = True
+    # coco3 OVO.vhd: replace non-constant dynamic slice vin_v((hcpt/8)*5 TO (hcpt/8)*5+4) with 5-bit loop
+    if "char_v:=vin_v((hcpt/8)*5 TO (hcpt/8)*5+4);" in vnew:
+        vnew = vnew.replace(
+            "char_v:=vin_v((hcpt/8)*5 TO (hcpt/8)*5+4);",
+            "for ci in 0 to 4 loop char_v(4 - ci) := vin_v((hcpt/8)*5 + ci); end loop;"
+        )
+        changed = True
     return vnew, changed
 
 
