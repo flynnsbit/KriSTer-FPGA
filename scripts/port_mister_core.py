@@ -1307,9 +1307,9 @@ def patch_upstream_vhd(vtxt):
             vnew = vnew2
             changed = True
     # gba/psx SyncRamDual & SyncRamDualNotPow2: split single-process TDP RAM into 2 processes with shared variable so Vivado infers BRAM (avoids 519K FF Synth 8-4767 dissolution!)
-    if "signal ram : memory_t := (others => (others => '0'));" in vnew and "ram(addr_b) <= datain_b;" in vnew:
+    if "signal ram : memory_t" in vnew and "ram(addr_b) <= datain_b;" in vnew:
         vnew2 = re.sub(
-            r"signal rams*:s*memory_ts*:=s*(otherss*=>s*(otherss*=>s*'0'));s*begins*-- Port As*process(clk)s*begins*if(rising_edge(clk)) thens*if(we_a = '1') thens*ram(addr_a)s*<=s*datain_a;s*end if;s*ifs*(re_a = '1') thens*dataout_as*<=s*ram(addr_a);s*end if;s*if(we_b = '1') thens*ram(addr_b)s*<=s*datain_b;s*end if;s*ifs*(re_b = '1') thens*dataout_bs*<=s*ram(addr_b);s*end if;s*end if;s*end process;",
+            r"signal\s+ram\s*:\s*memory_t\s*:=\s*\([^;]+\)\s*;\s*begin\s*(?:--[^\n]*\n)?\s*process\s*\(\s*clk\s*\)\s*begin\s*if\s*\(\s*rising_edge\s*\(\s*clk\s*\)\s*\)\s*then\s*if\s*\(\s*we_a\s*=\s*'1'\s*\)\s*then\s*ram\s*\(\s*addr_a\s*\)\s*<=\s*datain_a\s*;\s*end\s+if\s*;\s*if\s*\(\s*re_a\s*=\s*'1'\s*\)\s*then\s*dataout_a\s*<=\s*ram\s*\(\s*addr_a\s*\)\s*;\s*end\s+if\s*;\s*if\s*\(\s*we_b\s*=\s*'1'\s*\)\s*then\s*ram\s*\(\s*addr_b\s*\)\s*<=\s*datain_b\s*;\s*end\s+if\s*;\s*if\s*\(\s*re_b\s*=\s*'1'\s*\)\s*then\s*dataout_b\s*<=\s*ram\s*\(\s*addr_b\s*\)\s*;\s*end\s+if\s*;\s*end\s+if\s*;\s*end\s+process\s*;",
             """shared variable ram : memory_t := (others => (others => '0'));
 
 begin
