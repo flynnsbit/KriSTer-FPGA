@@ -354,6 +354,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, sdram_row_
     reg_decl_re = re.compile(r"^\s*(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)*([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\[[^\]]+\]|=\s*[^,;]+))?)*)\s*;\s*(?://.*)?$")
     wire_decl_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)*)([A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]+\])?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]+\])?)*)(\s*;\s*(?://.*)?)$")
     wire_init_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]+);(\s*(?://.*)?)$")
+    wire_ml_init_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)*)([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
     blk_depth = 0
     ifdef_depth = 0
     wire_promoted = False
@@ -389,6 +390,16 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, sdram_row_
                 if re.search(r"(?<!\.)\b" + re.escape(wn) + r"\b", seen_text):
                     hoisted_reg.append(f"wire{wim.group(2)}{wn};")
                     ln = f"{wim.group(1)}assign {wn} = {wim.group(4)};{wim.group(5)}"
+                    new_lines.append(ln)
+                    seen_text += "\n" + re.sub(r"//.*", "", ln)
+                    blk_depth = max(0, blk_depth + n_beg - n_end)
+                    continue
+            wml = wire_ml_init_re.match(ln)
+            if wml and ";" not in nc:
+                wn = wml.group(3)
+                if re.search(r"(?<!\.)\b" + re.escape(wn) + r"\b", seen_text):
+                    hoisted_reg.append(f"wire{wml.group(2)}{wn};")
+                    ln = f"{wml.group(1)}assign {wn} ={wml.group(4)}"
                     new_lines.append(ln)
                     seen_text += "\n" + re.sub(r"//.*", "", ln)
                     blk_depth = max(0, blk_depth + n_beg - n_end)
@@ -1292,6 +1303,44 @@ def patch_upstream_vhd(vtxt):
     if "entity joypad_pad is" in vnew:
         vnew2 = re.sub(r"\bisActive\s*:\s*out\s+std_logic\s*:=\s*'0'\s*;", "isActive             : buffer std_logic := '0';", vnew)
         vnew2 = vnew2.replace("(joypad.WheelMap)", "(joypad.WheelMap = '1')")
+        if vnew2 != vnew:
+            vnew = vnew2
+            changed = True
+    # gba/psx SyncRamDual & SyncRamDualNotPow2: split single-process TDP RAM into 2 processes with shared variable so Vivado infers BRAM (avoids 519K FF Synth 8-4767 dissolution!)
+    if "signal ram : memory_t := (others => (others => '0'));" in vnew and "ram(addr_b) <= datain_b;" in vnew:
+        vnew2 = re.sub(
+            r"signal rams*:s*memory_ts*:=s*(otherss*=>s*(otherss*=>s*'0'));s*begins*-- Port As*process(clk)s*begins*if(rising_edge(clk)) thens*if(we_a = '1') thens*ram(addr_a)s*<=s*datain_a;s*end if;s*ifs*(re_a = '1') thens*dataout_as*<=s*ram(addr_a);s*end if;s*if(we_b = '1') thens*ram(addr_b)s*<=s*datain_b;s*end if;s*ifs*(re_b = '1') thens*dataout_bs*<=s*ram(addr_b);s*end if;s*end if;s*end process;",
+            """shared variable ram : memory_t := (others => (others => '0'));
+
+begin
+
+   -- Port A
+   process(clk)
+   begin
+      if(rising_edge(clk)) then
+         if(we_a = '1') then
+            ram(addr_a) := datain_a;
+         end if;
+         if (re_a = '1') then
+            dataout_a <= ram(addr_a);
+         end if;
+      end if;
+   end process;
+
+   -- Port B
+   process(clk)
+   begin
+      if(rising_edge(clk)) then
+         if(we_b = '1') then
+            ram(addr_b) := datain_b;
+         end if;
+         if (re_b = '1') then
+            dataout_b <= ram(addr_b);
+         end if;
+      end if;
+   end process;""",
+            vnew, count=1, flags=re.S
+        )
         if vnew2 != vnew:
             vnew = vnew2
             changed = True
