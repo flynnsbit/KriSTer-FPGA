@@ -418,3 +418,64 @@ def sync_one_core(core_id: str, args) -> dict:
         ensure_github_repo(org, repo_name, desc)
         remote_url = f"https://github.com/{org}/{repo_name}.git"
         git_dir = Path(args.stage_root) / f".gitwork-{repo_name}"
+        if git_dir.exists():
+            shutil.rmtree(git_dir)
+        cl = run_cmd(["git", "clone", "--depth", "1", remote_url, str(git_dir)], check=False)
+        if cl.returncode != 0 or not (git_dir / ".git").exists():
+            git_dir.mkdir(parents=True, exist_ok=True)
+            run_cmd(["git", "init", "-b", "main"], cwd=git_dir)
+            run_cmd(["git", "remote", "add", "origin", remote_url], cwd=git_dir)
+        else:
+            run_cmd(["git", "checkout", "-B", "main"], cwd=git_dir)
+            for child in list(git_dir.iterdir()):
+                if child.name == ".git":
+                    continue
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+        for child in stage_dir.iterdir():
+            dst = git_dir / child.name
+            if child.is_dir():
+                shutil.copytree(child, dst)
+            else:
+                shutil.copy2(child, dst)
+        run_cmd(["git", "config", "user.name", "flynnsbit"], cwd=git_dir)
+        run_cmd(["git", "config", "user.email", "flynnsbit@users.noreply.github.com"], cwd=git_dir)
+        run_cmd(["git", "add", "-A"], cwd=git_dir)
+        status = run_cmd(["git", "status", "--porcelain"], cwd=git_dir).stdout.strip()
+        if status:
+            msg = args.message or f"Sync {info['name']} ({core_id}) KV260 KriSTer source files"
+            run_cmd(["git", "commit", "-m", msg], cwd=git_dir)
+            run_cmd(["git", "push", "-u", "origin", "main"], cwd=git_dir)
+        sha = run_cmd(["git", "rev-parse", "--short", "HEAD"], cwd=git_dir).stdout.strip()
+        return {"core": core_id, "repo": repo_name, "url": f"https://github.com/{org}/{repo_name}", "sha": sha, "rtl_files": rtl_count}
+
+def main():
+    p = argparse.ArgumentParser(description="Sync KV260 KriSTer core sources to GitHub KriSTer-devel org.")
+    p.add_argument("--core", action="append", help="Core ID to sync (repeatable)")
+    p.add_argument("--all", action="store_true", help="Sync all registered cores")
+    p.add_argument("--source-host", default="flynnsbit@node-worker1", help="SSH host or 'local'")
+    p.add_argument("--builds-dir", default="/data/misterplex/kv260-cores/builds")
+    p.add_argument("--repos-dir", default="/data/misterplex/kv260-cores/repos")
+    p.add_argument("--org", default=ORG_DEFAULT)
+    p.add_argument("--stage-root", default="/tmp/krister-stage")
+    p.add_argument("--message", default="")
+    p.add_argument("--dry-run", action="store_true")
+    args = p.parse_args()
+    cores = list(CORE_REGISTRY.keys()) if args.all else (args.core or [])
+    if not cores:
+        p.error("Specify --core <id> or --all")
+    results = []
+    for cid in cores:
+        try:
+            r = sync_one_core(cid, args)
+            results.append(r)
+            print(f"[OK] {r['repo']} ({r['rtl_files']} RTL files) -> {r['url']} @ {r['sha']}", flush=True)
+        except Exception as exc:
+            print(f"[FAIL] {cid}: {exc}", file=sys.stderr, flush=True)
+            sys.exit(1)
+    print(json.dumps(results, indent=2))
+
+if __name__ == "__main__":
+    main()
