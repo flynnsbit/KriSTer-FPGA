@@ -126,8 +126,9 @@ CORE_REGISTRY = {
     "amstrad": {"repo": "Amstrad_KriSTer", "name": "Amstrad CPC", "category": "Computer", "status": "WIP — BITSTREAM BUILT & DEPLOYED (SDRAM BANK/CAS BRINGUP)", "hdmi": "WIP — forward-declaration wire-hoister fix applied; boot.rom streams cleanly", "rom_tested": "Amstrad CPC boot.rom (bringup in progress)"},
     "zxspectrum": {"repo": "ZX-Spectrum_KriSTer", "name": "Sinclair ZX Spectrum", "category": "Computer", "status": "WIP — REBUILDING WITH WIRE-HOISTER FIX", "hdmi": "WIP — Vivado implicit-wire truncation fix applied", "rom_tested": "ZX Spectrum boot.rom (bringup in progress)"},
     "c64": {"repo": "C64_KriSTer", "name": "Commodore 64", "category": "Computer", "status": "WIP — VIVADO IMPLEMENTATION IN PROGRESS", "hdmi": "WIP — opl3_mem DRC MDRV-1 fix applied", "rom_tested": "Pending bitstream completion"},
-    "gba": {"repo": "GBA_KriSTer", "name": "Game Boy Advance", "category": "Console", "status": "WIP — VIVADO IMPLEMENTATION IN PROGRESS", "hdmi": "WIP — synthesis passed; impl_1 running", "rom_tested": "Pending bitstream completion"},
-    "atari7800": {"repo": "Atari7800_KriSTer", "name": "Atari 7800", "category": "Console", "status": "WIP — RTL PATCHED (cache_ram.v)", "hdmi": "WIP — queued for Vivado build", "rom_tested": "Pending bitstream completion"},
+    "gba": {"repo": "GBA_KriSTer", "name": "Game Boy Advance", "category": "Console", "status": "VERIFIED LIVE HDMI PASS", "hdmi": "240x160 @ 59.73 Hz, AXI_ERR=0", "rom_tested": "GBA BIOS (boot.rom) + 160p Test Suite (240pee_mb.gba) via PL DDR4 (0x400C0000)"},
+    "atari7800": {"repo": "Atari7800_KriSTer", "name": "Atari 7800", "category": "Console", "status": "VERIFIED LIVE HDMI PASS", "hdmi": "372x224 @ 59.98 Hz, AXI_ERR=0", "rom_tested": "Side Bounce (sideBounce.a78) via SDRAM (--index 1 --wide 0)"},
+    "psx": {"repo": "PSX_KriSTer", "name": "Sony PlayStation (PSX)", "category": "Console", "status": "WIP — REBUILDING WITH EXACT 1:2:3 PLL", "hdmi": "281x239 @ 59.83 Hz, AXI_ERR=0 (rebuilding exact 33.89/67.78/101.67 MHz PLL for BIOS/EXE load)", "rom_tested": "Pending exact-PLL bitstream completion"},
     "coco3": {"repo": "CoCo3_KriSTer", "name": "TRS-80 Color Computer 3", "category": "Computer", "status": "WIP — RTL PATCHED (VDNUM > 4 bridge width check)", "hdmi": "WIP — queued for Vivado build", "rom_tested": "Pending bitstream completion"},
 }
 
