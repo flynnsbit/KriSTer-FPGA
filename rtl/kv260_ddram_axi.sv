@@ -116,8 +116,12 @@ module kv260_ddram_axi #(
 	wire [7:0]  next_sub_beats   = calc_sub_beats(cur_offset[11:3], rem_beats);
 
 	// Ready to accept a new request in ST_IDLE, next sub-burst beat in ST_WR_NEXT,
-	// or next write beat in ST_WR_DATA when W slot is empty
-	assign DDRAM_BUSY = (state == ST_IDLE)    ? 1'b0 :
+	// or next write beat in ST_WR_DATA when W slot is empty.
+	// Also deassert DDRAM_BUSY while DDRAM_DOUT_READY is asserted so MiSTer cores
+	// (e.g. Genesis/NeoGeo ddram.sv) that gate DDRAM_DOUT_READY inside if(!DDRAM_BUSY)
+	// receive every beat of multi-beat read bursts (including across 4 KB sub-bursts).
+	assign DDRAM_BUSY = DDRAM_DOUT_READY      ? 1'b0 :
+	                    (state == ST_IDLE)    ? 1'b0 :
 	                    (state == ST_WR_NEXT) ? 1'b0 :
 	                    (state == ST_WR_DATA) ? m_axi_wvalid :
 	                    1'b1;

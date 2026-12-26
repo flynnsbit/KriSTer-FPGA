@@ -947,6 +947,98 @@ static int daemon_load_mra(hps_io_host_t *host, daemon_mmio_t *mmio,
     return rc;
 }
 
+
+/* Synthesize MiSTer 512-byte SNES header for raw .sfc/.smc ROMs so SNES.sv
+ * (which strips ioctl_addr - 512 and parses rom_type/size/region from bytes 0..3)
+ * boots headerless .sfc files out of the box. */
+static bool is_snes_rom_ext(const char *path) {
+    if (!path) return false;
+    const char *dot = strrchr(path, '.');
+    if (!dot) return false;
+    return (strcasecmp(dot, ".sfc") == 0 || strcasecmp(dot, ".smc") == 0);
+}
+
+static int score_snes_hdr(const uint8_t *rom, size_t len, size_t off) {
+    if (off + 0x40 > len) return -100;
+    const uint8_t *h = rom + off;
+    uint16_t comp = (uint16_t)h[0x1C] | ((uint16_t)h[0x1D] << 8);
+    uint16_t csum = (uint16_t)h[0x1E] | ((uint16_t)h[0x1F] << 8);
+    int score = 0;
+    if ((uint16_t)(comp ^ csum) == 0xFFFFu) score += 8;
+    uint8_t map = h[0x15];
+    if ((off == 0x7FC0 && (map & 0x0F) == 0) ||
+        (off == 0xFFC0 && (map & 0x0F) == 1) ||
+        (off == 0x40FFC0 && (map & 0x0F) == 5)) score += 4;
+    if (h[0x17] >= 7 && h[0x17] <= 13) score += 2;
+    if (h[0x18] <= 8) score += 1;
+    uint16_t rst = (uint16_t)h[0x3C] | ((uint16_t)h[0x3D] << 8);
+    if (rst >= 0x8000u) score += 2;
+    return score;
+}
+
+static int daemon_stream_snes_rom(hps_io_host_t *host, uint8_t index,
+                                  const char *path, bool verbose) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return -ENOENT;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return -EIO; }
+    long fsz = ftell(fp);
+    if (fsz <= 0) { fclose(fp); return -EIO; }
+    rewind(fp);
+
+    uint8_t *raw = (uint8_t *)malloc((size_t)fsz);
+    if (!raw) { fclose(fp); return -ENOMEM; }
+    if (fread(raw, 1, (size_t)fsz, fp) != (size_t)fsz) {
+        free(raw); fclose(fp); return -EIO;
+    }
+    fclose(fp);
+
+    const uint8_t *rom = raw;
+    size_t rom_len = (size_t)fsz;
+    if ((rom_len % 1024u) == 512u && rom_len > 512u) {
+        rom += 512;
+        rom_len -= 512;
+    }
+
+    int s_lo = score_snes_hdr(rom, rom_len, 0x7FC0);
+    int s_hi = score_snes_hdr(rom, rom_len, 0xFFC0);
+    int s_ex = score_snes_hdr(rom, rom_len, 0x40FFC0);
+    uint8_t rom_type = 0;
+    size_t hoff = 0x7FC0;
+    if (s_hi > s_lo && s_hi >= s_ex) { rom_type = 1; hoff = 0xFFC0; }
+    else if (s_ex > s_lo && s_ex > s_hi) { rom_type = 2; hoff = 0x40FFC0; }
+
+    uint8_t rom_size = 9;
+    uint8_t ram_size = 0;
+    uint8_t pal = 0;
+    if (hoff + 0x40 <= rom_len) {
+        const uint8_t *h = rom + hoff;
+        if (h[0x17] >= 7 && h[0x17] <= 13) rom_size = h[0x17];
+        if (h[0x18] <= 8) ram_size = h[0x18];
+        uint8_t country = h[0x19];
+        if ((country >= 2 && country <= 12) || country == 17) pal = 1;
+    }
+    /* Ensure rom_size covers actual file length */
+    while (((size_t)1024u << rom_size) < rom_len && rom_size < 13) rom_size++;
+
+    uint8_t *out = (uint8_t *)calloc(512u + rom_len, 1);
+    if (!out) { free(raw); return -ENOMEM; }
+    out[0] = (uint8_t)(((ram_size & 0x0Fu) << 4) | (rom_size & 0x0Fu));
+    out[1] = rom_type;
+    out[2] = 0;
+    out[3] = pal;
+    memcpy(out + 512, rom, rom_len);
+    free(raw);
+
+    uint8_t idx = (index == 0) ? 1u : index;
+    if (verbose) {
+        printf("kv260-hps-daemon: SNES synthetic 512B header: type=%u rom_sz=%u ram_sz=%u pal=%u (%zu B)\n",
+               rom_type, rom_size, ram_size, pal, rom_len);
+    }
+    int rc = hps_io_ioctl_stream_buf_ex(host, idx, out, 512u + rom_len, true);
+    free(out);
+    return rc;
+}
+
 static void usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s [options]\n"
@@ -1124,7 +1216,9 @@ int main(int argc, char **argv) {
     } else if (rom_path) {
         uint32_t st = mmio_read32(&mmio, HPS_REG_STATUS_LO);
         mmio_write32(&mmio, HPS_REG_STATUS_LO, st | 1u);
-        int rc = hps_io_ioctl_stream_file_ex(&host, rom_index, rom_path, ioctl_wide);
+        int rc = (strcasecmp(core_name, "snes") == 0 && is_snes_rom_ext(rom_path))
+                     ? daemon_stream_snes_rom(&host, rom_index, rom_path, verbose)
+                     : hps_io_ioctl_stream_file_ex(&host, rom_index, rom_path, ioctl_wide);
         usleep(5000);
         mmio_write32(&mmio, HPS_REG_STATUS_LO, st & ~1u);
         if (rc != 0) {
