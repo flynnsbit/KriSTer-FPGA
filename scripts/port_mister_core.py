@@ -1080,10 +1080,9 @@ end"""
         if _opl_old in vnew:
             vnew = vnew.replace(_opl_old, _opl_new)
             changed = True
-    # atari7800 rtl/cache_ram.v: byte-enabled TDP BRAM read-first (Vivado rejects whole-word write-first mux with byteena)
-    if "q_a_out <= wren_a_i ? wdata_a_i : mem_q[addr_a_i];" in vnew and "q_b_out <= wren_b_i ? wdata_b_i : mem_q[addr_b_i];" in vnew:
-        vnew = vnew.replace("q_a_out <= wren_a_i ? wdata_a_i : mem_q[addr_a_i];", "q_a_out <= mem_q[addr_a_i];")
-        vnew = vnew.replace("q_b_out <= wren_b_i ? wdata_b_i : mem_q[addr_b_i];", "q_b_out <= mem_q[addr_b_i];")
+    # atari7800 rtl/cache_ram.v: route cache_ram_tdp_dc_be to altsyncram shim (native per-byte Xilinx BRAM36E2 inference)
+    if "module cache_ram_tdp_dc_be" in vnew and "`ifdef ALTERA_RESERVED_QIS" in vnew:
+        vnew = vnew.replace("`ifdef ALTERA_RESERVED_QIS", "`ifndef KV260_FORCE_ALTSYNCRAM_OFF")
         changed = True
     # amstrad rtl/Amstrad_motherboard.v: hoist crtc_dout/ppi_dout/kbd_out 8-bit wire decls before T80pa .di() (Vivado implicit 1-bit wire bug!)
     if ".di(crtc_dout & ppi_dout & cpu_din)," in vnew and "wire  [7:0] crtc_dout;" in vnew:
