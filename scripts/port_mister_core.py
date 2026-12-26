@@ -130,12 +130,13 @@ def extract_pll_freqs(repo_dir):
         os.path.join(repo_dir, "sys", "pll_0002.v"),
         os.path.join(repo_dir, "pll_0002.v"),
         os.path.join(repo_dir, "rtl", "pll_0002.v"),
-    ] + glob.glob(os.path.join(repo_dir, "**", "pll*0002.v"), recursive=True)
+        os.path.join(repo_dir, "rtl", "pll", "pll_0002.v"),
+    ] + sorted(glob.glob(os.path.join(repo_dir, "**", "pll*0002.v"), recursive=True))
     freq_re = re.compile(r'output_clock_frequency(\d+)\s*\("([0-9.]+)\s*MHz"\)')
     freqs = {}
     for c in candidates:
         bn = os.path.basename(c).lower()
-        if "hdmi" in bn or "audio" in bn:
+        if "hdmi" in bn or "audio" in bn or bn.startswith("pll2"):
             continue
         if os.path.exists(c):
             txt = open(c, "r", errors="ignore").read()
@@ -652,7 +653,7 @@ foreach f [get_files -filter {{FILE_TYPE == Verilog && NAME !~ *bd_wrapper.v}}] 
   }}
 }}
 catch {{ set_property library altera_mf [get_files *altera_mf_components.vhd] }}
-catch {{ set_property is_global_include true [get_files *unit_typedefs.svh] }}
+catch {{ set_property is_global_include false [get_files *unit_typedefs.svh] }}
 set_property include_dirs [list {inc_tcl}] [current_fileset]
 {macro_tcl}
 add_files -fileset constrs_1 -norecurse "{dirtfox_dir}/vivado/kv260_template.xdc"
