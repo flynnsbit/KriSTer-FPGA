@@ -160,6 +160,10 @@ CORE_REGISTRY = {
     "macplus": {"repo": "MacPlus_KriSTer", "name": "Macintosh Plus", "category": "Computer", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
     "ql": {"repo": "QL_KriSTer", "name": "Sinclair QL", "category": "Computer", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
     "jupiter": {"repo": "Jupiter_KriSTer", "name": "Jupiter Ace", "category": "Computer", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "c16": {"repo": "C16_KriSTer", "name": "Commodore 16 / Plus/4", "category": "Computer", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "zx81": {"repo": "ZX81_KriSTer", "name": "Sinclair ZX81", "category": "Computer", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "aquarius": {"repo": "Aquarius_KriSTer", "name": "Mattel Aquarius", "category": "Computer", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "electron": {"repo": "AcornElectron_KriSTer", "name": "Acorn Electron", "category": "Computer", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
 }
 
 def run_cmd(cmd, cwd=None, check=True, capture=True):
