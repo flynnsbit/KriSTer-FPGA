@@ -356,6 +356,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, sdram_row_
     wire_init_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]+);(\s*(?://.*)?)$")
     wire_ml_init_re = re.compile(r"^(\s*)wire(\s+(?:signed\s+)?(?:\[[^\]]+\]\s*)*)([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
     blk_depth = 0
+    struct_depth = 0
     ifdef_depth = 0
     wire_promoted = False
     for ln in body.splitlines():
@@ -365,6 +366,8 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, sdram_row_
             ifdef_depth += 1
         elif re.match(r"^`endif\b", s_nc):
             ifdef_depth = max(0, ifdef_depth - 1)
+        if re.search(r"\b(?:struct|union|enum)\b.*\{", nc):
+            struct_depth += 1
         n_beg = len(re.findall(r"\bbegin\b", nc))
         n_end = len(re.findall(r"\bend\b", nc))
         wm = wire_decl_re.match(ln)
@@ -377,7 +380,7 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, sdram_row_
         if lp_re.match(ln) and ifdef_depth == 0:
             hoisted_lp.append(ln.strip())
             continue
-        if blk_depth == 0 and ifdef_depth == 0:
+        if blk_depth == 0 and struct_depth == 0 and ifdef_depth == 0:
             # Hoist forward-referenced wire decls (prevents Vivado Synth 8-8895 1-bit implicit wire truncation!)
             if wm:
                 wnames = [re.match(r"([A-Za-z_][A-Za-z0-9_]*)", w.strip()).group(1) for w in wm.group(3).split(",")]
@@ -413,6 +416,8 @@ def patch_emu_and_build_adapter(emu_path, repo_dir, core_id, out_dir, sdram_row_
         new_lines.append(ln)
         seen_text += "\n" + nc
         blk_depth = max(0, blk_depth + n_beg - n_end)
+        if struct_depth > 0 and "}" in nc:
+            struct_depth = max(0, struct_depth - nc.count("}"))
     hoisted = hoisted_lp + hoisted_reg
     if hoisted or wire_promoted:
         hdr = ("\n// Auto-hoisted late localparam/reg decls for Vivado SV\n" + "\n".join(hoisted) + "\n") if hoisted else "\n"
