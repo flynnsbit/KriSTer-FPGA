@@ -1,0 +1,115 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          kv260-netguard
+# Required-Start:    $network
+# Default-Start:     2 3 4 5
+# Short-Description: KV260 network/SSH self-heal and soft-reboot guard
+### END INIT INFO
+
+PIDFILE=/var/run/kv260-netguard.pid
+LOGFILE=/var/log/kv260-netguard.log
+# Optional override via /etc/default/kv260-netguard (NETGUARD_TARGETS="gw1 gw2")
+[ -f /etc/default/kv260-netguard ] && . /etc/default/kv260-netguard
+
+get_targets() {
+    if [ -n "${NETGUARD_TARGETS:-}" ]; then
+        echo "$NETGUARD_TARGETS"
+        return
+    fi
+    gw="$(ip route 2>/dev/null | awk '/^default/ {print $3; exit}')"
+    [ -n "$gw" ] && echo "$gw"
+}
+
+run_daemon() {
+    fail_cnt=0
+    unloaded=0
+    echo "$(date): kv260-netguard started" >> "$LOGFILE"
+    while true; do
+        sleep 15
+
+        # 1. Ensure SSH daemon (dropbear or sshd) is alive
+        if ! pidof dropbear >/dev/null 2>&1 && ! pidof sshd >/dev/null 2>&1; then
+            echo "$(date): SSH daemon down, restarting dropbear" >> "$LOGFILE"
+            /etc/init.d/dropbear start >/dev/null 2>&1 || /usr/sbin/dropbear -B >/dev/null 2>&1 || true
+        fi
+
+        # 2. Check network reachability against default gateway / configured targets
+        targets="$(get_targets)"
+        ok=0
+        if [ -n "$targets" ]; then
+            for t in $targets; do
+                if ping -c 1 -W 2 "$t" >/dev/null 2>&1; then
+                    ok=1
+                    break
+                fi
+            done
+        fi
+
+        if [ "$ok" -eq 1 ]; then
+            if [ "$fail_cnt" -gt 0 ]; then
+                echo "$(date): network recovered after $fail_cnt failed checks" >> "$LOGFILE"
+            fi
+            fail_cnt=0
+            unloaded=0
+            continue
+        fi
+
+        fail_cnt=$((fail_cnt + 1))
+        echo "$(date): network check failed ($fail_cnt)" >> "$LOGFILE"
+
+        # 3. After 3 failures (~45s): unload PL bitstream & bounce eth0
+        if [ "$fail_cnt" -eq 3 ] && [ "$unloaded" -eq 0 ]; then
+            unloaded=1
+            echo "$(date): attempting recovery: fpgautil -R + bounce eth0" >> "$LOGFILE"
+            fpgautil -R >/dev/null 2>&1 || true
+            ip link set eth0 down 2>/dev/null || ifconfig eth0 down 2>/dev/null || true
+            sleep 1
+            ip link set eth0 up 2>/dev/null || ifconfig eth0 up 2>/dev/null || true
+            if ! ip addr show eth0 2>/dev/null | grep -q "inet "; then
+                udhcpc -i eth0 -n -q -t 3 >/dev/null 2>&1 || true
+            fi
+        fi
+
+        # 4. After 5 failures (~75s total): clean soft reboot
+        if [ "$fail_cnt" -ge 5 ]; then
+            echo "$(date): network still down after recovery, triggering soft reboot" >> "$LOGFILE"
+            sync
+            reboot >/dev/null 2>&1 || true
+            sleep 5
+            reboot -f >/dev/null 2>&1 || true
+        fi
+    done
+}
+
+start() {
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "kv260-netguard already running (pid $(cat "$PIDFILE"))"
+        return 0
+    fi
+    run_daemon </dev/null >/dev/null 2>&1 &
+    echo $! > "$PIDFILE"
+}
+
+stop() {
+    if [ -f "$PIDFILE" ]; then
+        kill "$(cat "$PIDFILE")" 2>/dev/null || true
+        rm -f "$PIDFILE"
+    fi
+}
+
+status() {
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "kv260-netguard running (pid $(cat "$PIDFILE"))"
+        return 0
+    fi
+    echo "kv260-netguard stopped"
+    return 1
+}
+
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; start ;;
+    status) status ;;
+    *) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac

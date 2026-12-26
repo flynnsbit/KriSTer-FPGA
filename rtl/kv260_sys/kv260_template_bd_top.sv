@@ -234,7 +234,7 @@ module kv260_template_bd_top #(
 		.FB_H                (FB_H),
 		.DDRAM_BASE_ADDR     (32'h4000_0000),
 		.DDRAM_APERTURE_MASK (32'h01FF_FFFF),
-		.SDRAM_BASE_ADDR     (32'h4200_0000),
+		.SDRAM_BASE_ADDR     (32'h5000_0000),
 		.SDRAM_APERTURE_MASK (32'h01FF_FFFF)
 	) u_sys_top (
 		.clk_sys             (clk_sys),

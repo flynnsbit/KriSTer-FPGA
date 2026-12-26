@@ -12,7 +12,7 @@
 //   - addr[25:0]: 26-bit byte address (64 MB range, addr[0] ignored for 16-bit access)
 
 module kv260_sdram_bridge #(
-	parameter [31:0] BASE_ADDR     = 32'h4200_0000,
+	parameter [31:0] BASE_ADDR     = 32'h5000_0000,
 	parameter [31:0] APERTURE_MASK = 32'h01FF_FFFF,
 	parameter        CACHE_LINES = 1024,
 	parameter        INDEX_BITS  = 10,

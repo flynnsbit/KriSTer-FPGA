@@ -291,7 +291,7 @@ module sdram
 		end else begin
 			case (st)
 				ST_IDLE: begin
-					if (ch1_ready_rc || ch2_ready_rc || ch3_ready_rc || dma_done_rc || dma_reqproc_rc) begin
+					if (ch1_ready_rc || ch2_ready_rc || ch3_ready_rc || dma_done_rc || dma_reqproc_rc || dma_wr) begin
 						// Wait for clk_base (clk_1x) to observe previous completion pulse
 					end else if (!dmafifo_empty) begin
 						cur_ch       <= 2'd3;
@@ -361,12 +361,8 @@ module sdram
 							hw_idx <= hw_idx + 3'd1;
 						end
 					end else begin
-						// For cache burst, wrap within 16-byte line just like SDRAM BL=8
-						if (cur_cache) begin
-							cdc_req_addr <= {cur_addr[25:4], (cur_addr[3:1] + hw_idx), 1'b0};
-						end else begin
-							cdc_req_addr <= cur_addr + {22'd0, hw_idx, 1'b0};
-						end
+						// Original PSX sdram.sv uses 4 sequential BL=2 bursts (linear +2 halfwords, no 16B wrap)
+						cdc_req_addr <= cur_addr + {22'd0, hw_idx, 1'b0};
 						cdc_req_din  <= hw_idx[0] ? cur_wdata[31:16] : cur_wdata[15:0];
 						cdc_req_ds   <= cur_wr ? (hw_idx[0] ? cur_be[3:2] : cur_be[1:0]) : 2'b11;
 						cdc_req_wr   <= cur_wr;
