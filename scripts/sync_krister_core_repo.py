@@ -125,11 +125,31 @@ CORE_REGISTRY = {
     "apple2": {"repo": "Apple-II_KriSTer", "name": "Apple II+", "category": "Computer", "status": "VERIFIED LIVE HDMI PASS", "hdmi": "560x192 @ 59.94 Hz, AXI_ERR=0", "rom_tested": "Apple II+ system ROM & disk image"},
     "amstrad": {"repo": "Amstrad_KriSTer", "name": "Amstrad CPC", "category": "Computer", "status": "WIP — BITSTREAM BUILT & DEPLOYED (SDRAM BANK/CAS BRINGUP)", "hdmi": "WIP — forward-declaration wire-hoister fix applied; boot.rom streams cleanly", "rom_tested": "Amstrad CPC boot.rom (bringup in progress)"},
     "zxspectrum": {"repo": "ZX-Spectrum_KriSTer", "name": "Sinclair ZX Spectrum", "category": "Computer", "status": "WIP — REBUILDING WITH WIRE-HOISTER FIX", "hdmi": "WIP — Vivado implicit-wire truncation fix applied", "rom_tested": "ZX Spectrum boot.rom (bringup in progress)"},
-    "c64": {"repo": "C64_KriSTer", "name": "Commodore 64", "category": "Computer", "status": "WIP — VIVADO IMPLEMENTATION IN PROGRESS", "hdmi": "WIP — opl3_mem DRC MDRV-1 fix applied", "rom_tested": "Pending bitstream completion"},
+    "c64": {"repo": "C64_KriSTer", "name": "Commodore 64", "category": "Computer", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "iecdrv_bitmem + opl3_mem xpm_memory_tdpram BRAM fixes applied; pending live HDMI capture", "rom_tested": "Pending live KV260 HDMI verification"},
     "gba": {"repo": "GBA_KriSTer", "name": "Game Boy Advance", "category": "Console", "status": "VERIFIED LIVE HDMI PASS", "hdmi": "240x160 @ 59.73 Hz, AXI_ERR=0", "rom_tested": "GBA BIOS (boot.rom) + 160p Test Suite (240pee_mb.gba) via PL DDR4 (0x400C0000)"},
     "atari7800": {"repo": "Atari7800_KriSTer", "name": "Atari 7800", "category": "Console", "status": "VERIFIED LIVE HDMI PASS", "hdmi": "372x224 @ 59.98 Hz, AXI_ERR=0", "rom_tested": "Side Bounce (sideBounce.a78) via SDRAM (--index 1 --wide 0)"},
-    "psx": {"repo": "PSX_KriSTer", "name": "Sony PlayStation (PSX)", "category": "Console", "status": "WIP — REBUILDING WITH EXACT 1:2:3 PLL", "hdmi": "281x239 @ 59.83 Hz, AXI_ERR=0 (rebuilding exact 33.89/67.78/101.67 MHz PLL for BIOS/EXE load)", "rom_tested": "Pending exact-PLL bitstream completion"},
-    "coco3": {"repo": "CoCo3_KriSTer", "name": "TRS-80 Color Computer 3", "category": "Computer", "status": "WIP — RTL PATCHED (VDNUM > 4 bridge width check)", "hdmi": "WIP — queued for Vivado build", "rom_tested": "Pending bitstream completion"},
+    "psx": {"repo": "PSX_KriSTer", "name": "Sony PlayStation (PSX)", "category": "Console", "status": "BUILT — BITSTREAM v4 READY (AWAITING LIVE HDMI TEST)", "hdmi": "SDRAM_BASE_ADDR=0x50000000 + 64MB DDRAM aperture + linear cache burst; pending live HDMI capture", "rom_tested": "Pending live KV260 BIOS/game verification"},
+    "coco3": {"repo": "CoCo3_KriSTer", "name": "TRS-80 Color Computer 3", "category": "Computer", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "26,266 LUTs (22.4%), 51 BRAMs, 61 URAMs; pending live HDMI capture", "rom_tested": "Pending live KV260 HDMI verification"},
+    "atarilynx": {"repo": "AtariLynx_KriSTer", "name": "Atari Lynx", "category": "Console", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "odyssey2": {"repo": "Odyssey2_KriSTer", "name": "Magnavox Odyssey 2 / Videopac", "category": "Console", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "vectrex": {"repo": "Vectrex_KriSTer", "name": "GCE Vectrex", "category": "Console", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "channelf": {"repo": "ChannelF_KriSTer", "name": "Fairchild Channel F", "category": "Console", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "astrocade": {"repo": "Astrocade_KriSTer", "name": "Bally Astrocade", "category": "Console", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "pokemonmini": {"repo": "PokemonMini_KriSTer", "name": "Pokemon Mini", "category": "Console", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "supervision": {"repo": "SuperVision_KriSTer", "name": "Watara Supervision", "category": "Console", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "arcadia": {"repo": "Arcadia_KriSTer", "name": "Emerson Arcadia 2001", "category": "Console", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "gamate": {"repo": "Gamate_KriSTer", "name": "Bit Corp Gamate", "category": "Console", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "s32x": {"repo": "S32X_KriSTer", "name": "Sega 32X", "category": "Console", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "arkanoid": {"repo": "Arcade-Arkanoid_KriSTer", "name": "Arkanoid", "category": "Arcade", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "qbert": {"repo": "Arcade-Qbert_KriSTer", "name": "Q*bert", "category": "Arcade", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "asteroids": {"repo": "Arcade-Asteroids_KriSTer", "name": "Asteroids", "category": "Arcade", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "missilecommand": {"repo": "Arcade-MissileCommand_KriSTer", "name": "Missile Command", "category": "Arcade", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "tempest": {"repo": "Arcade-Tempest_KriSTer", "name": "Tempest", "category": "Arcade", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "1943": {"repo": "Arcade-1943_KriSTer", "name": "1943: The Battle of Midway", "category": "Arcade", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "xevious": {"repo": "Arcade-Xevious_KriSTer", "name": "Xevious", "category": "Arcade", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "rallyx": {"repo": "Arcade-RallyX_KriSTer", "name": "Rally-X", "category": "Arcade", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "timepilot": {"repo": "Arcade-TimePilot_KriSTer", "name": "Time Pilot", "category": "Arcade", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
+    "pengo": {"repo": "Arcade-Pengo_KriSTer", "name": "Pengo", "category": "Arcade", "status": "BUILT — BITSTREAM READY (AWAITING LIVE HDMI TEST)", "hdmi": "Pending live KV260 HDMI verification", "rom_tested": "Pending live KV260 ROM verification"},
 }
 
 def run_cmd(cmd, cwd=None, check=True, capture=True):
@@ -398,64 +418,3 @@ def sync_one_core(core_id: str, args) -> dict:
         ensure_github_repo(org, repo_name, desc)
         remote_url = f"https://github.com/{org}/{repo_name}.git"
         git_dir = Path(args.stage_root) / f".gitwork-{repo_name}"
-        if git_dir.exists():
-            shutil.rmtree(git_dir)
-        cl = run_cmd(["git", "clone", "--depth", "1", remote_url, str(git_dir)], check=False)
-        if cl.returncode != 0 or not (git_dir / ".git").exists():
-            git_dir.mkdir(parents=True, exist_ok=True)
-            run_cmd(["git", "init", "-b", "main"], cwd=git_dir)
-            run_cmd(["git", "remote", "add", "origin", remote_url], cwd=git_dir)
-        else:
-            run_cmd(["git", "checkout", "-B", "main"], cwd=git_dir)
-            for child in list(git_dir.iterdir()):
-                if child.name == ".git":
-                    continue
-                if child.is_dir():
-                    shutil.rmtree(child)
-                else:
-                    child.unlink()
-        for child in stage_dir.iterdir():
-            dst = git_dir / child.name
-            if child.is_dir():
-                shutil.copytree(child, dst)
-            else:
-                shutil.copy2(child, dst)
-        run_cmd(["git", "config", "user.name", "flynnsbit"], cwd=git_dir)
-        run_cmd(["git", "config", "user.email", "flynnsbit@users.noreply.github.com"], cwd=git_dir)
-        run_cmd(["git", "add", "-A"], cwd=git_dir)
-        status = run_cmd(["git", "status", "--porcelain"], cwd=git_dir).stdout.strip()
-        if status:
-            msg = args.message or f"Sync {info['name']} ({core_id}) KV260 KriSTer source files"
-            run_cmd(["git", "commit", "-m", msg], cwd=git_dir)
-            run_cmd(["git", "push", "-u", "origin", "main"], cwd=git_dir)
-        sha = run_cmd(["git", "rev-parse", "--short", "HEAD"], cwd=git_dir).stdout.strip()
-        return {"core": core_id, "repo": repo_name, "url": f"https://github.com/{org}/{repo_name}", "sha": sha, "rtl_files": rtl_count}
-
-def main():
-    p = argparse.ArgumentParser(description="Sync KV260 KriSTer core sources to GitHub KriSTer-devel org.")
-    p.add_argument("--core", action="append", help="Core ID to sync (repeatable)")
-    p.add_argument("--all", action="store_true", help="Sync all registered cores")
-    p.add_argument("--source-host", default="flynnsbit@node-worker1", help="SSH host or 'local'")
-    p.add_argument("--builds-dir", default="/data/misterplex/kv260-cores/builds")
-    p.add_argument("--repos-dir", default="/data/misterplex/kv260-cores/repos")
-    p.add_argument("--org", default=ORG_DEFAULT)
-    p.add_argument("--stage-root", default="/tmp/krister-stage")
-    p.add_argument("--message", default="")
-    p.add_argument("--dry-run", action="store_true")
-    args = p.parse_args()
-    cores = list(CORE_REGISTRY.keys()) if args.all else (args.core or [])
-    if not cores:
-        p.error("Specify --core <id> or --all")
-    results = []
-    for cid in cores:
-        try:
-            r = sync_one_core(cid, args)
-            results.append(r)
-            print(f"[OK] {r['repo']} ({r['rtl_files']} RTL files) -> {r['url']} @ {r['sha']}", flush=True)
-        except Exception as exc:
-            print(f"[FAIL] {cid}: {exc}", file=sys.stderr, flush=True)
-            sys.exit(1)
-    print(json.dumps(results, indent=2))
-
-if __name__ == "__main__":
-    main()
