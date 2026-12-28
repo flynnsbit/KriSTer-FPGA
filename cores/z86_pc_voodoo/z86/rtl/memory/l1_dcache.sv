@@ -239,28 +239,35 @@ module l1_dcache
     (* extract_reset = "no" *) logic [2:0]  fb_first_word_q  [FBS];
     (* extract_reset = "no" *) logic        fb_first_wide_q  [FBS];
 
-    // Outbound queue to the EBL, in program order. Even/odd bank split allows
+    // Outbound cacheable queue (Q_FILL / Q_WB) to the EBL. Even/odd bank split allows
     // enqueueing a 2-subline fill or writeback pair in a single clock with 1W1R LUTRAMs.
-    typedef enum logic [1:0] {Q_FILL, Q_WB, Q_UNCACHED_READ, Q_UNCACHED_WRITE} out_t;
+    // Uncached/IO/CR0.CD-miss operations live in a dedicated 1-entry sideband slot
+    // (`uc_*_q`) so stalled uncached/SVGA/IO writes or reads never head-of-line-block
+    // cacheable Q_WB / Q_FILL traffic required to drain BBL coherent clean requests.
+    typedef enum logic {Q_FILL, Q_WB} out_t;
     out_t             q_kind     [QUEUE];
-    logic             q_io       [QUEUE];
-    rec_idx_t         q_record   [QUEUE];
     fb_idx_t          q_fb       [QUEUE];
     logic             q_sub      [QUEUE];
-    logic             q_uncached [QUEUE];
-    logic             q_bypass   [QUEUE];
     (* ram_style = "distributed" *) logic [31:0]  q_addr_even [QUEUE/2];
     (* ram_style = "distributed" *) logic [31:0]  q_addr_odd  [QUEUE/2];
-    (* ram_style = "distributed" *) logic [31:0]  q_data_even [QUEUE/2];
-    (* ram_style = "distributed" *) logic [31:0]  q_data_odd  [QUEUE/2];
-    (* ram_style = "distributed" *) logic [3:0]   q_be_even   [QUEUE/2];
-    (* ram_style = "distributed" *) logic [3:0]   q_be_odd    [QUEUE/2];
     logic [127:0]     q_wline_even_rd, q_wline_odd_rd;
     logic             evict_just_enq_q;
     q_idx_t           evict_s0_q, next_q_issue;
     logic [QUEUE-1:0] q_sent, q_done;
     q_idx_t           q_head, q_tail, q_issue;
     logic [4:0]       q_count, q_unissued;
+    q_idx_t           q_fill_slot_q [2*FBS];
+    generate
+        if (L2 && (FBS > 4)) begin : check_l2_fbs_limit
+            $error("l1_dcache: L2 mem_id encoding {1'b0, fb, sub} requires FBS <= 4");
+        end
+    endgenerate
+
+    // Dedicated 1-entry uncached/IO/CR0.CD-miss outbound slot (disjoint from q_*).
+    logic             uc_valid_q, uc_sent_q, uc_write_q, uc_io_q, uc_bypass_q;
+    rec_idx_t         uc_rec_q;
+    (* extract_reset = "no" *) logic [31:0] uc_addr_q, uc_data_q;
+    (* extract_reset = "no" *) logic [3:0]  uc_be_q;
 
     // Tag/state/data arrays. `lru_ram` is a 3-bit tree-PLRU distributed LUTRAM (128x3b).
     // `dirty` lives in 1-write-port (`vd_set`) per-way distributed LUTRAMs below: every
@@ -323,7 +330,7 @@ module l1_dcache
     // Snoop / targeted clean / dirty-flush combinational probes via duplicate LUTRAM tags.
     set_t inv_set, clean_set;
     logic [WAYS-1:0] inv_way_match, clean_way_hit, clean_way_need;
-    logic clean_fb_busy, clean_pipe_busy, q_wb_pending;
+    logic clean_fb_busy, clean_pipe_busy, clean_uc_busy, q_wb_pending;
     logic any_array_dirty, any_fb_active, any_fb_dirty;
     assign inv_set   = set_of(invalidate_addr);
     assign clean_set = set_of(clean_req_addr);
@@ -358,11 +365,13 @@ module l1_dcache
         end
         clean_pipe_busy = clean_req_valid && b_valid && b_write && !b_uncached &&
                           line_of(b_addr) == line_of(clean_req_addr);
+        clean_uc_busy   = clean_req_valid && uc_valid_q && uc_write_q && !uc_io_q && !uc_bypass_q &&
+                          line_of(uc_addr_q) == line_of(clean_req_addr);
         q_wb_pending    = (q_wb_count_q != 5'd0);
         any_array_dirty = (dirty_line_count_q != 10'd0);
     end
     assign clean_busy  = clean_req_valid &&
-                         (clean_pipe_busy || clean_fb_busy || (|clean_way_need) || clean_evict_req_q || evict_reading || q_wb_pending);
+                         (clean_pipe_busy || clean_uc_busy || clean_fb_busy || (|clean_way_need) || clean_evict_req_q || evict_reading || q_wb_pending);
     assign dirty_empty = !any_array_dirty && !any_fb_dirty && !(b_valid && b_write && !b_uncached) &&
                          !evict_reading && !q_wb_pending;
 
@@ -418,10 +427,15 @@ module l1_dcache
     wire load_allocate = b_load && !b_cd && !b_hit && !fb_any_match && fb_any_free;
     wire load_retry    = b_load && !b_hit && !load_answer && !load_join && !load_allocate && !b_cd_load_miss;
 
+    // Outbound response disambiguation: under L2, the uncached slot uses mem_id=4'b1000
+    // and Q_FILL uses {1'b0, fb, sub} (Q_WB is always posted); without L2, UC never overlaps q_*.
+    wire          uc_return    = mem_resp_valid && (L2 ? mem_resp_id[3] : uc_sent_q);
+    wire          q_resp_valid = mem_resp_valid && !uc_return;
+    wire q_idx_t  q_resp_slot  = L2 ? q_fill_slot_q[mem_resp_id[$clog2(FBS):0]] : q_resp_id;
     // Fill return identity (mutually exclusive with non-hit FB store writes so fb_data stays 1-write-port LUTRAM).
-    wire       fill_return = mem_resp_valid && q_kind[q_resp_id] == Q_FILL;
-    wire fb_idx_t fill_fb  = q_fb[q_resp_id];
-    wire       fill_sub    = q_sub[q_resp_id];
+    wire          fill_return  = q_resp_valid && (L2 || (q_kind[q_resp_id] == Q_FILL));
+    wire fb_idx_t fill_fb      = L2 ? fb_idx_t'(mem_resp_id[$clog2(FBS):1]) : q_fb[q_resp_id];
+    wire          fill_sub     = L2 ? mem_resp_id[0] : q_sub[q_resp_id];
 
     // Store decisions (Stage 43): write-back hit, FB merge, STA.ALLOC zero-read
     // coalescing start, write-allocate RFO miss, or rare poisoned-FB/clean/fill-beat retry.
@@ -516,7 +530,7 @@ module l1_dcache
 
     // Stage 42: choose the next request (replay first, else new request) when
     // the read port is not claimed by a dirty eviction/clean read.
-    logic free_found, retry_found, store_retry_pending, replay_go, accept, uncached_outstanding, uncached_queued;
+    logic free_found, retry_found, store_retry_pending, replay_go, accept;
     rec_idx_t free_record, retry_record;
     wire q_has_room       = (q_count <= 5'((QUEUE > 8) ? (QUEUE - 6) : (QUEUE - 4)));
     wire q_has_evict_room = (q_count <= 5'(QUEUE - 2));
@@ -558,7 +572,7 @@ module l1_dcache
         replay_go     = reset_n && cpu_reset_n && !evict_reading && !evict_read_go && retry_found &&
                         !(clean_install_want && record_write[retry_record]) && !retry_clean_conflict &&
                         fb_any_free && !invalidate_all && !flush_req && q_has_room &&
-                        !(L2 && (uncached_queued || (b_valid && (b_uncached || b_cd))));
+                        !(uc_valid_q || (b_valid && (b_uncached || b_cd)));
     end
     // Stage 42: compute request admission separately from retry scan so `replay_go`
     // and `retry_record` have zero block-level sensitivity to `req_valid`/`req_write`.
@@ -567,7 +581,7 @@ module l1_dcache
                         !flush_req && !replay_go && !store_retry_pending && !store_retry &&
                         !(clean_install_want && (QUALIFIED_WRITE ? req_write : 1'b1)) &&
                         free_found && ((b_valid && !b_uncached) ? fb_ge2_free : fb_any_free) && q_has_room &&
-                        !(L2 && (uncached_queued || (b_valid && (b_uncached || b_cd))));
+                        !(uc_valid_q || (b_valid && (b_uncached || b_cd)));
         accept        = req_valid && req_ready;
     end
 
@@ -600,6 +614,7 @@ module l1_dcache
                        !clean_req_valid && !flush_req && !invalidate_all &&
                        !(invalidate_valid && line_of(invalidate_addr) == line_of(st_req_addr)) &&
                        !b_store && !store_retry_pending && !store_retry &&
+                       !uc_valid_q && !(b_valid && (b_uncached || b_cd)) &&
                        !st_bank_conflict_probe && !st_bank_conflict_wake &&
                        !st_bank_conflict_held && !st_bank_conflict_retry;
     wire st_fast_hit = st_req_valid && st_fast_ready_raw;
@@ -849,21 +864,16 @@ module l1_dcache
         assign fb_rd_done   [b*8 +: 8] = fb_byte_rd[2];
     end
 
-    // Single outbound-queue enqueue mux: strictly at most one of
+    // Single cacheable outbound-queue enqueue mux: strictly at most one of
     // {evict_reading, stage43_enqueues, coal_fallback_go} fires per clock.
+    // (`uncached_enqueue` latches into the dedicated 1-entry `uc_*_q` slot instead.)
     logic [1:0]   enq_count;
     out_t         enq_kind  [2];
     logic [31:0]  enq_addr  [2];
-    logic [31:0]  enq_data  [2];
-    logic [3:0]   enq_be    [2];
     logic [127:0] enq_wline [2];
-    logic         enq_io    [2];
-    rec_idx_t     enq_rec   [2];
     fb_idx_t      enq_fb    [2];
     logic         enq_sub   [2];
-    logic         enq_unc   [2];
-    logic         enq_bypass[2];
-    // Stage 43/outbound: format 1 or 2 outbound queue entries for EBL/BBL.
+    // Stage 43/outbound: format 1 or 2 cacheable outbound queue entries for EBL/BBL.
     always_comb begin : format_outbound_enqueue
         logic first_sub;
         first_sub = 1'b0;
@@ -871,15 +881,9 @@ module l1_dcache
         for (int i = 0; i < 2; i++) begin
             enq_kind[i]   = Q_FILL;
             enq_addr[i]   = 32'd0;
-            enq_data[i]   = 32'd0;
-            enq_be[i]     = 4'hf;
             enq_wline[i]  = 128'd0;
-            enq_io[i]     = 1'b0;
-            enq_rec[i]    = '0;
             enq_fb[i]     = '0;
             enq_sub[i]    = 1'b0;
-            enq_unc[i]    = 1'b0;
-            enq_bypass[i] = 1'b0;
         end
         if (evict_reading) begin
             enq_count    = 2'd2;
@@ -902,16 +906,6 @@ module l1_dcache
             enq_addr[1] = {line_of(b_addr), !first_sub, 4'b0000};
             enq_fb[1]   = fb_free_index;
             enq_sub[1]  = !first_sub;
-        end else if (uncached_enqueue) begin
-            enq_count     = 2'd1;
-            enq_kind[0]   = b_write ? Q_UNCACHED_WRITE : Q_UNCACHED_READ;
-            enq_addr[0]   = b_addr;
-            enq_data[0]   = b_data[31:0];
-            enq_be[0]     = b_be[3:0];
-            enq_io[0]     = b_io;
-            enq_rec[0]    = b_record;
-            enq_unc[0]    = 1'b1;
-            enq_bypass[0] = b_bypass;
         end else if (coal_fallback_go) begin
             if (!coal_sub0_full && !coal_sub1_full) begin
                 enq_count   = 2'd2;
@@ -939,36 +933,28 @@ module l1_dcache
         end
     end
 
-    // Outbound queue presentation to EBL.
-    assign outbound_empty  = (q_count == 5'd0) && !evict_reading;
+    // Outbound presentation to EBL: cacheable queue (Q_FILL / Q_WB) always has priority
+    // over the 1-entry uncached slot so stalled SVGA/MMIO/IO operations never block
+    // BBL coherence writebacks or fills (breaking the 4-way SVGA+DMA deadlock cycle).
+    assign outbound_empty  = (q_count == 5'd0) && !uc_valid_q && !evict_reading;
     assign store_pipe_busy = b_valid && b_write;
     assign dcu_store_valid = (b_valid && b_write && !b_io) || st_fast_hit;
     assign dcu_store_set   = st_fast_hit ? st_req_addr[31:4] : b_addr[31:4];
-    assign debug_state    = {q_count != 5'd0, evict_reading, any_array_dirty, any_fb_active};
-    // Non-pipelined outbound control: track in-flight and queued uncached operations.
-    // Under L2, allowing a second uncached op into the outbound queue behind an in-flight
-    // uncached op can head-of-line-block younger dirty Q_WB evictions needed to satisfy
-    // BBL's coherent clean handshake (`d_clean_busy`), causing a deadlock.
-    always_comb begin : check_uncached_inflight
-        uncached_outstanding = 1'b0;
-        uncached_queued      = 1'b0;
-        for (int e = 0; e < QUEUE; e++) begin
-            automatic q_idx_t rel_e = q_idx_t'(e) - q_head;
-            uncached_outstanding |= q_sent[e] && !q_done[e] && q_uncached[e];
-            uncached_queued      |= ({{(5-Q_BITS){1'b0}}, rel_e} < q_count) && !q_done[e] && q_uncached[e];
-        end
-    end
-    wire issue_pending = (q_unissued != 5'd0);
-    wire [31:0]  issue_addr  = q_issue[0] ? q_addr_odd[q_issue[Q_BITS-1:1]]  : q_addr_even[q_issue[Q_BITS-1:1]];
-    wire [31:0]  issue_data  = q_issue[0] ? q_data_odd[q_issue[Q_BITS-1:1]]  : q_data_even[q_issue[Q_BITS-1:1]];
-    wire [3:0]   issue_be    = q_issue[0] ? q_be_odd[q_issue[Q_BITS-1:1]]    : q_be_even[q_issue[Q_BITS-1:1]];
-    wire [127:0] issue_wline = q_issue[0] ? q_wline_odd_rd : q_wline_even_rd;
+    assign debug_state     = {(q_count != 5'd0) || uc_valid_q, evict_reading, any_array_dirty, any_fb_active};
 
-    assign mem_valid = (cpu_reset_n || L2) && !warm_cpu_drop && issue_pending &&
-                       !(evict_just_enq_q && q_issue == evict_s0_q) &&
-                       !q_sent[q_issue] && !q_done[q_issue] &&
-                       (!q_uncached[q_issue] ? (L2 || !uncached_outstanding) :
-                                               (!uncached_outstanding && q_issue == q_head));
+    wire         issue_pending = (q_unissued != 5'd0);
+    wire [31:0]  issue_addr    = q_issue[0] ? q_addr_odd[q_issue[Q_BITS-1:1]] : q_addr_even[q_issue[Q_BITS-1:1]];
+    wire [127:0] issue_wline   = q_issue[0] ? q_wline_odd_rd : q_wline_even_rd;
+
+    wire q_can_issue  = (cpu_reset_n || L2) && !warm_cpu_drop && issue_pending &&
+                        !(evict_just_enq_q && q_issue == evict_s0_q) &&
+                        !q_sent[q_issue] && !q_done[q_issue] &&
+                        (L2 || !uc_sent_q);
+    wire uc_can_issue = cpu_reset_n && !warm_cpu_drop && uc_valid_q && !uc_sent_q &&
+                        (q_count == 5'd0) && !evict_reading && !clean_evict_req_q;
+    wire q_fire       = q_can_issue  && mem_ready;
+    wire uc_fire      = uc_can_issue && mem_ready;
+    assign mem_valid  = q_can_issue || uc_can_issue;
 
     // Stage 43/outbound: compute next outbound queue issue pointer to drive synchronous BRAM read ports.
     always_comb begin : compute_next_q_issue
@@ -976,22 +962,22 @@ module l1_dcache
             next_q_issue = '0;
         end else if (warm_cpu_drop) begin
             next_q_issue = (head_valid && q_done[q_head]) ? (q_head + q_idx_t'(1)) : q_head;
-        end else if ((mem_valid && mem_ready) || (issue_pending && (q_sent[q_issue] || q_done[q_issue]))) begin
+        end else if (q_fire || (issue_pending && (q_sent[q_issue] || q_done[q_issue]))) begin
             next_q_issue = q_issue + q_idx_t'(1);
         end else begin
             next_q_issue = q_issue;
         end
     end
-    assign mem_id    = 4'(q_issue);
-    assign mem_addr  = (q_kind[q_issue] == Q_FILL || q_kind[q_issue] == Q_WB) ?
-                       {issue_addr[31:4], 4'b0} : issue_addr;
-    assign mem_data  = issue_data;
-    assign mem_wline = issue_wline;
-    assign mem_be    = (q_kind[q_issue] == Q_FILL || q_kind[q_issue] == Q_WB) ? 4'hf : issue_be;
-    assign mem_write = (q_kind[q_issue] == Q_WB || q_kind[q_issue] == Q_UNCACHED_WRITE);
-    assign mem_line   = (q_kind[q_issue] == Q_FILL || q_kind[q_issue] == Q_WB);
-    assign mem_io     = q_io[q_issue];
-    assign mem_bypass = q_bypass[q_issue];
+    assign mem_id     = uc_can_issue ? 4'b1000 :
+                        (L2 ? {1'b0, 3'({q_fb[q_issue], q_sub[q_issue]})} : 4'(q_issue));
+    assign mem_addr   = uc_can_issue ? uc_addr_q : {issue_addr[31:4], 4'b0};
+    assign mem_data   = uc_data_q;
+    assign mem_wline  = issue_wline;
+    assign mem_be     = uc_can_issue ? uc_be_q : 4'hf;
+    assign mem_write  = uc_can_issue ? uc_write_q : (q_kind[q_issue] == Q_WB);
+    assign mem_line   = !uc_can_issue;
+    assign mem_io     = uc_can_issue ? uc_io_q : 1'b0;
+    assign mem_bypass = uc_can_issue ? uc_bypass_q : 1'b0;
 
     // Registered response stage: 0-cycle Stage-43 bypass when idle, else R_READY drain.
     // Track per-record R_READY bits (`record_ready_q`) and their OR (`ready_found_q`)
@@ -1018,6 +1004,7 @@ module l1_dcache
     // idle BRAM port and no Stage-43 op/install/snoop conflicts, compare tags directly
     // against `way_tag` and bypass Stage 43 to return hit data 1 cycle earlier.
     wire vipt_probe_go = L1D_VIPT_FAST_HIT_EN && !evict_reading && !evict_read_go && !a_valid && vipt_probe_valid && cpu_reset_n &&
+                         !uc_valid_q && !(b_valid && (b_uncached || b_cd)) &&
                          !invalidate_all && !(invalidate_valid && inv_set == vipt_probe_set) &&
                          !(clean_req_valid && clean_req_inv && clean_set == vipt_probe_set) &&
                          !(do_install && do_install_set == vipt_probe_set) &&
@@ -1128,7 +1115,7 @@ module l1_dcache
     assign vipt_fast_data32_out = vipt_wake_dword;
     wire dcu_wake_stage43 = cpu_reset_n && out_slot_free && !ready_found &&
                             b_load && b_tag_hit_raw && !b_id[31];
-    wire dcu_wake_vipt    = L1D_VIPT_FAST_HIT_EN && cpu_reset_n && out_slot_free && !ready_found && !b_valid &&
+    wire dcu_wake_vipt    = L1D_VIPT_FAST_HIT_EN && cpu_reset_n && out_slot_free && !ready_found && !b_valid && !uc_valid_q &&
                             vipt_wake_hint && vipt_read_valid_q &&
                             (vipt_read_other_clean_q || (vipt_read_bank_q == vipt_wake_addr[3])) &&
                             l2_cacheable(vipt_wake_addr, CACHEABLE_LIMIT) &&
@@ -1136,7 +1123,9 @@ module l1_dcache
                             vipt_wake_tag_hit;
     // Stage 42 -> 32: decouple speculative load bypass validation from late `d_req.valid`/`accept`
     // by evaluating purely off registered `vipt_wake_addr` + local L1D coherence guards.
-    assign vipt_fast_hit_out = dcu_wake_vipt && !do_install && !replay_go && !invalidate_all &&
+    assign vipt_fast_hit_out = dcu_wake_vipt && !do_install && !replay_go &&
+                               !evict_reading && !evict_read_go && !flush_req &&
+                               !store_retry_pending && !store_retry && !invalidate_all &&
                                !(invalidate_valid && line_of(invalidate_addr) == line_of(vipt_wake_addr)) &&
                                !(clean_req_valid && clean_req_inv && line_of(clean_req_addr) == line_of(vipt_wake_addr));
     // `dcu_wake_stage43` requires `b_valid == 1`, `dcu_wake_vipt` requires
@@ -1173,6 +1162,10 @@ module l1_dcache
             assert (!(set_of(req_addr) == st_set && req_addr[3] == st_req_addr[3]))
                 else $fatal(1, "l1_dcache st_fast_hit collided with same-set same-bank load read");
         end
+        if (reset_n) begin
+            assert (!(vipt_fast_hit_out && uc_valid_q))
+                else $fatal(1, "l1_dcache vipt_fast_hit_out fired while uc_valid_q stalled req_ready");
+        end
     end
 `endif
 
@@ -1184,13 +1177,9 @@ module l1_dcache
     wire               odd_we     = (enq_count >= 2'd1 &&  s0[0]) || (enq_count == 2'd2 && !s0[0]);
     wire [Q_BITS-2:0]  even_idx   = !s0[0] ? s0[Q_BITS-1:1] : s1[Q_BITS-1:1];
     wire [31:0]        even_addr  = !s0[0] ? enq_addr[0]  : enq_addr[1];
-    wire [31:0]        even_data  = !s0[0] ? enq_data[0]  : enq_data[1];
-    wire [3:0]         even_be    = !s0[0] ? enq_be[0]    : enq_be[1];
     wire [127:0]       even_wline = !s0[0] ? enq_wline[0] : enq_wline[1];
     wire [Q_BITS-2:0]  odd_idx    =  s0[0] ? s0[Q_BITS-1:1] : s1[Q_BITS-1:1];
     wire [31:0]        odd_addr   =  s0[0] ? enq_addr[0]  : enq_addr[1];
-    wire [31:0]        odd_data   =  s0[0] ? enq_data[0]  : enq_data[1];
-    wire [3:0]         odd_be     =  s0[0] ? enq_be[0]    : enq_be[1];
     wire [127:0]       odd_wline  =  s0[0] ? enq_wline[0] : enq_wline[1];
     sdp_ram #(
         .WIDTH    (128),
@@ -1236,7 +1225,7 @@ module l1_dcache
             sim_q_wline[s0] <= enq_wline[0];
             sim_q_wline[s1] <= enq_wline[1];
         end
-        if (reset_n && mem_valid && q_kind[q_issue] == Q_WB) begin
+        if (reset_n && q_can_issue && q_kind[q_issue] == Q_WB) begin
             assert (issue_wline == sim_q_wline[q_issue])
                 else $fatal(1, "l1_dcache sdp_ram issue_wline diverged at q_issue=%0d", q_issue);
         end
@@ -1253,17 +1242,13 @@ module l1_dcache
         end
         if (b_valid && load_hit && !bypass_to_resp)
             rec_fast_ram[b_record] <= stage43_fast_data;
-        if (mem_resp_valid && (q_kind[q_resp_id] == Q_UNCACHED_READ || q_kind[q_resp_id] == Q_UNCACHED_WRITE))
-            rec_unc_ram[q_record[q_resp_id]] <= mem_resp_data[31:0];
+        if (uc_return)
+            rec_unc_ram[uc_rec_q] <= mem_resp_data[31:0];
         if (even_we) begin
             q_addr_even[even_idx]  <= even_addr;
-            q_data_even[even_idx]  <= even_data;
-            q_be_even[even_idx]    <= even_be;
         end
         if (odd_we) begin
             q_addr_odd[odd_idx]    <= odd_addr;
-            q_data_odd[odd_idx]    <= odd_data;
-            q_be_odd[odd_idx]      <= odd_be;
         end
     end
 
@@ -1430,15 +1415,16 @@ module l1_dcache
             ready_found_q      <= 1'b0;
             for (int e = 0; e < QUEUE; e++) begin
                 q_kind[e]     <= Q_FILL;
-                q_io[e]       <= 1'b0;
-                q_record[e]   <= '0;
                 q_fb[e]       <= '0;
                 q_sub[e]      <= 1'b0;
-                q_uncached[e] <= 1'b0;
-                q_bypass[e]   <= 1'b0;
+            end
+            for (int i = 0; i < 2 * FBS; i++) begin
+                q_fill_slot_q[i] <= '0;
             end
             q_head <= '0; q_tail <= '0; q_issue <= '0; q_count <= 5'd0; q_unissued <= 5'd0;
             q_sent <= '0; q_done <= '0;
+            uc_valid_q <= 1'b0; uc_sent_q <= 1'b0; uc_write_q <= 1'b0;
+            uc_io_q <= 1'b0; uc_bypass_q <= 1'b0; uc_rec_q <= '0;
             b_valid <= 1'b0; b_write <= 1'b0; b_uncached <= 1'b0; b_bypass <= 1'b0; b_cd <= 1'b0;
             b_io <= 1'b0; b_wide <= 1'b0; b_alloc <= 1'b0;
             b_ways <= '0; b_record <= '0;
@@ -1700,26 +1686,18 @@ module l1_dcache
                     fb[coal_fallback_fb] <= FB_PENDING;
             end
 
-            // Outbound queue metadata enqueue (1 or 2 entries).
+            // Cacheable outbound queue metadata enqueue (1 or 2 entries).
             if (enq_count >= 2'd1) begin
                 q_kind[s0]     <= enq_kind[0];
-                q_io[s0]       <= enq_io[0];
-                q_record[s0]   <= enq_rec[0];
                 q_fb[s0]       <= enq_fb[0];
                 q_sub[s0]      <= enq_sub[0];
-                q_uncached[s0] <= enq_unc[0];
-                q_bypass[s0]   <= enq_bypass[0];
                 q_sent[s0]     <= 1'b0;
                 q_done[s0]     <= 1'b0;
             end
             if (enq_count == 2'd2) begin
                 q_kind[s1]     <= enq_kind[1];
-                q_io[s1]       <= enq_io[1];
-                q_record[s1]   <= enq_rec[1];
                 q_fb[s1]       <= enq_fb[1];
                 q_sub[s1]      <= enq_sub[1];
-                q_uncached[s1] <= enq_unc[1];
-                q_bypass[s1]   <= enq_bypass[1];
                 q_sent[s1]     <= 1'b0;
                 q_done[s1]     <= 1'b0;
             end
@@ -1729,23 +1707,55 @@ module l1_dcache
                 unissued_next = unissued_next + 5'(enq_count);
             end
 
+            // Dedicated 1-entry uncached slot lifecycle (disjoint from cacheable q_*).
+            if (!cpu_reset_n || warm_cpu_drop) begin
+                uc_valid_q <= 1'b0;
+                uc_sent_q  <= 1'b0;
+            end else begin
+                if (uncached_enqueue) begin
+                    uc_valid_q  <= 1'b1;
+                    uc_sent_q   <= 1'b0;
+                    uc_write_q  <= b_write;
+                    uc_io_q     <= b_io;
+                    uc_bypass_q <= b_bypass;
+                    uc_rec_q    <= b_record;
+                    uc_addr_q   <= b_addr;
+                    uc_data_q   <= b_data[31:0];
+                    uc_be_q     <= b_be[3:0];
+                end
+                if (uc_fire) begin
+                    if (mem_write && mem_posted) begin
+                        uc_valid_q <= 1'b0;
+                        uc_sent_q  <= 1'b0;
+                    end else begin
+                        uc_sent_q  <= 1'b1;
+                    end
+                end
+                if (uc_return) begin
+                    uc_valid_q <= 1'b0;
+                    uc_sent_q  <= 1'b0;
+                end
+            end
+
             // Outbound issue, posted completion, response completion, and head retirement.
-            if (mem_valid && mem_ready) begin
+            if (q_fire) begin
                 q_sent[q_issue] <= 1'b1;
                 if (mem_write && mem_posted) q_done[q_issue] <= 1'b1;
+                if (L2 && q_kind[q_issue] == Q_FILL)
+                    q_fill_slot_q[{q_fb[q_issue], q_sub[q_issue]}] <= q_issue;
                 q_issue       <= q_issue + q_idx_t'(1);
                 unissued_next = unissued_next - 5'd1;
             end else if (issue_pending && (q_sent[q_issue] || q_done[q_issue])) begin
                 q_issue       <= q_issue + q_idx_t'(1);
                 unissued_next = unissued_next - 5'd1;
             end
-            if (mem_resp_valid) begin
-                q_done[q_resp_id] <= 1'b1;
-                if (q_kind[q_resp_id] == Q_UNCACHED_READ || q_kind[q_resp_id] == Q_UNCACHED_WRITE) begin
-                    record[q_record[q_resp_id]]     <= R_READY;
-                    rr_next[q_record[q_resp_id]]     = 1'b1;
-                    record_src[q_record[q_resp_id]] <= 2'd1;
-                end
+            if (q_resp_valid) begin
+                q_done[q_resp_slot] <= 1'b1;
+            end
+            if (uc_return && (!uc_write_q || uc_io_q)) begin
+                record[uc_rec_q]     <= R_READY;
+                rr_next[uc_rec_q]     = 1'b1;
+                record_src[uc_rec_q] <= 2'd1;
             end
             if (head_valid && q_done[q_head]) begin
                 q_head         <= q_head + q_idx_t'(1);
@@ -1809,8 +1819,8 @@ module l1_dcache
 
             // Track pending outbound Q_WB entries in a 5-bit counter (replaces 16-entry combinational scan).
             q_wb_count_q <= q_wb_count_q + (evict_reading ? 5'd2 : 5'd0) -
-                ((mem_valid && mem_ready && mem_write && mem_posted && q_kind[q_issue] == Q_WB) ? 5'd1 : 5'd0) -
-                ((mem_resp_valid && q_kind[q_resp_id] == Q_WB) ? 5'd1 : 5'd0);
+                ((q_fire && mem_write && mem_posted && q_kind[q_issue] == Q_WB) ? 5'd1 : 5'd0) -
+                ((!L2 && q_resp_valid && q_kind[q_resp_slot] == Q_WB) ? 5'd1 : 5'd0);
 
             // Track total dirty resident cache lines in a 10-bit counter (up to 512 lines).
             if (invalidate_all) begin
@@ -1985,13 +1995,24 @@ module l1_dcache
                         q_head, q_issue, q_tail, q_count, q_unissued);
         assert ((int'(evict_reading) + int'(stage43_enqueues) + int'(coal_fallback_go)) <= 1)
             else $fatal(1, "D-cache multiple outbound enqueue sources");
-        assert (!(mem_valid && mem_ready && q_sent[q_issue]))
+        assert (!(q_can_issue && uc_can_issue))
+            else $fatal(1, "D-cache q_can_issue and uc_can_issue simultaneously asserted");
+        assert (!(uncached_enqueue && uc_valid_q))
+            else $fatal(1, "D-cache uncached sideband slot overflow");
+        assert (!(q_fire && q_sent[q_issue]))
             else $fatal(1, "D-cache re-issued already-sent slot id=%0d head=%0d tail=%0d count=%0d sent=%04x done=%04x kind=%0d",
                         q_issue, q_head, q_tail, q_count, q_sent, q_done, q_kind[q_issue]);
-        assert (!mem_resp_valid || (q_sent[q_resp_id] && !q_done[q_resp_id]) ||
-                (mem_valid && mem_ready && mem_id == mem_resp_id))
-            else $fatal(1, "Unowned D-cache response id=%0d head=%0d issue=%0d tail=%0d count=%0d sent=%04x done=%04x kind=%0d",
-                        mem_resp_id, q_head, q_issue, q_tail, q_count, q_sent, q_done, q_kind[q_resp_id]);
+        assert (!q_resp_valid || (q_sent[q_resp_slot] && !q_done[q_resp_slot]) ||
+                (q_fire && q_issue == q_resp_slot))
+            else $fatal(1, "Unowned D-cache queue response id=%0d slot=%0d head=%0d issue=%0d tail=%0d count=%0d sent=%04x done=%04x kind=%0d",
+                        mem_resp_id, q_resp_slot, q_head, q_issue, q_tail, q_count, q_sent, q_done, q_kind[q_resp_slot]);
+        assert (!(L2 && q_resp_valid && q_kind[q_resp_slot] != Q_FILL))
+            else $fatal(1, "D-cache L2 queue response matched non-Q_FILL slot=%0d id=%0d", q_resp_slot, mem_resp_id);
+        assert (!uc_return || uc_sent_q || uc_fire)
+            else $fatal(1, "Unowned D-cache uncached response id=%0d uc_valid=%0b uc_sent=%0b",
+                        mem_resp_id, uc_valid_q, uc_sent_q);
+        assert (!(uc_return && uc_write_q && !uc_io_q))
+            else $fatal(1, "D-cache posted UC memory write received unexpected response");
         assert (!(do_install && store_line_write))
             else $fatal(1, "D-cache data array has two writers");
         assert (!(b_valid && b_hit && fb_any_match && !b_uncached))

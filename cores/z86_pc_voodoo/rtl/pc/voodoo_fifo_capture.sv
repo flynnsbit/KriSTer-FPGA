@@ -110,6 +110,9 @@ module voodoo_fifo_capture #(
     wire is_status_rd = is_reg && (boff[9:2] == 8'h00) ;   // status aliases every 0x400? no: reg = off[9:2] within 1KB; chip bits [13:10]
     wire is_fbiinit2_rd = is_reg && (boff[9:2] == 8'h86); // 0x218
     wire is_dacdata_wr  = is_reg && (boff[9:2] == 8'h8b); // 0x22c
+    wire is_sync_wr     = is_reg && ((boff[9:2] == 8'h48) || // 0x120 nopCMD
+                                     (boff[9:2] == 8'h49) || // 0x124 fastfillCMD
+                                     (boff[9:2] == 8'h4A));  // 0x128 swapbufferCMD
 
     // ---------------- state ----------------
     localparam [4:0] S_RESET_INIT = 5'd0,
@@ -193,22 +196,30 @@ module voodoo_fifo_capture #(
     // [8] TREX busy, [9] SST busy, [11:10] displayed buffer, [27:12] mem FIFO free (0xFFFF),
     // [30:28] swaps pending, [31] PCI interrupt.
     // busy only while a captured write is still in flight (the status read itself is not busy)
-    // Phase 5F: also busy while the daemon has not consumed the ring (head != tail) and is alive,
-    // so sst1InitIdle() waits until rendered pixels have been written back to the LFB shadow.
-    // Bounded: if the tail does not advance for 2^26 clocks (~0.67 s at 100 MHz) the wait is released,
-    // so DOS never hangs when the daemon is absent or stuck.
+    // Phase 5F / FBI4MB fix: assert FBI/SST busy (bits 7 & 9; NEVER bit 8 TREX busy)
+    // only while an explicit sync command (nopCMD / fastfillCMD / swapbufferCMD) is
+    // pending consumption by a live daemon, so sst1InitIdle() waits until rendered
+    // pixels have been written back to the LFB shadow, while non-sync writes such as
+    // sst1InitSetGrxClk()'s 0xF00000 dummy write never trigger a spurious TREX-busy
+    // reset (sst1InitResetTmus()) during the daemon's idle sleep window.
+    // Bounded: if the tail does not advance for 2^26 clocks (~0.67 s at 100 MHz) the wait
+    // is released, so DOS never hangs when the daemon is absent or stuck.
     reg  [25:0] sync_timer;
     reg         sync_expired;
     reg  [31:0] sync_seen_tail;
     reg         daemon_alive;
+    reg         sync_req;
     wire        ring_pending = (head != tail_shadow);
-    wire        sync_busy = ring_pending && daemon_alive && !sync_expired;
+    wire        sync_busy = sync_req && ring_pending && daemon_alive && !sync_expired;
     wire busy = ((state != S_IDLE) && (state != S_DONE) && (state != S_RD_L3) && (state != S_RD_FLAGS)) || sync_busy;
     wire [31:0] ring_used = head - tail_shadow;
     wire [31:0] ring_free = RING_ENTRIES - ring_used;
+    wire        ring_low  = (ring_used >= (RING_ENTRIES - (RING_ENTRIES >> 4)));
     wire [15:0] memfifo_free = (ring_free > 32'hFFFF) ? 16'hFFFF : ring_free[15:0];
+    wire [31:0] ring_free_rd = RING_ENTRIES - (head - rd_data_q[31:0]);
+    wire [15:0] memfifo_free_rd = (ring_free_rd > 32'hFFFF) ? 16'hFFFF : ring_free_rd[15:0];
     assign sst_status = {1'b0, 3'd0, memfifo_free, displayed_buffer,
-                         busy, busy, busy, vretrace, 6'h3F};
+                         busy, 1'b0, busy, vretrace, 6'h3F};
 
     // header init table (64-bit beats)
     reg [31:0] init_addr;
@@ -282,6 +293,7 @@ module voodoo_fifo_capture #(
             sync_expired <= 1'b0;
             sync_seen_tail <= 32'd0;
             daemon_alive <= 1'b0;
+            sync_req <= 1'b0;
             req_off <= 24'd0; req_data <= 32'd0; req_be <= 4'd0; req_tex0 <= 1'b0; req_lfb <= 1'b0;
             w_addr <= SLICE_BASE; w_data <= 64'd0; w_strb <= 8'd0; r_addr <= SLICE_BASE; rd_data_q <= 64'd0;
             pq_wptr <= 4'd0; pq_rptr <= 4'd0; pq_count <= 5'd0;
@@ -289,7 +301,7 @@ module voodoo_fifo_capture #(
             d_off <= 24'd0; d_data <= 32'd0; d_be <= 4'd0; d_tex0 <= 1'b0; d_lfb <= 1'b0;
         end else begin
             mmio_done <= 1'b0;
-            if (!ring_pending || tail_shadow != sync_seen_tail) begin
+            if (!sync_req || !ring_pending || tail_shadow != sync_seen_tail) begin
                 sync_seen_tail <= tail_shadow;
                 sync_timer <= 26'd0;
                 sync_expired <= 1'b0;
@@ -331,9 +343,15 @@ module voodoo_fifo_capture #(
                     if (!mmio_write) begin
                         // reads: status from header mirror + local state; other regs read as 0
                         if (is_status_rd) begin
-                            r_addr <= TAIL_ADDR;
-                            rd_ret_state <= S_RD_L3;
-                            state <= S_AXI_RD;
+                            if (sync_req || ring_low) begin
+                                r_addr <= TAIL_ADDR;
+                                rd_ret_state <= S_RD_L3;
+                                state <= S_AXI_RD;
+                            end else begin
+                                mmio_rdata <= sst_status & ~32'h0000_0380;
+                                mmio_done <= 1'b1;
+                                state <= S_DONE;
+                            end
                         end else if (is_fbiinit2_rd && init_enable[2]) begin
                             mmio_rdata <= {24'd0, dac_read_result};
                             mmio_done <= 1'b1;
@@ -397,6 +415,11 @@ module voodoo_fifo_capture #(
                         if (is_reg && boff[9:2] == 8'h85) fbiinit1_store <= mmio_wdata;
                         if (is_reg && boff[9:2] == 8'h87) fbiinit3_store <= mmio_wdata;
                         if (is_reg && boff[9:2] == 8'h80) fbiinit4_store <= mmio_wdata;
+                        if (is_sync_wr) begin
+                            sync_req <= 1'b1;
+                            sync_timer <= 26'd0;
+                            sync_expired <= 1'b0;
+                        end
                         req_be   <= mmio_be;
                         req_tex0 <= is_tex0;
                         req_lfb  <= is_lfb;
@@ -428,22 +451,27 @@ module voodoo_fifo_capture #(
                 // sst_status mirror at 0xCC (upper dword of line 3). Use it for bits we do not
                 // track locally? The daemon does not currently publish it; local state is authoritative.
                 tail_shadow <= rd_data_q[31:0];
-                if (head != rd_data_q[31:0]) begin
+                if (sync_req && (head != rd_data_q[31:0])) begin
                     r_addr <= FLAGS_ADDR;
                     rd_ret_state <= S_RD_FLAGS;
                     state <= S_AXI_RD;
                 end else begin
-                    mmio_rdata <= sst_status & ~32'h0000_0380;   // ring drained: not busy
+                    if (head == rd_data_q[31:0])
+                        sync_req <= 1'b0;
+                    mmio_rdata <= {1'b0, 3'd0, memfifo_free_rd, displayed_buffer,
+                                   3'b000, vretrace, 6'h3F};
                     mmio_done <= 1'b1;
                     state <= S_DONE;
                 end
             end
             S_RD_FLAGS: begin
                 daemon_alive <= rd_data_q[8];
-                if (rd_data_q[8] && !sync_expired && (head != tail_shadow))
-                    mmio_rdata <= sst_status | 32'h0000_0380;   // FBI/TREX/SST busy while daemon lags
-                else
+                if (sync_req && rd_data_q[8] && !sync_expired && (head != tail_shadow))
+                    mmio_rdata <= (sst_status & ~32'h0000_0100) | 32'h0000_0280; // FBI/SST busy while daemon lags (never TREX bit 8)
+                else begin
+                    sync_req <= 1'b0;
                     mmio_rdata <= sst_status & ~32'h0000_0380;
+                end
                 mmio_done <= 1'b1;
                 state <= S_DONE;
             end

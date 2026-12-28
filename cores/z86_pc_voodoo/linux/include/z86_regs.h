@@ -9,6 +9,7 @@
 #define ABI_VERSION_MIN           UINT32_C(0x00010009)
 #define ABI_VERSION_CLK           UINT32_C(0x0001000a)
 #define ABI_VERSION_DBG           UINT32_C(0x0001000b)
+#define ABI_VERSION_CDDA          UINT32_C(0x0001000c)
 
 /* Core control, CMA window, and bus counters */
 #define REG_MAGIC                 0x00U
@@ -52,6 +53,25 @@
 #define REG_VIDEO_LINE_COMPLETIONS 0x88U
 #define REG_VIDEO_NATIVE_FRAMES   0x8cU
 #define REG_VIDEO_OUTSTANDING_HWM 0x90U
+
+/* CD-DA Redbook 48 kHz stereo PCM FIFO (ABI >= 1.12) */
+#define REG_CDDA_DATA             0x94U
+#define REG_CDDA_STATUS           0x98U
+#define REG_CDDA_CTRL             0x9cU
+
+#define CDDA_STATUS_PRESENT       (UINT32_C(1) << 31)
+#define CDDA_STATUS_FULL          (UINT32_C(1) << 30)
+#define CDDA_STATUS_EMPTY         (UINT32_C(1) << 29)
+#define CDDA_STATUS_ENABLED       (UINT32_C(1) << 28)
+#define CDDA_STATUS_FLUSHING      (UINT32_C(1) << 27)
+#define CDDA_STATUS_UNDERRUN      (UINT32_C(1) << 26)
+#define CDDA_STATUS_FREE_SHIFT    13U
+#define CDDA_STATUS_FREE_MASK     UINT32_C(0x1fff)
+#define CDDA_STATUS_LEVEL_MASK    UINT32_C(0x1fff)
+
+#define CDDA_CTRL_ENABLE          (UINT32_C(1) << 0)
+#define CDDA_CTRL_FLUSH           (UINT32_C(1) << 1)
+#define CDDA_CTRL_UNDERRUN_CLR    (UINT32_C(1) << 2)
 
 /* Hardware debugger trace window (ABI >= 1.11) */
 #define REG_DBG_TRACE_IDX         0xa0U

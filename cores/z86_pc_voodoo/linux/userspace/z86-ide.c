@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #define _GNU_SOURCE
 #include "z86-ide.h"
+#include "z86-atapi.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -72,6 +73,7 @@ struct z86_ide {
 	enum transfer_phase phase;
 	uint64_t read_sectors;
 	uint64_t written_sectors;
+	struct z86_atapi *atapi;
 };
 
 static void set_ident_string(uint16_t *identify, unsigned base,
@@ -548,6 +550,12 @@ struct z86_ide *z86_ide_open(const char *path, bool debug)
 	return z86_ide_open_cow(path, debug, false);
 }
 
+void z86_ide_set_atapi(struct z86_ide *ide, struct z86_atapi *atapi)
+{
+	if (ide)
+		ide->atapi = atapi;
+}
+
 void z86_ide_close(struct z86_ide *ide)
 {
 	if (!ide)
@@ -644,9 +652,14 @@ int z86_ide_start(struct z86_ide *ide, const struct z86_mgmt_bus *bus)
 	/* Gate bit 3 plus {HOB enabled, present}=01 for drive 0. */
 	if (bus_write(bus, IDE_BASE + 6, 0x0009))
 		return -1;
-	/* Secondary controller is installed but has no media. */
-	if (bus_write(bus, IDE_BASE + 0x100 + 6, 0x0008))
-		return -1;
+	/* Secondary controller: ATAPI CD-ROM if attached, otherwise absent. */
+	if (ide->atapi) {
+		if (z86_atapi_start(ide->atapi, bus))
+			return -1;
+	} else {
+		if (bus_write(bus, IDE_BASE + 0x100 + 6, 0x0008))
+			return -1;
+	}
 	if (configure_absent_floppy(bus, 0) ||
 	    configure_absent_floppy(bus, 1))
 		return -1;
@@ -1053,8 +1066,12 @@ int z86_ide_service(struct z86_ide *ide, const struct z86_mgmt_bus *bus,
 		errno = EINVAL;
 		return -1;
 	}
-	if (service_absent_ide(bus, IDE_BASE + 0x100, ide1_request))
+	if (ide->atapi) {
+		if (z86_atapi_service(ide->atapi, bus, ide1_request))
+			return -1;
+	} else if (service_absent_ide(bus, IDE_BASE + 0x100, ide1_request)) {
 		return -1;
+	}
 	switch (ide0_request) {
 	case 0:
 		return 0;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #define _GNU_SOURCE
 #include "z86-ide.h"
+#include "z86-atapi.h"
 #include "z86-input.h"
 #include "z86-platform.h"
 #include "z86_memory_map.h"
@@ -54,6 +55,15 @@ static int stop_and_drain(volatile uint32_t *regs)
 	reg_write(regs, REG_VIDEO_CONTROL,
 		  reg_read(regs, REG_VIDEO_CONTROL) & ~3U);
 	reg_write(regs, REG_CONTROL, 0);
+	if (reg_read(regs, REG_CDDA_STATUS) & CDDA_STATUS_PRESENT) {
+		reg_write(regs, REG_CDDA_CTRL,
+			  CDDA_CTRL_FLUSH | CDDA_CTRL_UNDERRUN_CLR);
+		for (unsigned i = 0; i < 250U; ++i) {
+			if (!(reg_read(regs, REG_CDDA_STATUS) & CDDA_STATUS_FLUSHING))
+				break;
+			usleep(20);
+		}
+	}
 	/* Let the scanout CDC settle, then require consecutive idle samples. */
 	unsigned idle_samples = 0;
 	for (unsigned attempt = 0; attempt < 3000; ++attempt) {
@@ -438,6 +448,11 @@ static void usage(const char *prog)
 		"Options:\n"
 		"  --disk <image.vhd>       Attach IDE0 hard disk image (fixed or dynamic VHD)\n"
 		"  -r, --read-only          Mount IDE0 read-only with RAM copy-on-write\n"
+		"  --cd <image>             Attach IDE1 ATAPI CD-ROM (.cue/.iso/.bin/.img or remote path)\n"
+		"  --cd-root <dir>          Local CD image root directory for IMGSET.EXE (ATA cmd 0xFA)\n"
+		"  --cd-server <host:port>  Remote TCP cd_server.py for IDE1 ATAPI reads & IMGSET.EXE\n"
+		"  --cdda-wav <file.wav>    Optional 48 kHz stereo WAV capture of CD-DA Redbook playback\n"
+		"  --atapi                  Enable IDE1 ATAPI CD-ROM drive (even without initial disc)\n"
 		"  --clock <mhz|hz>         Set PL0 FPGA clock via pl0-*.dtbo and program REG_CLOCK_HZ\n"
 		"                           (e.g. 75, 79, 83, 100, 115, 120, 125, 133, 136, 150)\n"
 		"  --clock-hz <hz>          Program REG_CLOCK_HZ explicitly (also applies overlay if present)\n"
@@ -463,6 +478,8 @@ int main(int argc, char **argv)
 	const char *overlay_dir = getenv("Z86_OVERLAY_DIR");
 	const char *boot0 = NULL, *boot1 = NULL;
 	const char *disk = NULL;
+	const char *cd_path = NULL, *cd_root = NULL, *cd_server = NULL;
+	const char *cdda_wav = NULL;
 	const char *keyboard = NULL, *mouse = NULL;
 	const char *ram_mb = "16";
 	const char *audio_boost = "1";
@@ -474,6 +491,7 @@ int main(int argc, char **argv)
 	uint32_t clock_hz = 0;
 	uint32_t overlay_hz = 0;
 	bool no_wait = false, stop_only = false, ide_debug = false, disk_readonly = false;
+	bool atapi_enable = false;
 	bool input_debug = false, headless = false, no_fpga = false, check_only = false;
 	bool do_status = false, do_list_clocks = false, do_load = false, do_unload = false;
 	bool running = false, loaded_fpga = false;
@@ -488,6 +506,7 @@ int main(int argc, char **argv)
 	pid_t drm_pid = -1;
 	uint64_t next_status_ms = 0;
 	struct z86_ide *ide = NULL;
+	struct z86_atapi *atapi = NULL;
 	struct z86_input *input = NULL;
 	struct uio_mgmt mgmt;
 	struct z86_mgmt_bus mgmt_bus;
@@ -581,6 +600,36 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			disk = argv[i];
+		} else if (!strcmp(argv[i], "--cd")) {
+			if (++i == argc) {
+				fprintf(stderr, "--cd requires a CD image path\n");
+				return 2;
+			}
+			cd_path = argv[i];
+			atapi_enable = true;
+		} else if (!strcmp(argv[i], "--cd-root")) {
+			if (++i == argc) {
+				fprintf(stderr, "--cd-root requires a directory path\n");
+				return 2;
+			}
+			cd_root = argv[i];
+			atapi_enable = true;
+		} else if (!strcmp(argv[i], "--cd-server")) {
+			if (++i == argc) {
+				fprintf(stderr, "--cd-server requires host:port\n");
+				return 2;
+			}
+			cd_server = argv[i];
+			atapi_enable = true;
+		} else if (!strcmp(argv[i], "--cdda-wav")) {
+			if (++i == argc) {
+				fprintf(stderr, "--cdda-wav requires a WAV output path\n");
+				return 2;
+			}
+			cdda_wav = argv[i];
+			atapi_enable = true;
+		} else if (!strcmp(argv[i], "--atapi")) {
+			atapi_enable = true;
 		} else if (!strcmp(argv[i], "--keyboard")) {
 			if (++i == argc) {
 				fprintf(stderr, "--keyboard requires /dev/input/eventX\n");
@@ -697,8 +746,12 @@ int main(int argc, char **argv)
 		boot0 = boot0_buf;
 		boot1 = boot1_buf;
 	}
-	if ((disk || keyboard || mouse) && (stop_only || no_wait)) {
+	if ((disk || keyboard || mouse || atapi_enable) && (stop_only || no_wait)) {
 		fprintf(stderr, "Media/input options require the foreground service loop\n");
+		return 2;
+	}
+	if (atapi_enable && !disk) {
+		fprintf(stderr, "IDE1 ATAPI options (--cd/--cd-root/--cd-server/--atapi) require --disk\n");
 		return 2;
 	}
 
@@ -726,6 +779,11 @@ int main(int argc, char **argv)
 		}
 		printf("disk:     %s%s\n", disk ? disk : "(none)",
 		       disk_readonly ? " (read-only COW)" : "");
+		if (atapi_enable)
+			printf("cdrom:    IDE1 ATAPI (cd=%s root=%s server=%s)\n",
+			       cd_path ? cd_path : "(none)",
+			       cd_root ? cd_root : "(none)",
+			       cd_server ? cd_server : "(none)");
 		printf("roms:     %s, %s\n", boot0, boot1);
 		printf("ram:      %s MiB\n", ram_mb);
 		printf("audio:    %sx\n", audio_boost);
@@ -780,7 +838,7 @@ int main(int argc, char **argv)
 	}
 	uint32_t abi = reg_read(regs, REG_ABI);
 	if (reg_read(regs, REG_MAGIC) != Z86_MAGIC ||
-	    abi < ABI_VERSION_MIN || abi > ABI_VERSION_DBG) {
+	    abi < ABI_VERSION_MIN || abi > ABI_VERSION_CDDA) {
 		fprintf(stderr, "unsupported z86 PL ABI (0x%08x)\n", abi);
 		goto out;
 	}
@@ -877,6 +935,29 @@ int main(int argc, char **argv)
 		       ((uint64_t)z86_ide_total_sectors(ide)) >> 11,
 		       z86_ide_cow_readonly(ide) ? ", read-only, writes in RAM" :
 		       z86_ide_readonly(ide) ? ", read-only" : "");
+	}
+	if (atapi_enable) {
+		atapi = z86_atapi_open(cd_path, cd_root, cd_server, ide_debug);
+		if (!atapi) {
+			perror("open IDE1 ATAPI CD-ROM");
+			goto out;
+		}
+		if (cdda_wav && z86_atapi_set_wav_capture(atapi, cdda_wav) != 0) {
+			perror(cdda_wav);
+			goto out;
+		}
+		int hw_cdda = z86_atapi_attach_mmio_sink(atapi, regs);
+		if (ide)
+			z86_ide_set_atapi(ide, atapi);
+		printf("IDE1: ATAPI CD-ROM (%s, %" PRIu32 " sectors, %u tracks%s%s, cdda=%s%s%s)\n",
+		       z86_atapi_media_loaded(atapi) ? z86_atapi_mounted_path(atapi) : "empty tray",
+		       z86_atapi_total_sectors(atapi),
+		       z86_atapi_track_count(atapi),
+		       cd_server ? ", server=" : (cd_root ? ", root=" : ""),
+		       cd_server ? cd_server : (cd_root ? cd_root : ""),
+		       hw_cdda == 0 ? "PL-FIFO@48kHz" : "sw-timer(legacy-bitstream)",
+		       cdda_wav ? "+wav:" : "",
+		       cdda_wav ? cdda_wav : "");
 	}
 	input = z86_input_open(keyboard, mouse, input_debug);
 	if (!input) {
@@ -991,6 +1072,8 @@ int main(int argc, char **argv)
 		pthread_join(ide_thread, NULL);
 		ide_thread_started = false;
 	}
+	if (atapi)
+		z86_atapi_detach_audio_sink(atapi);
 	if (stop_and_drain(regs))
 		goto out;
 	running = false;
@@ -999,6 +1082,11 @@ int main(int argc, char **argv)
 		printf("IDE0 sectors: read=%" PRIu64 " written=%" PRIu64 "\n",
 		       z86_ide_read_sectors(ide),
 		       z86_ide_written_sectors(ide));
+	if (atapi)
+		printf("IDE1 CD sectors: read=%" PRIu64 " cdda_frames=%" PRIu64 " underruns=%" PRIu32 "\n",
+		       z86_atapi_read_sectors(atapi),
+		       z86_atapi_audio_frames_out(atapi),
+		       z86_atapi_audio_underruns(atapi));
 	result = 0;
 
 out:
@@ -1007,6 +1095,8 @@ out:
 		pthread_join(ide_thread, NULL);
 		ide_thread_started = false;
 	}
+	if (atapi)
+		z86_atapi_detach_audio_sink(atapi);
 	if (running) {
 		if (stop_and_drain(regs))
 			result = 1;
@@ -1014,6 +1104,7 @@ out:
 	stop_drm(&drm_pid);
 	z86_input_close(input);
 	z86_ide_close(ide);
+	z86_atapi_close(atapi);
 	if (memory != MAP_FAILED)
 		munmap(memory, memory_size);
 	if (regs != MAP_FAILED)

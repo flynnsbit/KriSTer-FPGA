@@ -12,8 +12,9 @@ HOSTCC ?= cc
 all: z86-run z86-drm z86-dbg
 
 z86-run: z86-run.c z86-platform.c z86-platform.h z86-ide.c z86-ide.h \
-	z86-input.c z86-input.h $(INCDIR)/z86_memory_map.h $(INCDIR)/z86_regs.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ z86-run.c z86-platform.c z86-ide.c z86-input.c $(LDLIBS_RUN)
+	z86-atapi.c z86-atapi.h z86-input.c z86-input.h \
+	$(INCDIR)/z86_memory_map.h $(INCDIR)/z86_regs.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ z86-run.c z86-platform.c z86-ide.c z86-atapi.c z86-input.c $(LDLIBS_RUN)
 
 z86-drm: z86-drm.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $<

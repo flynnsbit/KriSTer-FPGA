@@ -82,7 +82,14 @@ module z86_control (
     output reg   [3:0] dbg_reg_waddr,
     output reg  [31:0] dbg_reg_wdata,
     output wire  [3:0] dbg_reg_raddr,
-    input  wire [31:0] dbg_reg_rdata
+    input  wire [31:0] dbg_reg_rdata,
+    output reg         cdda_wr_en,
+    output reg  [31:0] cdda_wr_data,
+    output reg         cdda_enable,
+    output reg         cdda_flush,
+    output reg         cdda_underrun_clr,
+    input  wire [31:0] cdda_status,
+    input  wire [15:0] cdda_underrun_count
 );
 
 reg aw_pending;
@@ -149,6 +156,11 @@ always @(posedge aclk) begin
         dbg_reg_wr <= 1'b0;
         dbg_reg_waddr <= 4'd0;
         dbg_reg_wdata <= 32'd0;
+        cdda_wr_en <= 1'b0;
+        cdda_wr_data <= 32'd0;
+        cdda_enable <= 1'b0;
+        cdda_flush <= 1'b0;
+        cdda_underrun_clr <= 1'b0;
     end else begin
         mgmt_read <= 1'b0;
         mgmt_write <= 1'b0;
@@ -157,6 +169,9 @@ always @(posedge aclk) begin
         kbd_host_cmd_clear <= 1'b0;
         mouse_host_cmd_clear <= 1'b0;
         dbg_reg_wr <= 1'b0;
+        cdda_wr_en <= 1'b0;
+        cdda_flush <= 1'b0;
+        cdda_underrun_clr <= 1'b0;
         case (mgmt_state)
             MGMT_SETUP:
                 mgmt_state <= MGMT_PULSE;
@@ -188,7 +203,11 @@ always @(posedge aclk) begin
             s_axi_bvalid <= 1'b1;
             case (write_addr[7:2])
                 6'h02:
-                    if (write_strobe[0]) run <= write_data[0];
+                    if (write_strobe[0]) begin
+                        run <= write_data[0];
+                        if (!write_data[0])
+                            cdda_enable <= 1'b0;
+                    end
                 6'h03: begin
                     if (write_strobe[0]) memory_base[7:0] <= write_data[7:0];
                     if (write_strobe[1]) memory_base[15:8] <= write_data[15:8];
@@ -243,6 +262,19 @@ always @(posedge aclk) begin
                 6'h1f:
                     if (write_strobe[0] && !run)
                         guest_ram_size <= write_data[1:0];
+                6'h25:
+                    if (|write_strobe) begin
+                        cdda_wr_data <= write_data;
+                        cdda_wr_en <= 1'b1;
+                    end
+                6'h27:
+                    if (write_strobe[0]) begin
+                        cdda_enable <= run ? write_data[0] : 1'b0;
+                        if (write_data[1])
+                            cdda_flush <= 1'b1;
+                        if (write_data[2])
+                            cdda_underrun_clr <= 1'b1;
+                    end
                 6'h31:
                     if (write_strobe[0]) audio_boost <= write_data[1:0];
                 6'h32:
@@ -279,7 +311,7 @@ always @(posedge aclk) begin
             s_axi_rvalid <= 1'b1;
             case (s_axi_araddr[7:2])
                 6'h00: s_axi_rdata <= 32'h5a38_3630; // "Z860"
-                6'h01: s_axi_rdata <= 32'h0001_000b; // ABI 1.11: BUFGCE hardware debugger
+                6'h01: s_axi_rdata <= 32'h0001_000c; // ABI 1.12: CD-DA Redbook PCM FIFO
                 6'h02: s_axi_rdata <= {24'd0, debug_led[6:0], run};
                 6'h03: s_axi_rdata <= memory_base[31:0];
                 6'h04: s_axi_rdata <= {24'd0, memory_base[39:32]};
@@ -322,6 +354,9 @@ always @(posedge aclk) begin
                 6'h22: s_axi_rdata <= video_line_completions;
                 6'h23: s_axi_rdata <= video_native_frames;
                 6'h24: s_axi_rdata <= {24'd0, video_outstanding_high_water};
+                6'h25: s_axi_rdata <= 32'd0;
+                6'h26: s_axi_rdata <= cdda_status;
+                6'h27: s_axi_rdata <= {cdda_underrun_count, 15'd0, cdda_enable};
                 6'h2c: s_axi_rdata <= bus_status;
                 6'h2d: s_axi_rdata <= l2_hits;
                 6'h2e: s_axi_rdata <= l2_misses;

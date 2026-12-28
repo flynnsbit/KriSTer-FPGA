@@ -9,7 +9,8 @@ module z86_dp_audio (
     output wire [31:0] m_axis_tdata,
     output wire  [7:0] m_axis_tid,
     output wire        m_axis_tvalid,
-    input  wire        m_axis_tready
+    input  wire        m_axis_tready,
+    output wire        sample_pop
 );
 
 reg active;
@@ -49,6 +50,8 @@ assign m_axis_tvalid = active;
 assign m_axis_tid = {7'd0, channel};
 assign m_axis_tdata = {parity, channel_status, 2'b00,
                        active_sample, preamble};
+// Pulses once per stereo 48 kHz frame when dp_audio latches the next mixed pair.
+assign sample_pop = m_axis_tvalid && m_axis_tready && channel;
 
 always @(posedge clk) begin
     if (!resetn) begin

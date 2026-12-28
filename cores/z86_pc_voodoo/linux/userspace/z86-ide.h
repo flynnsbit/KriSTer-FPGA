@@ -12,9 +12,11 @@ struct z86_mgmt_bus {
 };
 
 struct z86_ide;
+struct z86_atapi;
 
 struct z86_ide *z86_ide_open(const char *path, bool debug);
 struct z86_ide *z86_ide_open_cow(const char *path, bool debug, bool cow_readonly);
+void z86_ide_set_atapi(struct z86_ide *ide, struct z86_atapi *atapi);
 void z86_ide_close(struct z86_ide *ide);
 int z86_ide_start(struct z86_ide *ide, const struct z86_mgmt_bus *bus);
 int z86_ide_service(struct z86_ide *ide, const struct z86_mgmt_bus *bus,

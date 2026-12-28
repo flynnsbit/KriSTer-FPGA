@@ -53,6 +53,7 @@ z86_add_cpu_rtl
 read_verilog -sv [file join $board_dir rtl pc_memory.sv]
 read_verilog -sv [file join $board_dir rtl z86_shared_scanout.sv]
 read_verilog -sv [file join $board_dir rtl z86_control.sv]
+read_verilog -sv [file join $board_dir rtl z86_cdda_fifo.sv]
 read_verilog -sv [file join $board_dir rtl z86_audio_mixer.sv]
 read_verilog -sv [file join $board_dir rtl z86_dp_audio.sv]
 read_verilog -sv [file join $board_dir rtl z86_hw_debug.sv]
@@ -264,6 +265,12 @@ foreach signal {kbd_data kbd_data_valid mouse_data mouse_data_valid \
     connect_bd_net [get_bd_pins control/$signal] [get_bd_pins core/$signal]
 }
 connect_bd_net [get_bd_pins core/dbg_reg_rdata] [get_bd_pins control/dbg_reg_rdata]
+foreach signal {cdda_wr_en cdda_wr_data cdda_enable cdda_flush cdda_underrun_clr} {
+    connect_bd_net [get_bd_pins control/$signal] [get_bd_pins core/$signal]
+}
+foreach signal {cdda_status cdda_underrun_count} {
+    connect_bd_net [get_bd_pins core/$signal] [get_bd_pins control/$signal]
+}
 
 if {$z86_board eq "kv260"} {
     set fan_pwm [create_bd_cell -type ip -vlnv xilinx.com:ip:xlslice:1.0 fan_pwm]

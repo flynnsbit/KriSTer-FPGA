@@ -75,6 +75,13 @@ module z86_platform_core (
     input  wire [31:0]  dbg_reg_wdata,
     input  wire  [3:0]  dbg_reg_raddr,
     output wire [31:0]  dbg_reg_rdata,
+    input  wire         cdda_wr_en,
+    input  wire [31:0]  cdda_wr_data,
+    input  wire         cdda_enable,
+    input  wire         cdda_flush,
+    input  wire         cdda_underrun_clr,
+    output wire [31:0]  cdda_status,
+    output wire [15:0]  cdda_underrun_count,
 
     output wire [7:0]   video_r,
     output wire [7:0]   video_g,
@@ -274,15 +281,19 @@ wire [8:0] sample_cms_l, sample_cms_r;
 wire [15:0] sample_sb_l, sample_sb_r, sample_opl_l, sample_opl_r;
 wire speaker_out, sound_sbp;
 wire [4:0] vol_master_l, vol_master_r, vol_voice_l, vol_voice_r;
-wire [4:0] vol_midi_l, vol_midi_r;
+wire [4:0] vol_midi_l, vol_midi_r, vol_cd_l, vol_cd_r;
+wire [4:0] vol_en;
 wire [1:0] vol_spk;
 wire [15:0] mixed_audio_l, mixed_audio_r;
-wire [35:0] audio_controls;
+wire        audio_sample_pop;
+wire [47:0] audio_controls;
 wire audio_run, audio_sbp;
 wire [1:0] audio_boost_sync, audio_vol_spk;
 wire [4:0] audio_vol_master_l, audio_vol_master_r;
 wire [4:0] audio_vol_voice_l, audio_vol_voice_r;
 wire [4:0] audio_vol_midi_l, audio_vol_midi_r;
+wire [4:0] audio_vol_cd_l, audio_vol_cd_r;
+wire       audio_vol_cd_en_l, audio_vol_cd_en_r;
 reg [11:0] ps2_divider;
 reg ps2_clock;
 
@@ -586,6 +597,9 @@ system #(
     .vol_voice_r(vol_voice_r),
     .vol_midi_l(vol_midi_l),
     .vol_midi_r(vol_midi_r),
+    .vol_cd_l(vol_cd_l),
+    .vol_cd_r(vol_cd_r),
+    .vol_en(vol_en),
     .vol_spk(vol_spk),
 
     .debug_boot_stage(boot_stage),
@@ -627,27 +641,37 @@ system #(
 // These controls change only on reset or mixer/control writes.  Synchronize
 // them into the audio domain rather than allowing timing paths directly from
 // the 100 MHz system domain into the audio datapath.
-synchronizer #(.DATA_WIDTH(36)) audio_control_sync (
+synchronizer #(.DATA_WIDTH(48)) audio_control_sync (
     .clk(audio_clk),
     .in({run, audio_boost, sound_sbp, vol_spk,
          vol_master_l, vol_master_r, vol_voice_l, vol_voice_r,
-         vol_midi_l, vol_midi_r}),
+         vol_midi_l, vol_midi_r, vol_cd_l, vol_cd_r, vol_en[2], vol_en[1]}),
     .out(audio_controls)
 );
 assign {audio_run, audio_boost_sync, audio_sbp, audio_vol_spk,
         audio_vol_master_l, audio_vol_master_r,
         audio_vol_voice_l, audio_vol_voice_r,
-        audio_vol_midi_l, audio_vol_midi_r} = audio_controls;
+        audio_vol_midi_l, audio_vol_midi_r,
+        audio_vol_cd_l, audio_vol_cd_r,
+        audio_vol_cd_en_l, audio_vol_cd_en_r} = audio_controls;
 
 z86_audio_mixer audio_mixer (
     .clk(audio_clk), .reset(!audio_aresetn || !audio_run),
+    .aclk(aclk), .aresetn(aresetn), .audio_aresetn(audio_aresetn), .audio_run(audio_run),
     .speaker_out(speaker_out), .sbp(audio_sbp), .vol_spk(audio_vol_spk),
     .vol_master_l(audio_vol_master_l), .vol_master_r(audio_vol_master_r),
     .vol_voice_l(audio_vol_voice_l), .vol_voice_r(audio_vol_voice_r),
     .vol_midi_l(audio_vol_midi_l), .vol_midi_r(audio_vol_midi_r),
+    .vol_cd_l(audio_vol_cd_l), .vol_cd_r(audio_vol_cd_r),
+    .vol_cd_en_l(audio_vol_cd_en_l), .vol_cd_en_r(audio_vol_cd_en_r),
     .sample_cms_l(sample_cms_l), .sample_cms_r(sample_cms_r),
     .sample_sb_l(sample_sb_l), .sample_sb_r(sample_sb_r),
     .sample_opl_l(sample_opl_l), .sample_opl_r(sample_opl_r),
+    .cdda_wr_en(cdda_wr_en), .cdda_wr_data(cdda_wr_data),
+    .cdda_enable(cdda_enable), .cdda_flush(cdda_flush),
+    .cdda_underrun_clr(cdda_underrun_clr),
+    .cdda_sample_pop(audio_sample_pop),
+    .cdda_status(cdda_status), .cdda_underrun_count(cdda_underrun_count),
     .sample_l(mixed_audio_l), .sample_r(mixed_audio_r)
 );
 
@@ -655,7 +679,8 @@ z86_dp_audio dp_audio (
     .clk(audio_clk), .resetn(audio_aresetn && audio_run),
     .sample_l(mixed_audio_l), .sample_r(mixed_audio_r), .boost(audio_boost_sync),
     .m_axis_tdata(audio_axis_tdata), .m_axis_tid(audio_axis_tid),
-    .m_axis_tvalid(audio_axis_tvalid), .m_axis_tready(audio_axis_tready)
+    .m_axis_tvalid(audio_axis_tvalid), .m_axis_tready(audio_axis_tready),
+    .sample_pop(audio_sample_pop)
 );
 
 z86_shared_scanout scanout (

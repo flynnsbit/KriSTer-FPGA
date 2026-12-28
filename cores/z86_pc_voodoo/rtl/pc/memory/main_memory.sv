@@ -59,7 +59,7 @@ module main_memory (
     output reg [63:0] fb_ddram_din,
     output reg  [7:0] fb_ddram_be,
     output            fb_ddram_we,
-    output reg        fb_ddram_rd,
+    output            fb_ddram_rd,
     input      [63:0] fb_ddram_dout,
     input             fb_ddram_dout_ready,
     output     [7:0]  fb_ddram_burstcnt,
@@ -109,8 +109,9 @@ localparam FB_READ  = 4;   // issue DDR3 read
 localparam FB_READ_WAIT = 5;   // await read data
 localparam UNMAPPED_READ = 6;
 
-// DDR3 framebuffer write: assert WE while in FB_WRITE; accepted when ~busy.
+// DDR3 framebuffer write/read: assert WE/RD while in FB_WRITE/FB_READ; accepted when ~busy.
 assign fb_ddram_we       = (state == FB_WRITE);
+assign fb_ddram_rd       = (state == FB_READ);
 assign fb_ddram_burstcnt = 8'd1;
 // SVGA framebuffer base in DDR3 = byte 0x3F80_0000 = {4'h3,6'b111110,22'h0},
 // matching FB_BASE = {4'h3,6'b111110,vga_start_addr,2'b00} in the platform scanout path.
@@ -143,7 +144,6 @@ always @(posedge clk) begin
         fb_ddram_addr <= 0;
         fb_ddram_din <= 0;
         fb_ddram_be <= 0;
-        fb_ddram_rd <= 0;
         fb_read_high_dword <= 0;
     end else begin
         vga_read <= 0;
@@ -152,7 +152,6 @@ always @(posedge clk) begin
         vga_dout_ready <= 0;
         vga_wr_done <= 0;
         vga_accepted <= 0;
-        fb_ddram_rd <= 0;
         case (state)
             IDLE: begin
                 // set up vga access to point to 1st enabled byte
@@ -257,8 +256,7 @@ always @(posedge clk) begin
                     vga_busy <= 0;
                 end
             FB_READ:
-                if (!fb_ddram_busy) begin   // issue the read (1-cycle pulse)
-                    fb_ddram_rd <= 1;
+                if (!fb_ddram_busy) begin   // DDR3 accepted the read
                     state <= FB_READ_WAIT;
                 end
             FB_READ_WAIT:

@@ -42,7 +42,7 @@ static uint8_t *tmu_phys = NULL;   /* Phase 5G: TMU0 RAM as the chip stores it (
  * rev 1 in bits 2:0, no TMU1 (bit 6), no TMU2 (bit 13). Same value DOSBox uses for Voodoo 1. */
 #define VOODOO_TMU_CONFIG 0x00000011u
 static uint32_t tex_dirty = 1;
-static uint32_t n_tri = 0, n_fill = 0, n_swap = 0, n_texw = 0, n_lfbw = 0, n_unknown = 0;
+static uint32_t n_tri = 0, n_fill = 0, n_swap = 0, n_texw = 0, n_lfbw = 0, n_unknown = 0, n_alt_remap = 0;
 static uint32_t gl_err_count = 0;
 
 static inline int32_t sext(uint32_t v, int bits) { v &= (1u << bits) - 1; uint32_t m = 1u << (bits - 1); return (int32_t)((v ^ m) - m); }
@@ -100,7 +100,7 @@ static void tex_cache_init(void);
 /* ---------------- GL ---------------- */
 static GLuint prog, fbo, color_rb, depth_rb, tex_obj, vbo;
 static int opt_batch = 1, opt_cache = 1, opt_spec = 1, opt_finish = 0;
-static uint32_t pal_gen = 0;
+static uint32_t active_pal_key(uint32_t fmt, int which);
 static int tmu_direct = 0, lfb_direct = 0;
 static int use_drm = 0, drm_vsync = 0;
 static int swap_wait_vsync = 0;
@@ -640,7 +640,7 @@ static int texture_bind_cached(void) {
     uint32_t k0 = (tm & ((0xfu << 8) | 0x20u)) | ((uint32_t)L.aspect << 16) | ((uint32_t)L.swider << 18);
     uint32_t k1 = ((uint32_t)L.lod_w[lod] << 16) | (uint32_t)L.lod_h[lod];
     uint32_t k2 = phys_base;
-    uint32_t k3 = uses_pal ? pal_gen : 0u;
+    uint32_t k3 = uses_pal ? active_pal_key(fmt, (int)((tm >> 5) & 1u)) : 0u;
     uint32_t samp = tm & (0x6u | 0xc0u);
 
     int slot = thash_lookup(k0, k1, k2, k3);
@@ -719,6 +719,37 @@ static uint8_t pal_argb[256][4];
 static uint8_t ncc_lut[2][256][4];
 static uint32_t ncc_regs[24];
 static int ncc_dirty[2] = {1, 1};
+static int pal_hash_dirty = 1, pal_argb_hash_dirty = 1, ncc_hash_dirty[2] = {1, 1};
+static uint32_t pal_hash_val = 0, pal_argb_hash_val = 0, ncc_hash_val[2] = {0, 0};
+
+static uint32_t fnv1a32(const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; i++) { h ^= p[i]; h *= 16777619u; }
+    return h;
+}
+static uint32_t active_pal_key(uint32_t fmt, int which) {
+    if (fmt == 1 || fmt == 9) {
+        int w = which & 1;
+        if (ncc_hash_dirty[w]) {
+            ncc_hash_val[w] = fnv1a32(&ncc_regs[12 * w], 12 * sizeof(uint32_t));
+            ncc_hash_dirty[w] = 0;
+        }
+        return ncc_hash_val[w];
+    }
+    if (fmt == 6) {
+        if (pal_argb_hash_dirty) {
+            pal_argb_hash_val = fnv1a32(pal_argb, sizeof pal_argb);
+            pal_argb_hash_dirty = 0;
+        }
+        return pal_argb_hash_val;
+    }
+    if (pal_hash_dirty) {
+        pal_hash_val = fnv1a32(pal, sizeof pal);
+        pal_hash_dirty = 0;
+    }
+    return pal_hash_val;
+}
 static int lfb_dirty = 0;
 static int lfb_x0 = 640, lfb_y0 = 480, lfb_x1 = 0, lfb_y1 = 0;
 static void lfb_mark_dirty(uint32_t off, uint32_t o);
@@ -750,21 +781,32 @@ static void ncc_write(uint32_t byteoff, uint32_t data) {
     if (regindex >= 24) return;
     if ((data & 0x80000000u) && regindex >= 4 && regindex < 12) {
         int index = (int)(((data >> 24) & 0x7f) << 1) | (int)(regindex & 1);
-        pal[index][0] = (uint8_t)(data >> 16);
-        pal[index][1] = (uint8_t)(data >> 8);
-        pal[index][2] = (uint8_t)data;
-        pal[index][3] = 255;
-        pal_argb[index][3] = (uint8_t)(((data >> 18) & 0x3f) * 255 / 63);
-        pal_argb[index][0] = (uint8_t)(((data >> 12) & 0x3f) * 255 / 63);
-        pal_argb[index][1] = (uint8_t)(((data >> 6) & 0x3f) * 255 / 63);
-        pal_argb[index][2] = (uint8_t)((data & 0x3f) * 255 / 63);
-        pal_gen++;
+        uint8_t r = (uint8_t)(data >> 16);
+        uint8_t g = (uint8_t)(data >> 8);
+        uint8_t b = (uint8_t)data;
+        uint8_t aa = (uint8_t)(((data >> 18) & 0x3f) * 255 / 63);
+        uint8_t ar = (uint8_t)(((data >> 12) & 0x3f) * 255 / 63);
+        uint8_t ag = (uint8_t)(((data >> 6) & 0x3f) * 255 / 63);
+        uint8_t ab = (uint8_t)((data & 0x3f) * 255 / 63);
+        int pal_chg = (pal[index][0] != r || pal[index][1] != g || pal[index][2] != b || pal[index][3] != 255);
+        int argb_chg = (pal_argb[index][3] != aa || pal_argb[index][0] != ar || pal_argb[index][1] != ag || pal_argb[index][2] != ab);
+        if (!pal_chg && !argb_chg) return;
+        if (batch_tris) flush_pending();
+        if (pal_chg) {
+            pal[index][0] = r; pal[index][1] = g; pal[index][2] = b; pal[index][3] = 255;
+            pal_hash_dirty = 1;
+        }
+        if (argb_chg) {
+            pal_argb[index][3] = aa; pal_argb[index][0] = ar; pal_argb[index][1] = ag; pal_argb[index][2] = ab;
+            pal_argb_hash_dirty = 1;
+        }
         return;
     }
     if (ncc_regs[regindex] != data) {
+        if (batch_tris) flush_pending();
         ncc_regs[regindex] = data;
         ncc_dirty[regindex / 12] = 1;
-        pal_gen++;
+        ncc_hash_dirty[regindex / 12] = 1;
     }
 }
 /* ---------------- texture decode ---------------- */
@@ -1303,7 +1345,7 @@ static uint32_t dev_rd32(const volatile void *src) {
 static vshm_hdr_t *hdr;
 static const char *png_path = NULL;
 static int swap_seen_in_pass = 0;
-static int live_mode = 0, live_shown = 0, live_force = -1, fbi0_seen = 0;
+static int live_mode = 0, live_shown = -1, live_force = -1, fbi0_seen = 0, drm_presented = 0;
 static int mgl_active;
 static volatile sig_atomic_t live_stop = 0;
 static void live_sig(int s) { (void)s; live_stop = 1; }
@@ -1311,15 +1353,24 @@ static uint32_t hist_reg[1024], hist_lfb = 0, hist_tex = 0, hist_other = 0, live
 static FILE *live_log = NULL;
 static void live_visibility(void) {
     if (!use_drm) return;
-    /* Phase 5K: keep the last presented 3D frame on plane 37 after Glide shuts down.
-     * Quake clears voodoo_active on exit, which previously dropped plane alpha to 0
-     * and hid the frame before HDMI capture could see it if the active window was short.
-     * Also, plane 37 is scanned as XRGB so a zero alpha byte cannot punch through. */
-    int want = live_force >= 0 ? live_force : ((hdr->voodoo_active || mgl_active || n_swap > 0 || (!fbi0_seen && n_tri > 0)) ? 1 : 0);
+    /* Never raise plane 37 alpha before drm_scanout_present() replaces saved_fb
+     * (MiSTer menu) with a rendered scanout buffer. Once fbiInit0 has been seen,
+     * follow real SST-1 passthrough control (fbiInit0 bit 0) so switching back
+     * to VGA/SVGA/FMV drops plane 37 alpha to 0 and reveals VID1 live VGA. */
+    int want;
+    if (live_force >= 0) {
+        want = live_force;
+    } else if (!drm_presented) {
+        want = 0;
+    } else if (fbi0_seen) {
+        want = (hdr->voodoo_active || mgl_active) ? 1 : 0;
+    } else {
+        want = (mgl_active || n_swap > 0 || n_tri > 0) ? 1 : 0;
+    }
     if (want != live_shown) {
         drm_scanout_set_alpha(want ? 65535 : 0);
         live_shown = want;
-        printf("live: plane37 alpha=%d (voodoo_active=%u fbiInit0=0x%08x)\n", want ? 65535 : 0, hdr->voodoo_active, hdr->fbiInit[0]);
+        printf("live: plane37 alpha=%d (voodoo_active=%u fbiInit0=0x%08x presented=%d)\n", want ? 65535 : 0, hdr->voodoo_active, hdr->fbiInit[0], drm_presented);
         fflush(stdout);
     }
 }
@@ -1468,6 +1519,14 @@ static void lfb_sync_to_shadow(void) {
     if (n_swap > 0) {
         lfb_sync_dirty = 0;
         if (lfb_dirty) { flush_pending(); lfb_composite(); }
+        return;
+    }
+    /* Guard SST_LFB_READBUF == 2 (aux/depth buffer, lfbMode[7:6] == 2, e.g. lfbMode=0x8F
+     * during Glide sst1InitGetFbiMemory() 4 MB probe): never overwrite depth-probe words in
+     * lfb_mem with RGB565 color readback. */
+    if (((fbi[SST_lfbMode >> 2] >> 6) & 3u) == 2u) {
+        lfb_sync_dirty = 0;
+        ds_x0 = ds_y0 = 1 << 20; ds_x1 = ds_y1 = -1;
         return;
     }
     if (!lfb_sync_dirty) {
@@ -1625,13 +1684,27 @@ static void reg_write(uint32_t off, uint32_t val) {
     uint32_t reg = (off >> 2) & 0xff;
     uint32_t chips = (off >> 10) & 0xf;
     if (chips == 0) chips = 0xf;
+    if ((off & 0x200000u) && (fbi[SST_fbiInit3 >> 2] & 1u)) {
+        /* SST-1 Alternate Register Map (fbiInit3[0] = SST_ALT_REGMAPPING, BAR0 + 0x200000):
+         * Glide 2.x interleaves (start, dX, dY) triplets per parameter (R,G,B,Z,A,S,T,W)
+         * for both integer (0x020..0x07c, reg 0x08..0x1f) and float (0x0a0..0x0fc, reg 0x28..0x3f).
+         * Standard SST-1 layout groups by derivative: 8 starts, 8 dX, 8 dY. */
+        if (reg >= 0x08u && reg <= 0x1fu) {
+            uint32_t k = reg - 0x08u;
+            reg = 0x08u + (k % 3u) * 8u + (k / 3u);
+            n_alt_remap++;
+        } else if (reg >= 0x28u && reg <= 0x3fu) {
+            uint32_t k = reg - 0x28u;
+            reg = 0x28u + (k % 3u) * 8u + (k / 3u);
+            n_alt_remap++;
+        }
+    }
     uint32_t byteoff = reg << 2;
     if (vp_reg(byteoff, val)) return;
     if (mgl_reg(byteoff, val)) return;
     if (byteoff >= 0x300) {
         if (chips & 2) {
             if (byteoff >= 0x324 && byteoff < 0x324 + 24*4) {
-                if (batch_tris) flush_pending();
                 ncc_write(byteoff, val);
                 tmu[reg] = val;
                 return;
@@ -1653,7 +1726,13 @@ static void reg_write(uint32_t off, uint32_t val) {
         fbi[reg] = val;
         if (byteoff >= SST_fbiInit0 && byteoff <= SST_fbiInit3) hdr->fbiInit[(byteoff - SST_fbiInit0) >> 2] = val;
         if (byteoff == SST_fbiInit4) hdr->fbiInit[4] = val;
-        if (byteoff == SST_fbiInit0) { hdr->voodoo_active = (val & 1) ? 1 : 0; fbi0_seen = 1; }
+        if (byteoff == SST_fbiInit0) {
+            uint32_t act = (val & 1) ? 1u : 0u;
+            hdr->voodoo_active = act;
+            fbi0_seen = 1;
+            if (!act) drm_presented = 0;
+            if (live_mode) live_visibility();
+        }
         return;
     }
     int is_tmu_iter = (byteoff >= SST_startS && byteoff <= SST_startW) || (byteoff >= SST_dSdX && byteoff <= SST_dWdX) || (byteoff >= SST_dSdY && byteoff <= SST_dWdY)
@@ -1710,12 +1789,13 @@ static void reg_write(uint32_t off, uint32_t val) {
         flush_pending();
         lfb_composite();
         if (use_drm) {
-            if (live_mode) live_visibility();
             double tb0 = now_ms();
             drm_scanout_blit(scan_tex, W, H);
             double tb1 = now_ms();
             drm_scanout_present(no_vsync ? 0 : (drm_vsync || swap_wait_vsync));
             double tb2 = now_ms();
+            drm_presented = 1;
+            if (live_mode) live_visibility();
             prof_blit_ms += (tb1 - tb0);
             prof_present_ms += (tb2 - tb1);
             if (n_swap == 0)
@@ -1866,6 +1946,9 @@ static void lfb_write(uint32_t off, uint32_t val) {
     uint32_t o = off - SST_LFB_BASE;
     if (!lfb_direct && o + 4 <= VSHM_LFB_SIZE) dev_copy_to(lfb_mem + o, &val, 4);
     n_lfbw++;
+    /* Skip compositing depth-only LFB writes (SST_LFB_ZZ, fmt == 15, e.g. 4 MB FBI probe)
+     * onto the color FBO; the direct PL mirror already holds the probe words for readback. */
+    if ((fbi[SST_lfbMode >> 2] & 0xfu) == 15u) return;
     lfb_mark_dirty(off, o);
 }
 /* Phase 5G: SST-1 texture downloads are addressed by the swizzled download offset in the BAR,
@@ -2104,12 +2187,20 @@ int main(int argc, char **argv) {
     if (follow) {
         live_mode = 1;
         signal(SIGINT, live_sig); signal(SIGTERM, live_sig);
+        if (hdr->head == hdr->tail) {
+            /* Blocker 3 fix: clear stale voodoo_active/fbiInit0 left in DDR4
+             * from previous runs so plane 37 does not lock onto saved_fb (MiSTer menu). */
+            hdr->voodoo_active = 0;
+            hdr->fbiInit[0] = 0;
+            __sync_synchronize();
+        }
         uint32_t tail = hdr->tail;
         uint32_t idx = tail % n;
         uint32_t swaps_at_report = n_swap, consumed_live = consumed;
         struct timespec last, now;
         clock_gettime(CLOCK_MONOTONIC, &last);
         printf("live: following ring head=%u tail=%u voodoo_active=%u\n", hdr->head, tail, hdr->voodoo_active); fflush(stdout);
+        live_visibility();
         while (!live_stop) {
             volatile uint32_t *flags_p = (volatile uint32_t *)&hdr->flags;
             uint32_t fl = *flags_p;
@@ -2188,8 +2279,8 @@ int main(int argc, char **argv) {
                prof_flush_ms, n_swap ? prof_flush_ms / n_swap : 0.0,
                prof_idle_ms, n_swap ? prof_idle_ms / n_swap : 0.0,
                prof_max_lag, prof_swaps_with_lag);
-        printf("live: stopped head=%u tail=%u consumed=%u swaps=%u tris=%u fastfills=%u lfbwrites=%u texwrites=%u gl_errors=%u active=%u\n",
-               hdr->head, hdr->tail, consumed_live, n_swap, n_tri, n_fill, n_lfbw, n_texw, gl_err_count, hdr->voodoo_active);
+        printf("live: stopped head=%u tail=%u consumed=%u swaps=%u tris=%u fastfills=%u lfbwrites=%u texwrites=%u alt_remap=%u gl_errors=%u active=%u\n",
+               hdr->head, hdr->tail, consumed_live, n_swap, n_tri, n_fill, n_lfbw, n_texw, n_alt_remap, gl_err_count, hdr->voodoo_active);
         printf("hist: lfb=%u tex=%u other=%u\n", hist_lfb, hist_tex, hist_other);
         for (int i = 0; i < 1024; i++) if (hist_reg[i]) printf("hist: reg off=0x%03x chip=%u count=%u\n", (i & 0xff) << 2, (i >> 8) & 3, hist_reg[i]);
         if (live_log) fclose(live_log);
