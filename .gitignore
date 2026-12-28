@@ -72,3 +72,6 @@ platform/build/
 platform/build-host/
 platform/build-arm64/
 platform/build-aarch64/
+
+# --- z86_pc Voodoo core: upstream BIOS firmware is part of the source tree ---
+!cores/z86_pc_voodoo/firmware/*.rom
