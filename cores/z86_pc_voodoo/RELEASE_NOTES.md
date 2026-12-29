@@ -55,3 +55,29 @@ bdedd15f31d36797c9d2b382004c1196dcb2930c08243574c05f5126fe4f8e9d  voodoo-lima-pk
 ## Not included
 
 No DOS, Windows, Quake or other game data, and no disk images. Supply your own legally owned game installation.
+
+---
+
+## voodoo-v1.1-phase8 (2026-12-28) — Phase 8 Batch 1 + Batch 2 (voodoo7_phase8 + batch2_merged daemon)
+
+### Highlights
+- **RTL (`voodoo7_phase8`, WNS +0.320 ns @ 100 MHz)**:
+  - Fixed 4-way SVGA+DMA circular bus deadlock and DMA preemption hang (`l1_dcache.sv`, `main_memory.sv`, `voodoo_fifo_capture.sv`).
+  - Fixed SST-1 4 MB FBI memory probe and `SST_status[8]` idle polarity.
+  - Added PL 48 kHz CD-DA Redbook hardware audio pipeline (`z86_cdda_fifo.sv`, `z86_audio_mixer.sv`, `z86_dp_audio.sv`, `z86_control.sv`).
+  - Fixed ET4000 VGA BIOS `c000:082e` hang (`firmware/boot1.rom`).
+- **Daemon (`batch2_merged/voodoo_daemon_live`)**:
+  - **Carmageddon & Descent II LFB**: Host RAM LFB shadow (`lfb_host`), aligned 32-bit LFB reads (fixing 1-px vertical black stripes), `glTexSubImage2D` reuse (`blit_ms` 81.6 -> 2.13 ms/f), and 60 Hz front-buffer LFB auto-present when `writeBufSelect == 0`.
+  - **Shadow Warrior SST-1 pipeline fidelity**: Fixed LOD memory padding, TMU combiner `tc_mselect`, `fbzColorPath` bit 7, `chromaKey` precision, and `ncc_write()` dirty tracking (eliminating red-striped P8/AP_88 fonts and cursor corruption).
+  - **Zero DOS/cfg/bat/driver workarounds**: All live tests run on stock unmodified VHD with `NBD_EXTRA=""`.
+
+### Live KV260 Verification Summary (all `gl_errors=0`)
+| Game | Swaps | Triangles | CD-DA Frames (Underruns) | Notes |
+|---|---|---|---|---|
+| Quake 3dfx (`QUAKETD`) | 935 | 1,113,508 | 0 (0) | 14.15 eff_fps stock (0 regression vs Batch 1 14.16); MiniGL 33.1 FPS backend untouched |
+| Blood (`BLOOD3D`) | 471 | 2,315,063 | 0 (0) | Live 3D demo + Level 1 Cradle to Grave, rich SFX/music |
+| Shadow Warrior (`SW3DFX`) | 2,628 | 6,574,353 | 5,216,898 (0) | 23.42 eff_fps, crisp 3D Dojo + clean P8/AP_88 fonts & cursor |
+| Tomb Raider (`TOMB3D`) | 1,182 | 395,950 | 1,694,500 (0) | 25.16 eff_fps, live 3D Lara + orchestral PL CD-DA audio |
+| Descent II (`D2_3DFX`) | 75 (173 presents) | 214,248 | 0 (0) | Live 3D Mine + HUD, front-buffer LFB auto-present, zero stripes |
+| Carmageddon (`CARMA3D`) | 622 | 213,580 | 2,328,222 (0) | 83.88M LFB writes, Smacker FMV + 3D menus + rock CD-DA audio |
+| Furcol (`FURCOL3D`) | 0 (SVGA intro) | 0 | 0 (0) | SVGA+DMA deadlock fixed; full animated 3D stadium intro + commentary |

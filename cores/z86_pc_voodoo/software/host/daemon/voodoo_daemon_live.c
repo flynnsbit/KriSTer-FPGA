@@ -4,7 +4,8 @@
  * or physical reserved DDR4 via /dev/mem (--phys, guarded by /proc/iomem).
  * Renders offscreen to a 640x480 FBO (surfaceless EGL); optional PNG dump.
  */
-#define _GNU_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,12 +38,13 @@ static double fbi_flt[256], tmu_flt[256];
 static uint8_t fbi_is_flt[256], tmu_is_flt[256];
 static uint8_t *tmu_mem, *lfb_mem;
 static uint8_t *tmu_phys = NULL;   /* Phase 5G: TMU0 RAM as the chip stores it (download offset + texBaseAddr*8) */
+static uint8_t *lfb_phys = NULL;   /* Phase 8: PS-cached 2 MB LFB shadow (eliminates uncached /dev/mem reads & PL race) */
 #define SST_trexInit1 0x320
 /* Voodoo1 TMU config strap word reported when trexInit1 bit 18 (send TMU config) is set:
  * rev 1 in bits 2:0, no TMU1 (bit 6), no TMU2 (bit 13). Same value DOSBox uses for Voodoo 1. */
 #define VOODOO_TMU_CONFIG 0x00000011u
 static uint32_t tex_dirty = 1;
-static uint32_t n_tri = 0, n_fill = 0, n_swap = 0, n_texw = 0, n_lfbw = 0, n_unknown = 0, n_alt_remap = 0;
+static uint32_t n_tri = 0, n_fill = 0, n_swap = 0, session_swaps = 0, n_texw = 0, n_lfbw = 0, n_unknown = 0, n_alt_remap = 0;
 static uint32_t gl_err_count = 0;
 
 static inline int32_t sext(uint32_t v, int bits) { v &= (1u << bits) - 1; uint32_t m = 1u << (bits - 1); return (int32_t)((v ^ m) - m); }
@@ -150,6 +152,21 @@ static const char *fs_src =
 "uniform vec4 u_cpa2;\n"
 "uniform vec4 u_tma;\n"
 "uniform vec4 u_tma2;\n"
+"vec4 comb_tmu(vec4 other, vec4 local, vec4 p, vec4 p2){\n"
+"  vec4 c = (p.z > 0.5) ? vec4(0.0) : other;\n"
+"  if (p.w > 0.5) c = c - local;\n"
+"  vec4 m = vec4(0.0);\n"
+"  float ms = p2.x;\n"
+"  if (ms > 0.5 && ms < 1.5) m = local;\n"
+"  else if (ms > 1.5 && ms < 2.5) m = vec4(other.a);\n"
+"  else if (ms > 2.5 && ms < 3.5) m = vec4(local.a);\n"
+"  if (p2.y < 0.5) m = vec4(1.0) - m;\n"
+"  c = c * m;\n"
+"  if (p2.z > 0.5 && p2.z < 1.5) c = c + local;\n"
+"  else if (p2.z > 1.5) c = c + vec4(local.a);\n"
+"  if (p2.w > 0.5) c = vec4(1.0) - c;\n"
+"  return c;\n"
+"}\n"
 "vec4 comb(vec4 other, vec4 local, vec4 p, vec4 p2, vec4 texel){\n"
 "  vec4 c = (p.z > 0.5) ? vec4(0.0) : other;\n"
 "  if (p.w > 0.5) c = c - local;\n"
@@ -173,8 +190,8 @@ static const char *fs_src =
 "  if (u_texen == 1) {\n"
 "    texel = texture2D(u_tex, v_st / u_texsize);\n"
 "    vec4 tin = vec4(0.0);\n"
-"    vec4 tc = comb(tin, texel, u_tm, u_tm2, texel);\n"
-"    vec4 ta = comb(tin, texel, u_tma, u_tma2, texel);\n"
+"    vec4 tc = comb_tmu(tin, texel, u_tm, u_tm2);\n"
+"    vec4 ta = comb_tmu(tin, texel, u_tma, u_tma2);\n"
 "    texel = vec4(tc.rgb, ta.a);\n"
 "    if (u_sendcfg.x > 0.5) texel = vec4(u_sendcfg.yzw, 1.0);\n"
 "  }\n"
@@ -185,7 +202,7 @@ static const char *fs_src =
 "  if (u_cpa.x < 0.5) other.a = it.a;\n"
 "  else if (u_cpa.x < 1.5) other.a = texel.a;\n"
 "  else other.a = u_color1.a;\n"
-"  vec4 local = (u_cp.y < 0.5) ? it : u_color0;\n"
+"  vec4 local = (u_cp.y > 1.5) ? ((texel.a >= 0.5) ? u_color0 : it) : ((u_cp.y < 0.5) ? it : u_color0);\n"
 "  if (u_cpa.y < 0.5) local.a = it.a;\n"
 "  else if (u_cpa.y < 1.5) local.a = u_color0.a;\n"
 "  else if (u_cpa.y < 2.5) local.a = clamp(v_zw.x, 0.0, 1.0);\n"
@@ -193,7 +210,7 @@ static const char *fs_src =
 "  vec4 c = comb(other, local, u_cp, u_cp2, texel);\n"
 "  vec4 a = comb(other, local, u_cpa, u_cpa2, texel);\n"
 "  vec4 col = vec4(clamp(c.rgb, 0.0, 1.0), clamp(a.a, 0.0, 1.0));\n"
-"  if (u_chroma == 1 && max(abs(col.r - u_chromakey.r), max(abs(col.g - u_chromakey.g), abs(col.b - u_chromakey.b))) < (1.0 / 255.0)) discard;\n"
+"  if (u_chroma == 1 && max(abs(col.r - u_chromakey.r), max(abs(col.g - u_chromakey.g), abs(col.b - u_chromakey.b))) < (0.5 / 255.0)) discard;\n"
 "  if (u_atest.x >= 0.0) {\n"
 "    float A = col.a * 255.0; float R = u_atest.y; float f = u_atest.x; bool pass = true;\n"
 "    if (f < 0.5) pass = false;\n"
@@ -323,7 +340,7 @@ static int use_uber = 0;
 
 typedef struct {
     int texen, persp, chroma, fog, fogadd, fogmult, fogconst, atest /* -1 none */;
-    int cp_rgb, cp_a, cp_loc, cpa_loc, cp_zero, cp_sub, cp_m, cp_rev, cp_add, cp_inv;
+    int cp_rgb, cp_a, cp_loc, cp_loc_ovr, cpa_loc, cp_zero, cp_sub, cp_m, cp_rev, cp_add, cp_inv;
     int cpa_zero, cpa_sub, cpa_m, cpa_rev, cpa_add, cpa_inv;
     int tc_zero, tc_sub, tc_m, tc_rev, tc_add, tc_inv;
     int tca_zero, tca_sub, tca_m, tca_rev, tca_add, tca_inv;
@@ -343,7 +360,7 @@ static void make_key(shader_key *k) {
     k->chroma = (fbz >> 1) & 1;
     k->fog = fog & 1; k->fogadd = (fog >> 1) & 1; k->fogmult = (fog >> 2) & 1; k->fogconst = (fog >> 5) & 1;
     k->atest = (am & 1) ? (int)((am >> 1) & 7) : -1;
-    k->cp_rgb = cp & 3; k->cp_a = (cp >> 2) & 3; k->cp_loc = (cp >> 4) & 1; k->cpa_loc = (cp >> 5) & 3;
+    k->cp_rgb = cp & 3; k->cp_a = (cp >> 2) & 3; k->cp_loc = (cp >> 4) & 1; k->cp_loc_ovr = (cp >> 7) & 1; k->cpa_loc = (cp >> 5) & 3;
     k->cp_zero = (cp >> 8) & 1; k->cp_sub = (cp >> 9) & 1; k->cp_m = (cp >> 10) & 7; k->cp_rev = (cp >> 13) & 1;
     k->cp_add = (cp >> 14) & 3; k->cp_inv = (cp >> 16) & 1;
     k->cpa_zero = (cp >> 17) & 1; k->cpa_sub = (cp >> 18) & 1; k->cpa_m = (cp >> 19) & 7; k->cpa_rev = (cp >> 22) & 1;
@@ -371,9 +388,12 @@ static void emit_comb(char *b, size_t n, const char *dst, const char *other, con
                       int zero_other, int sub, int msel, int rev, int add, int inv, int is_tmu) {
     char m[64];
     if (is_tmu) {
+        /* SST-1 TMU tc_mselect / tca_mselect:
+         * 0=zero, 1=c_local, 2=a_other, 3=a_local, 4=detail_factor, 5=lod_frac */
         switch (msel) {
         case 1: snprintf(m, sizeof m, "%s", local); break;
-        case 4: snprintf(m, sizeof m, "vec4(%s.a)", local); break;
+        case 2: snprintf(m, sizeof m, "vec4(%s.a)", other); break;
+        case 3: snprintf(m, sizeof m, "vec4(%s.a)", local); break;
         default: snprintf(m, sizeof m, "vec4(0.0)"); break;
         }
     } else {
@@ -423,7 +443,10 @@ static GLuint build_specialized(const shader_key *k) {
     if (k->cp_a == 0) l += snprintf(b + l, sizeof b - l, "  other.a = it.a;\n");
     else if (k->cp_a == 1) l += snprintf(b + l, sizeof b - l, "  other.a = texel.a;\n");
     else l += snprintf(b + l, sizeof b - l, "  other.a = u_color1.a;\n");
-    l += snprintf(b + l, sizeof b - l, "  vec4 local = %s;\n", k->cp_loc == 0 ? "it" : "u_color0");
+    if (k->cp_loc_ovr)
+        l += snprintf(b + l, sizeof b - l, "  vec4 local = (texel.a >= 0.5) ? u_color0 : it;\n");
+    else
+        l += snprintf(b + l, sizeof b - l, "  vec4 local = %s;\n", k->cp_loc == 0 ? "it" : "u_color0");
     if (k->cpa_loc == 0) l += snprintf(b + l, sizeof b - l, "  local.a = it.a;\n");
     else if (k->cpa_loc == 1) l += snprintf(b + l, sizeof b - l, "  local.a = u_color0.a;\n");
     else if (k->cpa_loc == 2) l += snprintf(b + l, sizeof b - l, "  local.a = clamp(v_zw.x, 0.0, 1.0);\n");
@@ -432,7 +455,7 @@ static GLuint build_specialized(const shader_key *k) {
     emit_comb(b, sizeof b, "ca", "other", "local", k->cpa_zero, k->cpa_sub, k->cpa_m, k->cpa_rev, k->cpa_add, k->cpa_inv, 0);
     l = strlen(b);
     l += snprintf(b + l, sizeof b - l, "  vec4 col = vec4(clamp(cc.rgb, 0.0, 1.0), clamp(ca.a, 0.0, 1.0));\n");
-    if (k->chroma) l += snprintf(b + l, sizeof b - l, "  if (max(abs(col.r - u_chromakey.r), max(abs(col.g - u_chromakey.g), abs(col.b - u_chromakey.b))) < (1.0 / 255.0)) discard;\n");
+    if (k->chroma) l += snprintf(b + l, sizeof b - l, "  if (max(abs(col.r - u_chromakey.r), max(abs(col.g - u_chromakey.g), abs(col.b - u_chromakey.b))) < (0.5 / 255.0)) discard;\n");
     if (k->atest >= 0) {
         l += snprintf(b + l, sizeof b - l, "  float A = col.a * 255.0; float R = u_alpharef;\n");
         switch (k->atest) {
@@ -499,6 +522,7 @@ static uint32_t tmu_page_epoch[TMU_PAGE_COUNT];
 typedef struct {
     uint32_t lod_off[9];
     int lod_w[9], lod_h[9];
+    int lod_mem_w[9], lod_mem_h[9];
     int bpp_shift, aspect, swider, lododd, lodsplit, multibase;
 } sst_tex_layout_t;
 
@@ -526,10 +550,15 @@ static void sst_compute_tex_layout(sst_tex_layout_t *L) {
         int hsh = 8 - l - (L->swider ? L->aspect : 0);
         int wl = (wsh > 0) ? (1 << wsh) : 1;
         int hl = (hsh > 0) ? (1 << hsh) : 1;
+        /* SST-1 TMU hardware pads every LOD in RAM to at least 2x2 texels (matches GLIDE2X.OVL table) */
+        int mem_w = (wl < 2) ? 2 : wl;
+        int mem_h = (hl < 2) ? 2 : hl;
         L->lod_w[l] = wl;
         L->lod_h[l] = hl;
+        L->lod_mem_w[l] = mem_w;
+        L->lod_mem_h[l] = mem_h;
         if (!L->lodsplit || ((l & 1) == L->lododd))
-            offset += (uint32_t)(wl * hl) << L->bpp_shift;
+            offset += (uint32_t)(mem_w * mem_h) << L->bpp_shift;
     }
 }
 
@@ -636,7 +665,7 @@ static int texture_bind_cached(void) {
     sst_compute_tex_layout(&L);
     int lod = sst_active_lod(tl);
     uint32_t phys_base = L.lod_off[lod];
-    uint32_t phys_bytes = (uint32_t)(L.lod_w[lod] * L.lod_h[lod]) << L.bpp_shift;
+    uint32_t phys_bytes = (uint32_t)(L.lod_mem_w[lod] * L.lod_mem_h[lod]) << L.bpp_shift;
     uint32_t k0 = (tm & ((0xfu << 8) | 0x20u)) | ((uint32_t)L.aspect << 16) | ((uint32_t)L.swider << 18);
     uint32_t k1 = ((uint32_t)L.lod_w[lod] << 16) | (uint32_t)L.lod_h[lod];
     uint32_t k2 = phys_base;
@@ -795,10 +824,12 @@ static void ncc_write(uint32_t byteoff, uint32_t data) {
         if (pal_chg) {
             pal[index][0] = r; pal[index][1] = g; pal[index][2] = b; pal[index][3] = 255;
             pal_hash_dirty = 1;
+            tex_dirty = 1;
         }
         if (argb_chg) {
             pal_argb[index][3] = aa; pal_argb[index][0] = ar; pal_argb[index][1] = ag; pal_argb[index][2] = ab;
             pal_argb_hash_dirty = 1;
+            tex_dirty = 1;
         }
         return;
     }
@@ -807,6 +838,7 @@ static void ncc_write(uint32_t byteoff, uint32_t data) {
         ncc_regs[regindex] = data;
         ncc_dirty[regindex / 12] = 1;
         ncc_hash_dirty[regindex / 12] = 1;
+        tex_dirty = 1;
     }
 }
 /* ---------------- texture decode ---------------- */
@@ -816,7 +848,7 @@ static void decode_texture_into(texcache_entry *ent, int reuse_subimage, const s
     uint32_t fmt = (tm >> 8) & 0xfu;
     int w = L->lod_w[lod], h = L->lod_h[lod];
     uint32_t base = L->lod_off[lod];
-    uint32_t row_bytes = (uint32_t)w << L->bpp_shift;
+    uint32_t row_bytes = (uint32_t)L->lod_mem_w[lod] << L->bpp_shift;
     static uint8_t rgba[256 * 256 * 4];
 
     if (L->bpp_shift == 0) {
@@ -1021,7 +1053,7 @@ static void apply_triangle_state(void) {
     int fogu = (fog & 1) | (((fog >> 1) & 1) << 1) | (((fog >> 2) & 1) << 2) | (((fog >> 5) & 1) << 3);
     glUniform1i(u_fog, fogu);
     if (am & 1) glUniform2f(u_atest, (float)((am >> 1) & 7), (float)(am >> 24)); else glUniform2f(u_atest, -1.f, 0.f);
-    glUniform4f(u_cp, (float)(cp & 3), (float)((cp >> 4) & 1), (float)((cp >> 8) & 1), (float)((cp >> 9) & 1));
+    glUniform4f(u_cp, (float)(cp & 3), ((cp >> 7) & 1) ? 2.f : (float)((cp >> 4) & 1), (float)((cp >> 8) & 1), (float)((cp >> 9) & 1));
     glUniform4f(u_cp2, (float)((cp >> 10) & 7), (float)((cp >> 13) & 1), (float)((cp >> 14) & 3), (float)((cp >> 16) & 1));
     glUniform4f(u_cpa, (float)((cp >> 2) & 3), (float)((cp >> 5) & 3), (float)((cp >> 17) & 1), (float)((cp >> 18) & 1));
     glUniform4f(u_cpa2, (float)((cp >> 19) & 7), (float)((cp >> 22) & 1), (float)((cp >> 23) & 3), (float)((cp >> 25) & 1));
@@ -1078,6 +1110,7 @@ static void finish_gl_tri(const float v[3 * VF]) {
 /* vertex attribute layout: pos4 col4 st2 zw2 fog1 = 13 floats */
 static void draw_triangle(int flt) {
     (void)flt;
+    if (lfb_dirty) lfb_composite();
     uint32_t cp = fbi[SST_fbzColorPath >> 2];
     uint32_t fbz_tri = fbi[SST_fbzMode >> 2];
     uint32_t tm = tmu[SST_textureMode >> 2];
@@ -1246,6 +1279,7 @@ static void draw_triangle(int flt) {
 static void lfb_sync_mark(int x0, int y0, int x1, int y1);
 static void fastfill(void) {
     flush_pending();
+    if (lfb_dirty) lfb_composite();
     gl_state_valid = 0;
     uint32_t fbz = fbi[SST_fbzMode >> 2];
     apply_clip();
@@ -1397,6 +1431,7 @@ static int is_param_reg(uint32_t byteoff) {
  * bounding box of the GL framebuffer into the shadow, applying the Voodoo 4x4/2x2 dither.
  * The ring tail is published only after this copy and a memory barrier. */
 static int lfb_sync_dirty = 0;
+static int lfb_sync_force = 0;
 static int ds_x0 = 1 << 20, ds_y0 = 1 << 20, ds_x1 = -1, ds_y1 = -1;
 static uint8_t *lfb_sync_buf = NULL;
 static uint32_t n_lfb_sync = 0, n_nop_cmds = 0;
@@ -1510,17 +1545,21 @@ static void lfb_shadow_store16(uint32_t off, uint16_t v) {
     if (off & 2) cur = (cur & 0x0000ffffu) | ((uint32_t)v << 16);
     else         cur = (cur & 0xffff0000u) | v;
     *w = cur;
+    if (lfb_phys && off + 2u <= VSHM_LFB_SIZE) memcpy(lfb_phys + off, &v, 2);
 }
 
 static void lfb_sync_to_shadow(void) {
     n_nop_cmds++;
-    /* Phase 5N: during active 3D gameplay (n_swap > 0), skip expensive glFinish+glReadPixels
-     * LFB shadow readback (only needed during Glide init/TMU sense when n_swap == 0). */
-    if (n_swap > 0) {
+    /* Phase 5N: during active 3D gameplay (session_swaps > 0), skip expensive glFinish+glReadPixels
+     * LFB shadow readback. Reset session_swaps on fbiInit0 shutdown (1->0) and force-allow when
+     * trexInit1 bit 18 (send_tmu_config) is asserted so Glide re-initialization (e.g. SW3DFX after
+     * 3dfx splash) still gets accurate getTmuConfigData()/sst1InitGetTmuMemory() LFB readback. */
+    if (session_swaps > 0 && !lfb_sync_force) {
         lfb_sync_dirty = 0;
         if (lfb_dirty) { flush_pending(); lfb_composite(); }
         return;
     }
+    lfb_sync_force = 0;
     /* Guard SST_LFB_READBUF == 2 (aux/depth buffer, lfbMode[7:6] == 2, e.g. lfbMode=0x8F
      * during Glide sst1InitGetFbiMemory() 4 MB probe): never overwrite depth-probe words in
      * lfb_mem with RGB565 color readback. */
@@ -1566,8 +1605,10 @@ static void lfb_sync_to_shadow(void) {
         }
     }
     n_lfb_sync++;
-    if (verbose || n_lfb_sync <= 4) {
-        uint16_t px0 = voodoo_rgb565(lfb_sync_buf[0], lfb_sync_buf[1], lfb_sync_buf[2], x0, y0, fbz);
+    if (verbose || n_lfb_sync <= 8) {
+        int top_row = ob ? 0 : (dh - 1);
+        const uint8_t *p0 = lfb_sync_buf + (size_t)top_row * dw * 4;
+        uint16_t px0 = voodoo_rgb565(p0[0], p0[1], p0[2], x0, y0, fbz);
         printf("lfb_sync #%u box=(%d,%d)-(%d,%d) px0=0x%04x fbz=0x%08x\n", n_lfb_sync, x0, y0, x1, y1, px0, fbz);
         fflush(stdout);
     }
@@ -1655,7 +1696,7 @@ static void vp_commit(void) {
     }
     if (batch_tris && !is_param_reg(SST_ftriangleCMD)) flush_pending();
     draw_triangle(1);
-    if (n_swap == 0) lfb_sync_mark_triangle(1);
+    if (session_swaps == 0 || lfb_sync_force) lfb_sync_mark_triangle(1);
     n_vp_tris++;
     vp_active = 0; vp_n = 0;
 }
@@ -1712,6 +1753,7 @@ static void reg_write(uint32_t off, uint32_t val) {
             if (tmu[reg] == val) return;
             if (batch_tris && ((fbi[SST_fbzColorPath >> 2] >> 27) & 1)) flush_pending();
             tmu[reg] = val;
+            if (byteoff == SST_trexInit1 && (val & (1u << 18))) lfb_sync_force = 1;
             if (byteoff <= SST_texBaseAddr_3_8) { tex_dirty = 1; tex_layout_dirty = 1; }
         }
         return;
@@ -1727,10 +1769,21 @@ static void reg_write(uint32_t off, uint32_t val) {
         if (byteoff >= SST_fbiInit0 && byteoff <= SST_fbiInit3) hdr->fbiInit[(byteoff - SST_fbiInit0) >> 2] = val;
         if (byteoff == SST_fbiInit4) hdr->fbiInit[4] = val;
         if (byteoff == SST_fbiInit0) {
+            uint32_t prev_act = hdr->voodoo_active;
             uint32_t act = (val & 1) ? 1u : 0u;
             hdr->voodoo_active = act;
             fbi0_seen = 1;
-            if (!act) drm_presented = 0;
+            if (!act) {
+                drm_presented = 0;
+                if (prev_act) {
+                    /* Glide shutdown (fbiInit0[0] 1->0): re-enable init-time LFB readback for
+                     * the next Glide session (e.g. SW3DFX re-init after 3dfx splash). */
+                    session_swaps = 0;
+                    lfb_sync_force = 0;
+                    lfb_sync_dirty = 0;
+                    ds_x0 = ds_y0 = 1 << 20; ds_x1 = ds_y1 = -1;
+                }
+            }
             if (live_mode) live_visibility();
         }
         return;
@@ -1749,7 +1802,8 @@ static void reg_write(uint32_t off, uint32_t val) {
         if (fixed >= SST_vertexAx && fixed <= SST_vertexCy && dv >= 524288.0 && dv < 1048576.0)
             dv -= 786432.0;
         uint32_t cv = 0;
-        if (n_swap == 0) {
+        int need_fx = (session_swaps == 0 || lfb_sync_force);
+        if (need_fx) {
             int frac = 4;
             if (fixed >= SST_startR && fixed <= SST_startA) frac = 12;
             else if (fixed >= SST_dRdX && fixed <= SST_dAdX) frac = 12;
@@ -1762,27 +1816,27 @@ static void reg_write(uint32_t off, uint32_t val) {
         uint32_t fr = fixed >> 2;
         if (is_tmu_iter) {
             if (chips & 2) {
-                if (n_swap == 0) tmu[fr] = cv;
+                if (need_fx) tmu[fr] = cv;
                 tmu_flt[fr] = dv;
                 tmu_is_flt[fr] = 1;
             }
             if (fixed == SST_startW || fixed == SST_dWdX || fixed == SST_dWdY) {
                 if (chips & 1) {
-                    if (n_swap == 0) fbi[fr] = cv;
+                    if (need_fx) fbi[fr] = cv;
                     fbi_flt[fr] = dv;
                     fbi_is_flt[fr] = 1;
                 }
             }
         } else if (chips & 1) {
-            if (n_swap == 0) fbi[fr] = cv;
+            if (need_fx) fbi[fr] = cv;
             fbi_flt[fr] = dv;
             fbi_is_flt[fr] = 1;
         }
         return;
     }
     switch (byteoff) {
-    case SST_triangleCMD: draw_triangle(0); if (n_swap == 0) lfb_sync_mark_triangle(0); return;
-    case SST_ftriangleCMD: draw_triangle(1); if (n_swap == 0) lfb_sync_mark_triangle(1); return;
+    case SST_triangleCMD: draw_triangle(0); if (session_swaps == 0 || lfb_sync_force) lfb_sync_mark_triangle(0); return;
+    case SST_ftriangleCMD: draw_triangle(1); if (session_swaps == 0 || lfb_sync_force) lfb_sync_mark_triangle(1); return;
     case SST_fastfillCMD: fastfill(); return;
     case SST_swapbufferCMD:
         swap_wait_vsync = (val & 1) ? 1 : 0;
@@ -1814,7 +1868,7 @@ static void reg_write(uint32_t off, uint32_t val) {
         }
         else if (opt_finish) glFinish(); else glFlush();
         pace_record(now_ms());
-        n_swap++; swap_seen_in_pass = 1;
+        n_swap++; session_swaps++; swap_seen_in_pass = 1;
         hdr->frame_count = n_swap; hdr->swap_pending = 0;
         need_tail_sync = 1;
         return;
@@ -1828,25 +1882,61 @@ static void reg_write(uint32_t off, uint32_t val) {
         }
         return;
     }
-    if (chips & 1) { fbi[reg] = val; fbi_is_flt[reg] = 0; }
+    if (chips & 1) {
+        if (byteoff == SST_lfbMode && lfb_dirty && fbi[reg] != val) lfb_composite();
+        fbi[reg] = val; fbi_is_flt[reg] = 0;
+    }
     if (byteoff >= SST_fogTable && byteoff < SST_fogTable + 0x80) return;
     if (byteoff > SST_dWdY && byteoff != SST_triangleCMD && verbose > 1) n_unknown++;
 }
-static GLuint lfb_tex = 0, lfb_prog = 0;
-static uint8_t lfb_rgba[640 * 480 * 4];
+static GLuint lfb_tex = 0, lfb_prog = 0, lfb_vbo = 0;
+static GLint lfb_tex_loc = -1;
+static int lfb_tex_w = 0, lfb_tex_h = 0;
+static uint8_t *lfb_rgba = NULL;
+static size_t lfb_rgba_cap = 0;
+
+static inline int lfb_is_32bit_fmt(int fmt) {
+    return (fmt == 4 || fmt == 5 || fmt == 12 || fmt == 13 || fmt == 14);
+}
+
+static inline uint32_t lfb_rgb565_to_rgba32(uint16_t v) {
+    uint32_t r = (uint32_t)((v >> 11) & 31u); r = (r << 3) | (r >> 2);
+    uint32_t g = (uint32_t)((v >> 5)  & 63u); g = (g << 2) | (g >> 4);
+    uint32_t b = (uint32_t)(v & 31u);         b = (b << 3) | (b >> 2);
+    return r | (g << 8) | (b << 16) | 0xff000000u;
+}
+
+static inline uint32_t lfb_rgb1555_to_rgba32(uint16_t v, int has_alpha) {
+    uint32_t r = (uint32_t)((v >> 10) & 31u); r = (r << 3) | (r >> 2);
+    uint32_t g = (uint32_t)((v >> 5)  & 31u); g = (g << 3) | (g >> 2);
+    uint32_t b = (uint32_t)(v & 31u);         b = (b << 3) | (b >> 2);
+    uint32_t a = (has_alpha && !(v & 0x8000u)) ? 0u : 255u;
+    return r | (g << 8) | (b << 16) | (a << 24);
+}
 
 static void lfb_mark_dirty(uint32_t off, uint32_t o) {
     (void)off;
     if (o >= VSHM_LFB_SIZE) return;
-    int pix = (int)(o / 2); /* 16-bit pixels, 2048-byte stride = 1024 pixels */
-    int x = pix & 1023;
-    int y = pix >> 10;
-    if (y >= H) return;
+    int fmt = (int)(fbi[SST_lfbMode >> 2] & 0xfu);
+    int x, y, span;
+    if (lfb_is_32bit_fmt(fmt)) {
+        /* SST-1 32-bit LFB formats (4, 5, 12, 13, 14): 4096-byte stride (1024 px * 4 B) */
+        x = (int)((o & 4095u) >> 2);
+        y = (int)(o >> 12);
+        span = 1;
+    } else {
+        /* SST-1 16-bit LFB formats (0, 1, 2): 2048-byte stride (1024 px * 2 B) */
+        x = (int)((o & 2047u) >> 1);
+        y = (int)(o >> 11);
+        span = ((o & 3u) == 0u) ? 2 : 1;
+    }
+    if (x >= W || y >= H) return;
     if (x < lfb_x0) lfb_x0 = x;
     if (y < lfb_y0) lfb_y0 = y;
-    if (x + 2 > lfb_x1) lfb_x1 = x + 2;
+    int rx = x + span;
+    if (rx > W) rx = W;
+    if (rx > lfb_x1) lfb_x1 = rx;
     if (y + 1 > lfb_y1) lfb_y1 = y + 1;
-    if (lfb_x1 > W) lfb_x1 = W;
     lfb_dirty = 1;
 }
 
@@ -1854,40 +1944,103 @@ static void lfb_composite(void) {
     if (!lfb_dirty) return;
     gl_state_valid = 0;
     uint32_t lm = fbi[SST_lfbMode >> 2];
-    int fmt = lm & 0xf;
-    int lanes = (lm >> 9) & 3;
-    int yorig = (lm >> 13) & 1;
+    int fmt = (int)(lm & 0xfu);
+    int wbuf = (int)((lm >> 4) & 3u);
+    int pipe_en = (int)((lm >> 8) & 1u);
+    int lanes = (int)((lm >> 9) & 3u);
+    int yorig = (int)((lm >> 13) & 1u);
     int x0 = lfb_x0, y0 = lfb_y0, x1 = lfb_x1, y1 = lfb_y1;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > W) x1 = W;
     if (y1 > H) y1 = H;
-    if (x1 <= x0 || y1 <= y0) { lfb_dirty = 0; return; }
+    if (x1 <= x0 || y1 <= y0 || fmt == 15 || wbuf == 2 || !lfb_phys) {
+        lfb_dirty = 0;
+        lfb_x0 = W; lfb_y0 = H; lfb_x1 = 0; lfb_y1 = 0;
+        return;
+    }
     int dw = x1 - x0, dh = y1 - y0;
-    for (int y = y0; y < y1; y++) {
-        int sy = yorig ? (H - 1 - y) : y;
-        for (int x = x0; x < x1; x++) {
-            uint8_t *dst = &lfb_rgba[((y - y0) * dw + (x - x0)) * 4];
-            uint32_t row = (uint32_t)sy * 2048u;
-            if (fmt >= 4) {
+    size_t need = (size_t)dw * (size_t)dh * 4u;
+    if (need > lfb_rgba_cap) {
+        uint8_t *nb = realloc(lfb_rgba, need);
+        if (!nb) return;
+        lfb_rgba = nb;
+        lfb_rgba_cap = need;
+    }
+    if (fmt == 0) {
+        /* Hot path: 16-bit RGB565 from PS-cached lfb_phys (zero /dev/mem reads) */
+        for (int y = y0; y < y1; y++) {
+            uint32_t row = (uint32_t)y * 2048u;
+            uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - y0) * (size_t)dw * 4u);
+            if (row + (uint32_t)x1 * 2u > VSHM_LFB_SIZE) {
+                memset(dst, 0, (size_t)dw * 4u);
+                continue;
+            }
+            const uint8_t *src = lfb_phys + row + (uint32_t)x0 * 2u;
+            int x = x0;
+            if ((x & 1) && x < x1) {
+                uint16_t v; memcpy(&v, src, 2);
+                *dst++ = lfb_rgb565_to_rgba32(v);
+                src += 2; x++;
+            }
+            for (; x + 1 < x1; x += 2, src += 4) {
+                uint32_t pair; memcpy(&pair, src, 4);
+                *dst++ = lfb_rgb565_to_rgba32((uint16_t)(pair & 0xffffu));
+                *dst++ = lfb_rgb565_to_rgba32((uint16_t)(pair >> 16));
+            }
+            if (x < x1) {
+                uint16_t v; memcpy(&v, src, 2);
+                *dst++ = lfb_rgb565_to_rgba32(v);
+            }
+        }
+    } else if (fmt == 4 || fmt == 5) {
+        /* 32-bit xRGB8888 (4) / ARGB8888 (5), 4096-byte stride */
+        for (int y = y0; y < y1; y++) {
+            uint32_t row = (uint32_t)y * 4096u;
+            uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - y0) * (size_t)dw * 4u);
+            for (int x = x0; x < x1; x++) {
                 uint32_t p = row + (uint32_t)x * 4u;
                 uint32_t v = 0;
-                if (p + 4 <= VSHM_LFB_SIZE) v = dev_rd32(lfb_mem + p);
-                uint8_t r, g, b, a = 255;
-                if (lanes == 1) { b = v & 0xff; g = (v >> 8) & 0xff; r = (v >> 16) & 0xff; }
-                else if (lanes == 2) { a = v & 0xff; b = (v >> 8) & 0xff; g = (v >> 16) & 0xff; r = (v >> 24) & 0xff; }
-                else if (lanes == 3) { a = (v >> 24) & 0xff; r = (v >> 16) & 0xff; g = (v >> 8) & 0xff; b = v & 0xff; }
-                else { r = (v >> 16) & 0xff; g = (v >> 8) & 0xff; b = v & 0xff; if (fmt == 5) a = (v >> 24) & 0xff; }
-                dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = a;
-            } else {
+                if (p + 4u <= VSHM_LFB_SIZE) memcpy(&v, lfb_phys + p, 4);
+                uint32_t r, g, b, a;
+                if (lanes == 1) {        /* ABGR */
+                    a = (v >> 24) & 0xffu; b = (v >> 16) & 0xffu; g = (v >> 8) & 0xffu; r = v & 0xffu;
+                } else if (lanes == 2) { /* RGBA */
+                    r = (v >> 24) & 0xffu; g = (v >> 16) & 0xffu; b = (v >> 8) & 0xffu; a = v & 0xffu;
+                } else if (lanes == 3) { /* BGRA */
+                    b = (v >> 24) & 0xffu; g = (v >> 16) & 0xffu; r = (v >> 8) & 0xffu; a = v & 0xffu;
+                } else {                 /* ARGB (lanes == 0) */
+                    a = (v >> 24) & 0xffu; r = (v >> 16) & 0xffu; g = (v >> 8) & 0xffu; b = v & 0xffu;
+                }
+                if (fmt == 4) a = 0xffu;
+                *dst++ = r | (g << 8) | (b << 16) | (a << 24);
+            }
+        }
+    } else if (fmt == 12 || fmt == 13 || fmt == 14) {
+        /* 32-bit Depth[31:16] + Color[15:0] (565 / 555 / 1555), 4096-byte stride */
+        for (int y = y0; y < y1; y++) {
+            uint32_t row = (uint32_t)y * 4096u;
+            uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - y0) * (size_t)dw * 4u);
+            for (int x = x0; x < x1; x++) {
+                uint32_t p = row + (uint32_t)x * 4u;
+                uint32_t v = 0;
+                if (p + 4u <= VSHM_LFB_SIZE) memcpy(&v, lfb_phys + p, 4);
+                uint16_t c = (uint16_t)(v & 0xffffu);
+                if (fmt == 12) *dst++ = lfb_rgb565_to_rgba32(c);
+                else *dst++ = lfb_rgb1555_to_rgba32(c, fmt == 14);
+            }
+        }
+    } else {
+        /* 16-bit xRGB1555 (1) / ARGB1555 (2), 2048-byte stride */
+        int has_a = (fmt == 2);
+        for (int y = y0; y < y1; y++) {
+            uint32_t row = (uint32_t)y * 2048u;
+            uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - y0) * (size_t)dw * 4u);
+            for (int x = x0; x < x1; x++) {
                 uint32_t p = row + (uint32_t)x * 2u;
                 uint16_t v = 0;
-                if (p + 2 <= VSHM_LFB_SIZE) v = (uint16_t)dev_rd32(lfb_mem + p);
-                uint8_t r = (uint8_t)(((v >> 11) & 31) * 255 / 31);
-                uint8_t g = (uint8_t)(((v >> 5) & 63) * 255 / 63);
-                uint8_t b = (uint8_t)((v & 31) * 255 / 31);
-                if (fmt == 1) { r = (uint8_t)(((v >> 10) & 31) * 255 / 31); g = (uint8_t)(((v >> 5) & 31) * 255 / 31); b = (uint8_t)((v & 31) * 255 / 31); }
-                dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = 255;
+                if (p + 2u <= VSHM_LFB_SIZE) memcpy(&v, lfb_phys + p, 2);
+                *dst++ = lfb_rgb1555_to_rgba32(v, has_a);
             }
         }
     }
@@ -1900,43 +2053,89 @@ static void lfb_composite(void) {
         glBindAttribLocation(lfb_prog, 0, "a_pos");
         glBindAttribLocation(lfb_prog, 1, "a_uv");
         glLinkProgram(lfb_prog);
+        GLint ok = 0; glGetProgramiv(lfb_prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[512]; glGetProgramInfoLog(lfb_prog, sizeof log, NULL, log);
+            fprintf(stderr, "lfb link: %s\n", log);
+        }
+        glDeleteShader(v); glDeleteShader(f);
+        lfb_tex_loc = glGetUniformLocation(lfb_prog, "u_tex");
         glGenTextures(1, &lfb_tex);
+        glGenBuffers(1, &lfb_vbo);
     }
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glViewport(0, 0, W, H);
+    glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, lfb_tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, dw, dh, 0, GL_RGBA, GL_UNSIGNED_BYTE, lfb_rgba);
+    if (lfb_tex_w != W || lfb_tex_h != H) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        lfb_tex_w = W; lfb_tex_h = H;
+    }
+    /* Persistent texture + glTexSubImage2D avoids per-frame 1.2 MB BO reallocation
+     * and allows Mesa Lima to promote lfb_tex to linear after LIMA_MAX_TILED_UPDATES. */
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, dw, dh, GL_RGBA, GL_UNSIGNED_BYTE, lfb_rgba);
     glUseProgram(lfb_prog);
-    glUniform1i(glGetUniformLocation(lfb_prog, "u_tex"), 0);
+    glUniform1i(lfb_tex_loc, 0);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
-    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    if (pipe_en && (fbi[SST_fbzMode >> 2] & 1u)) {
+        uint32_t lr = fbi[SST_clipLeftRight >> 2], lh = fbi[SST_clipLowYHighY >> 2];
+        int cl = (int)((lr >> 16) & 0x3ffu), cr = (int)(lr & 0x3ffu);
+        int ct = (int)((lh >> 16) & 0x3ffu), cb = (int)(lh & 0x3ffu);
+        if (cr > cl && cb > ct) apply_clip();
+        else glDisable(GL_SCISSOR_TEST);
+    } else {
+        glDisable(GL_SCISSOR_TEST);
+    }
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    float xL = 2.0f * x0 / W - 1.0f, xR = 2.0f * x1 / W - 1.0f;
-    float yT = 1.0f - 2.0f * y0 / H, yB = 1.0f - 2.0f * y1 / H;
-    if (origin_bottom()) { float t = yT; yT = -yB; yB = -t; }
+    float xL = 2.0f * (float)x0 / (float)W - 1.0f, xR = 2.0f * (float)x1 / (float)W - 1.0f;
+    float u0 = (float)x0 / (float)W, u1 = (float)x1 / (float)W;
+    float v0 = (float)y0 / (float)H, v1 = (float)y1 / (float)H;
+    float yLow, yHigh, vLow, vHigh;
+    if (yorig) {
+        /* lfbMode[13] == 1: bottom-left LFB origin (independent of fbzMode[17]) */
+        yLow  = 2.0f * (float)y0 / (float)H - 1.0f;
+        yHigh = 2.0f * (float)y1 / (float)H - 1.0f;
+        vLow  = v0;
+        vHigh = v1;
+    } else {
+        /* lfbMode[13] == 0: top-left LFB origin (independent of fbzMode[17]) */
+        yLow  = 1.0f - 2.0f * (float)y1 / (float)H;
+        yHigh = 1.0f - 2.0f * (float)y0 / (float)H;
+        vLow  = v1;
+        vHigh = v0;
+    }
     float q[] = {
-        xL, yB, 0, 1,
-        xR, yB, 1, 1,
-        xL, yT, 0, 0,
-        xR, yB, 1, 1,
-        xR, yT, 1, 0,
-        xL, yT, 0, 0
+        xL, yLow,  u0, vLow,
+        xR, yLow,  u1, vLow,
+        xL, yHigh, u0, vHigh,
+        xR, yLow,  u1, vLow,
+        xR, yHigh, u1, vHigh,
+        xL, yHigh, u0, vHigh
     };
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, lfb_vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof q, q, GL_STREAM_DRAW);
-    glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glDisableVertexAttribArray(2);
+    glDisableVertexAttribArray(3);
+    glDisableVertexAttribArray(4);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (void *)0);
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void *)8);
     glDrawArrays(GL_TRIANGLES, 0, 6);
-    cur_pi = NULL;
-    cur_tex_slot = -1;
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
     glEnableVertexAttribArray(2);
     glEnableVertexAttribArray(3);
     glEnableVertexAttribArray(4);
+    cur_pi = NULL;
+    cur_tex_slot = -1;
     lfb_dirty = 0;
     lfb_x0 = W; lfb_y0 = H; lfb_x1 = 0; lfb_y1 = 0;
 }
@@ -1944,11 +2143,37 @@ static void lfb_composite(void) {
 static void lfb_write(uint32_t off, uint32_t val) {
     if (batch_tris) flush_pending();
     uint32_t o = off - SST_LFB_BASE;
-    if (!lfb_direct && o + 4 <= VSHM_LFB_SIZE) dev_copy_to(lfb_mem + o, &val, 4);
     n_lfbw++;
+    if (o >= VSHM_LFB_SIZE) return;
+    if (!lfb_phys) lfb_phys = calloc(1, VSHM_LFB_SIZE);
+    uint32_t lm = fbi[SST_lfbMode >> 2];
+    uint32_t fmt = lm & 0xfu;
+    uint32_t wbuf = (lm >> 4) & 3u;
+    if ((o & 3u) == 0u) {
+        uint32_t wval = val;
+        if (lm & (1u << 12)) wval = __builtin_bswap32(wval);     /* byteSwizzleWrites */
+        if (lm & (1u << 11)) wval = (wval >> 16) | (wval << 16); /* wordSwapWrites */
+        if (o + 4u <= VSHM_LFB_SIZE) {
+            if (lfb_phys) memcpy(lfb_phys + o, &wval, 4);
+            if (!lfb_direct) dev_copy_to(lfb_mem + o, &val, 4);
+        }
+    } else if ((o & 3u) == 2u) {
+        /* 16-bit write at odd halfword (mmio_be == 4'b1100): pixel is in PCI lane [31:16] */
+        uint16_t raw16 = (uint16_t)(val >> 16);
+        uint16_t h = (lm & (1u << 12)) ? (uint16_t)((raw16 >> 8) | (raw16 << 8)) : raw16;
+        if (o + 2u <= VSHM_LFB_SIZE) {
+            if (lfb_phys) memcpy(lfb_phys + o, &h, 2);
+            if (!lfb_direct) lfb_shadow_store16(o, raw16);
+        }
+    } else {
+        uint8_t b = (uint8_t)(val >> ((o & 3u) * 8u));
+        if (lfb_phys) lfb_phys[o] = b;
+        if (!lfb_direct) dev_copy_to(lfb_mem + o, &b, 1);
+    }
     /* Skip compositing depth-only LFB writes (SST_LFB_ZZ, fmt == 15, e.g. 4 MB FBI probe)
-     * onto the color FBO; the direct PL mirror already holds the probe words for readback. */
-    if ((fbi[SST_lfbMode >> 2] & 0xfu) == 15u) return;
+     * or aux/depth-buffer target writes (writeBufSelect == 2) onto the color FBO; the
+     * direct PL mirror already holds the probe words for guest readback. */
+    if (fmt == 15u || wbuf == 2u) return;
     lfb_mark_dirty(off, o);
 }
 /* Phase 5G: SST-1 texture downloads are addressed by the swizzled download offset in the BAR,
@@ -1977,7 +2202,8 @@ static void tex_write(uint32_t off, uint32_t val) {
     if (L->lodsplit && (((int)lod & 1) != L->lododd)) return;
     if ((int)t >= L->lod_h[lod]) return;
 
-    uint32_t row_bytes = (uint32_t)L->lod_w[lod] << L->bpp_shift;
+    uint32_t row_stride = (uint32_t)L->lod_mem_w[lod] << L->bpp_shift;
+    uint32_t valid_row_bytes = (uint32_t)L->lod_w[lod] << L->bpp_shift;
     uint32_t col_bytes;
     if (L->bpp_shift == 1) {
         col_bytes = dl & 0x1fcu;
@@ -1986,11 +2212,11 @@ static void tex_write(uint32_t off, uint32_t val) {
     } else {
         col_bytes = (dl & 0x1f8u) >> 1;
     }
-    if (col_bytes >= row_bytes) return;
+    if (col_bytes >= valid_row_bytes) return;
 
-    uint32_t nbytes = row_bytes - col_bytes;
+    uint32_t nbytes = valid_row_bytes - col_bytes;
     if (nbytes > 4) nbytes = 4;
-    uint32_t dst = (L->lod_off[lod] + t * row_bytes + col_bytes) & (VSHM_TMU0_SIZE - 1);
+    uint32_t dst = (L->lod_off[lod] + t * row_stride + col_bytes) & (VSHM_TMU0_SIZE - 1);
 
     int changed = 0;
     if (nbytes == 4 && (dst & 3u) == 0) {
@@ -2077,19 +2303,22 @@ int main(int argc, char **argv) {
         printf("backend=phys addr=0x%llx iomem=reserved-ok\n", phys);
     } else { fprintf(stderr, "need --shm or --phys\n"); return 1; }
     hdr = (vshm_hdr_t *)(base + VSHM_HDR_OFF);
-    tmu_direct = (hdr->flags & 2) ? 1 : 0;
-    lfb_direct = (hdr->flags & 1) ? 1 : 0;
     if (hdr->magic != VSHM_MAGIC) {
         if (phys >= 0) { dev_zero32(base, VSHM_HDR_SIZE); vshm_init_header(hdr); }
         else { fprintf(stderr, "bad magic 0x%08x\n", hdr->magic); return 1; }
     }
+    tmu_direct = (hdr->flags & 2) ? 1 : 0;
+    lfb_direct = (hdr->flags & 1) ? 1 : 0;
     vshm_entry_t *ring = (vshm_entry_t *)(base + VSHM_RING_OFF);
     tmu_mem = base + VSHM_TMU0_OFF; lfb_mem = base + VSHM_LFB_OFF;
     tmu_phys = calloc(1, VSHM_TMU0_SIZE);
     if (!tmu_phys) { fprintf(stderr, "calloc tmu_phys failed\n"); return 1; }
+    lfb_phys = calloc(1, VSHM_LFB_SIZE);
+    if (!lfb_phys) { fprintf(stderr, "calloc lfb_phys failed\n"); return 1; }
     /* Phase 5N: delay DAEMON_ALIVE_FLAG until after GL init & shader pre-warm */
     if (hdr->fb_width) W = hdr->fb_width;
     if (hdr->fb_height) H = hdr->fb_height;
+    lfb_x0 = W; lfb_y0 = H; lfb_x1 = 0; lfb_y1 = 0;
     uint32_t n = hdr->ring_entries ? hdr->ring_entries : VSHM_RING_ENTRIES;
     printf("slice: ring_off=0x%x entries=%u tmu0_off=0x%x lfb_off=0x%x head=%u tail=%u fb=%dx%d\n", hdr->ring_off, n, hdr->tmu0_off, hdr->lfb_off, hdr->head, hdr->tail, W, H);
 
@@ -2149,6 +2378,7 @@ int main(int argc, char **argv) {
         hdr->tail = i + 1;
     }
     flush_pending();
+    lfb_composite();
     mgl_flush_batch();
     glFinish();
     clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -2197,6 +2427,7 @@ int main(int argc, char **argv) {
         uint32_t tail = hdr->tail;
         uint32_t idx = tail % n;
         uint32_t swaps_at_report = n_swap, consumed_live = consumed;
+        double lfb_front_idle_since = 0.0;
         struct timespec last, now;
         clock_gettime(CLOCK_MONOTONIC, &last);
         printf("live: following ring head=%u tail=%u voodoo_active=%u\n", hdr->head, tail, hdr->voodoo_active); fflush(stdout);
@@ -2207,6 +2438,8 @@ int main(int argc, char **argv) {
             if (!(fl & DAEMON_ALIVE_FLAG)) {
                 tail = hdr->tail;
                 idx = tail % n;
+                tmu_direct = (fl & 2u) ? 1 : 0;
+                lfb_direct = (fl & 1u) ? 1 : 0;
                 *flags_p = fl | DAEMON_ALIVE_FLAG;
                 __sync_synchronize();
                 printf("live: re-asserted DAEMON_ALIVE_FLAG (PL reset? head=%u tail=%u)\n", hdr->head, tail);
@@ -2215,12 +2448,41 @@ int main(int argc, char **argv) {
             uint32_t head = __atomic_load_n(&hdr->head, __ATOMIC_ACQUIRE);
             int32_t avail = (int32_t)(head - tail);
             if (avail <= 0) {
+                /* Direct front-buffer LFB writes (writeBufSelect == 0) without a swapbufferCMD:
+                 * once the ring has been idle for >= 16 ms after at least one swap, present them. */
+                if (lfb_dirty && n_swap > 0 && use_drm && hdr->voodoo_active &&
+                    (((fbi[SST_lfbMode >> 2] >> 4) & 3u) == 0u)) {
+                    double tnow = now_ms();
+                    if (lfb_front_idle_since == 0.0) {
+                        lfb_front_idle_since = tnow;
+                    } else if (tnow - lfb_front_idle_since >= 16.0) {
+                        flush_pending();
+                        lfb_composite();
+                        drm_scanout_blit(scan_tex, W, H);
+                        drm_scanout_present(0);
+                        drm_presented = 1;
+                        if (live_mode) live_visibility();
+                        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                        glViewport(0, 0, W, H);
+                        cur_pi = NULL;
+                        cur_tex_slot = -1;
+                        gl_state_valid = 0;
+                        glEnableVertexAttribArray(1);
+                        glEnableVertexAttribArray(2);
+                        glEnableVertexAttribArray(3);
+                        glEnableVertexAttribArray(4);
+                        lfb_front_idle_since = 0.0;
+                    }
+                } else {
+                    lfb_front_idle_since = 0.0;
+                }
                 if (live_mode) live_visibility();
                 hdr->cons_heartbeat++;
                 double ti0 = now_ms();
                 usleep(hdr->voodoo_active ? 50 : 200);
                 prof_idle_ms += (now_ms() - ti0);
             } else {
+                lfb_front_idle_since = 0.0;
                 if ((uint32_t)avail > prof_max_lag) prof_max_lag = (uint32_t)avail;
                 uint32_t lim = (uint32_t)avail > 65536u ? 65536u : (uint32_t)avail;
                 uint64_t chunk[256];
@@ -2267,6 +2529,7 @@ int main(int argc, char **argv) {
             }
         }
         flush_pending();
+        lfb_composite();
         glFinish();
         *(volatile uint32_t *)&hdr->flags &= ~DAEMON_ALIVE_FLAG;
         __sync_synchronize();
