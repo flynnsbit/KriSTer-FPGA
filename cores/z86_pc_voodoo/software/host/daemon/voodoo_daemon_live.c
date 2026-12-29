@@ -1730,17 +1730,42 @@ static void reg_write(uint32_t off, uint32_t val) {
          * Glide 2.x interleaves (start, dX, dY) triplets per parameter (R,G,B,Z,A,S,T,W)
          * for both integer (0x020..0x07c, reg 0x08..0x1f) and float (0x0a0..0x0fc, reg 0x28..0x3f).
          * Standard SST-1 layout groups by derivative: 8 starts, 8 dX, 8 dY. */
+        static const uint8_t alt_lut_lo[24] = {
+            0x08,0x10,0x18, 0x09,0x11,0x19, 0x0a,0x12,0x1a, 0x0b,0x13,0x1b,
+            0x0c,0x14,0x1c, 0x0d,0x15,0x1d, 0x0e,0x16,0x1e, 0x0f,0x17,0x1f
+        };
+        static const uint8_t alt_lut_hi[24] = {
+            0x28,0x30,0x38, 0x29,0x31,0x39, 0x2a,0x32,0x3a, 0x2b,0x33,0x3b,
+            0x2c,0x34,0x3c, 0x2d,0x35,0x3d, 0x2e,0x36,0x3e, 0x2f,0x37,0x3f
+        };
         if (reg >= 0x08u && reg <= 0x1fu) {
-            uint32_t k = reg - 0x08u;
-            reg = 0x08u + (k % 3u) * 8u + (k / 3u);
+            reg = alt_lut_lo[reg - 0x08u];
             n_alt_remap++;
         } else if (reg >= 0x28u && reg <= 0x3fu) {
-            uint32_t k = reg - 0x28u;
-            reg = 0x28u + (k % 3u) * 8u + (k / 3u);
+            reg = alt_lut_hi[reg - 0x28u];
             n_alt_remap++;
         }
     }
     uint32_t byteoff = reg << 2;
+    if (__builtin_expect(byteoff >= SST_fvertexAx && byteoff <= SST_fdWdY && byteoff != SST_ftriangleCMD && session_swaps > 0 && !lfb_sync_force, 1)) {
+        uint32_t fixed = byteoff - 0x80u;
+        float fv;
+        memcpy(&fv, &val, 4);
+        double dv = isfinite(fv) ? (double)fv : 0.0;
+        if (fixed >= SST_vertexAx && fixed <= SST_vertexCy && dv >= 524288.0 && dv < 1048576.0)
+            dv -= 786432.0;
+        uint32_t fr = fixed >> 2;
+        int is_tmu_i = (fixed >= SST_startS && fixed <= SST_startW) || (fixed >= SST_dSdX && fixed <= SST_dWdX) || (fixed >= SST_dSdY && fixed <= SST_dWdY);
+        if (is_tmu_i) {
+            if (chips & 2) { tmu_flt[fr] = dv; tmu_is_flt[fr] = 1; }
+            if ((fixed == SST_startW || fixed == SST_dWdX || fixed == SST_dWdY) && (chips & 1)) {
+                fbi_flt[fr] = dv; fbi_is_flt[fr] = 1;
+            }
+        } else if (chips & 1) {
+            fbi_flt[fr] = dv; fbi_is_flt[fr] = 1;
+        }
+        return;
+    }
     if (vp_reg(byteoff, val)) return;
     if (mgl_reg(byteoff, val)) return;
     if (byteoff >= 0x300) {
@@ -2244,7 +2269,7 @@ static void tex_write(uint32_t off, uint32_t val) {
     }
 }
 static void process_entry(const vshm_entry_t *e) {
-    if (live_mode) live_count(e);
+    if (__builtin_expect(live_mode && (verbose || live_log != NULL), 0)) live_count(e);
     uint32_t off = e->offset & 0xffffff;
     if (off < SST_LFB_BASE) reg_write(off, e->value);
     else if (off < SST_TEX_BASE) lfb_write(off, e->value);
@@ -2297,7 +2322,11 @@ int main(int argc, char **argv) {
     } else if (phys >= 0) {
         if (!iomem_reserved_ok()) { fprintf(stderr, "refusing /dev/mem: /proc/iomem lacks '40000000-5fffffff : reserved'\n"); return 1; }
         if ((uint64_t)phys < VSHM_PL_WINDOW_BASE || (uint64_t)phys + VSHM_SIZE - 1 > VSHM_PL_WINDOW_END) { fprintf(stderr, "phys slice outside reserved window\n"); return 1; }
-        int fd = open("/dev/mem", O_RDWR | O_SYNC); if (fd < 0) { perror("/dev/mem"); return 1; }
+        const char *ms = getenv("VOODOO_MEM_SYNC");
+        int mem_flags = (ms && ms[0] == '1') ? (O_RDWR | O_SYNC) : O_RDWR;
+        int fd = open("/dev/mem", mem_flags); if (fd < 0) { perror("/dev/mem"); return 1; }
+        printf("shm: /dev/mem phys=0x%llx mode=%s\n", (unsigned long long)phys, (mem_flags & O_SYNC) ? "O_SYNC(Device)" : "Normal-NC(WC)");
+        fflush(stdout);
         base = mmap(NULL, VSHM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)phys);
         if (base == MAP_FAILED) { perror("mmap /dev/mem"); return 1; }
         printf("backend=phys addr=0x%llx iomem=reserved-ok\n", phys);
@@ -2479,7 +2508,7 @@ int main(int argc, char **argv) {
                 if (live_mode) live_visibility();
                 hdr->cons_heartbeat++;
                 double ti0 = now_ms();
-                usleep(hdr->voodoo_active ? 50 : 200);
+                usleep(hdr->voodoo_active ? 15 : 200);
                 prof_idle_ms += (now_ms() - ti0);
             } else {
                 lfb_front_idle_since = 0.0;
@@ -2491,9 +2520,27 @@ int main(int argc, char **argv) {
                     uint32_t cnt = lim - b;
                     if (cnt > 256u) cnt = 256u;
                     double tr0 = now_ms();
-                    for (uint32_t k = 0; k < cnt; k++) {
-                        chunk[k] = *(const volatile uint64_t *)&ring[idx];
-                        if (++idx == n) idx = 0;
+                    uint32_t first = n - idx;
+                    uint32_t c1 = (first >= cnt) ? cnt : first;
+                    const volatile uint64_t *src = (const volatile uint64_t *)&ring[idx];
+                    uint32_t k = 0;
+                    for (; k + 4u <= c1; k += 4u) {
+                        uint64_t a0 = src[k], a1 = src[k+1u], a2 = src[k+2u], a3 = src[k+3u];
+                        chunk[k] = a0; chunk[k+1u] = a1; chunk[k+2u] = a2; chunk[k+3u] = a3;
+                    }
+                    for (; k < c1; k++) chunk[k] = src[k];
+                    idx += c1;
+                    if (idx == n) idx = 0;
+                    if (c1 < cnt) {
+                        uint32_t rem = cnt - c1;
+                        const volatile uint64_t *src2 = (const volatile uint64_t *)&ring[0];
+                        uint32_t j = 0;
+                        for (; j + 4u <= rem; j += 4u) {
+                            uint64_t a0 = src2[j], a1 = src2[j+1u], a2 = src2[j+2u], a3 = src2[j+3u];
+                            chunk[c1+j] = a0; chunk[c1+j+1u] = a1; chunk[c1+j+2u] = a2; chunk[c1+j+3u] = a3;
+                        }
+                        for (; j < rem; j++) chunk[c1+j] = src2[j];
+                        idx = rem;
                     }
                     double tr1 = now_ms();
                     prof_ring_rd_ms += (tr1 - tr0);
