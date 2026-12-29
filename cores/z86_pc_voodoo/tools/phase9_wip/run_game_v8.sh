@@ -175,7 +175,7 @@ $SSH "$KV" "PL0_REG='${PL0_REG}' CLOCK_HZ='${CLOCK_HZ}' LABEL='${LABEL}' AUDIO_W
   echo $! > z86.pid
   for i in $(seq 1 15); do grep -q "z86 released from reset" /tmp/v5n/z86_5q1.log 2>/dev/null && break; sleep 1; done
 
-  sleep 35
+  BWAIT=35; [ ${CLOCK_HZ:-99999000} -lt 90000000 ] && BWAIT=52; sleep $BWAIT
   printf "key esc\n" > /tmp/v5n/kbd.fifo
   sleep 3
   printf "key enter\n" > /tmp/v5n/kbd.fifo

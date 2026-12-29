@@ -2268,7 +2268,26 @@ static void tex_write(uint32_t off, uint32_t val) {
         tex_dirty = 1;
     }
 }
-static void process_entry(const vshm_entry_t *e) {
+static inline void ring_copy_u64(uint64_t *dst, const volatile uint64_t *src, uint32_t cnt) {
+    uint32_t k = 0;
+#if defined(__aarch64__)
+    if (cnt && (((uintptr_t)src) & 15u)) { dst[0] = src[0]; k = 1u; }
+    for (; k + 4u <= cnt; k += 4u) {
+        uint64_t a0, a1, a2, a3;
+        __asm__ volatile("ldp %0, %1, [%4]; ldp %2, %3, [%4, #16]"
+            : "=&r"(a0), "=&r"(a1), "=&r"(a2), "=&r"(a3)
+            : "r"(src + k) : "memory");
+        dst[k] = a0; dst[k+1u] = a1; dst[k+2u] = a2; dst[k+3u] = a3;
+    }
+    for (; k + 2u <= cnt; k += 2u) {
+        uint64_t a0, a1;
+        __asm__ volatile("ldp %0, %1, [%2]" : "=&r"(a0), "=&r"(a1) : "r"(src + k) : "memory");
+        dst[k] = a0; dst[k+1u] = a1;
+    }
+#endif
+    for (; k < cnt; k++) dst[k] = src[k];
+}
+static inline void process_entry(const vshm_entry_t *e) {
     if (__builtin_expect(live_mode && (verbose || live_log != NULL), 0)) live_count(e);
     uint32_t off = e->offset & 0xffffff;
     if (off < SST_LFB_BASE) reg_write(off, e->value);
@@ -2522,24 +2541,12 @@ int main(int argc, char **argv) {
                     double tr0 = now_ms();
                     uint32_t first = n - idx;
                     uint32_t c1 = (first >= cnt) ? cnt : first;
-                    const volatile uint64_t *src = (const volatile uint64_t *)&ring[idx];
-                    uint32_t k = 0;
-                    for (; k + 4u <= c1; k += 4u) {
-                        uint64_t a0 = src[k], a1 = src[k+1u], a2 = src[k+2u], a3 = src[k+3u];
-                        chunk[k] = a0; chunk[k+1u] = a1; chunk[k+2u] = a2; chunk[k+3u] = a3;
-                    }
-                    for (; k < c1; k++) chunk[k] = src[k];
+                    ring_copy_u64(chunk, (const volatile uint64_t *)&ring[idx], c1);
                     idx += c1;
                     if (idx == n) idx = 0;
                     if (c1 < cnt) {
                         uint32_t rem = cnt - c1;
-                        const volatile uint64_t *src2 = (const volatile uint64_t *)&ring[0];
-                        uint32_t j = 0;
-                        for (; j + 4u <= rem; j += 4u) {
-                            uint64_t a0 = src2[j], a1 = src2[j+1u], a2 = src2[j+2u], a3 = src2[j+3u];
-                            chunk[c1+j] = a0; chunk[c1+j+1u] = a1; chunk[c1+j+2u] = a2; chunk[c1+j+3u] = a3;
-                        }
-                        for (; j < rem; j++) chunk[c1+j] = src2[j];
+                        ring_copy_u64(chunk + c1, (const volatile uint64_t *)&ring[0], rem);
                         idx = rem;
                     }
                     double tr1 = now_ms();
