@@ -1721,7 +1721,7 @@ static int vp_reg(uint32_t byteoff, uint32_t val) {
 
 #include "mgl_backend.inc"
 
-static void reg_write(uint32_t off, uint32_t val) {
+static inline void reg_write(uint32_t off, uint32_t val) {
     uint32_t reg = (off >> 2) & 0xff;
     uint32_t chips = (off >> 10) & 0xf;
     if (chips == 0) chips = 0xf;
@@ -1748,22 +1748,17 @@ static void reg_write(uint32_t off, uint32_t val) {
     }
     uint32_t byteoff = reg << 2;
     if (__builtin_expect(byteoff >= SST_fvertexAx && byteoff <= SST_fdWdY && byteoff != SST_ftriangleCMD && session_swaps > 0 && !lfb_sync_force, 1)) {
-        uint32_t fixed = byteoff - 0x80u;
-        float fv;
-        memcpy(&fv, &val, 4);
-        double dv = isfinite(fv) ? (double)fv : 0.0;
-        if (fixed >= SST_vertexAx && fixed <= SST_vertexCy && dv >= 524288.0 && dv < 1048576.0)
-            dv -= 786432.0;
-        uint32_t fr = fixed >> 2;
-        int is_tmu_i = (fixed >= SST_startS && fixed <= SST_startW) || (fixed >= SST_dSdX && fixed <= SST_dWdX) || (fixed >= SST_dSdY && fixed <= SST_dWdY);
-        if (is_tmu_i) {
-            if (chips & 2) { tmu_flt[fr] = dv; tmu_is_flt[fr] = 1; }
-            if ((fixed == SST_startW || fixed == SST_dWdX || fixed == SST_dWdY) && (chips & 1)) {
-                fbi_flt[fr] = dv; fbi_is_flt[fr] = 1;
-            }
-        } else if (chips & 1) {
-            fbi_flt[fr] = dv; fbi_is_flt[fr] = 1;
-        }
+        /* bit0=vtx(0x02..0x07), bit1=tmu(0x0d..0x0f,0x15..0x17,0x1d..0x1f), bit2=fbi(all non-tmu + W) */
+        static const uint8_t flt_flags[32] = {
+            0,0, 5,5,5,5,5,5, 4,4,4,4,4, 2,2,6, 4,4,4,4,4, 2,2,6, 4,4,4,4,4, 2,2,6
+        };
+        uint32_t fr = (byteoff - 0x80u) >> 2;
+        uint8_t fl = flt_flags[fr];
+        float fv; memcpy(&fv, &val, 4);
+        double dv = ((val & 0x7f800000u) != 0x7f800000u) ? (double)fv : 0.0;
+        if ((fl & 1u) && dv >= 524288.0 && dv < 1048576.0) dv -= 786432.0;
+        if ((fl & 2u) && (chips & 2u)) { tmu_flt[fr] = dv; tmu_is_flt[fr] = 1; }
+        if ((fl & 4u) && (chips & 1u)) { fbi_flt[fr] = dv; fbi_is_flt[fr] = 1; }
         return;
     }
     if (vp_reg(byteoff, val)) return;
@@ -2206,7 +2201,7 @@ static void lfb_write(uint32_t off, uint32_t val) {
  * The PL mirror stores downloads at the raw BAR offset (no texBaseAddr), which is only correct
  * while texBaseAddr == 0. Glide's tmuMemSize() sense() writes texel 0 with texBaseAddr = 2 MB,
  * 1 MB and 0, so the daemon rebuilds the physical TMU image from the ring entries itself. */
-static void tex_write(uint32_t off, uint32_t val) {
+static inline void tex_write(uint32_t off, uint32_t val) {
     if (batch_tris && ((fbi[SST_fbzColorPath >> 2] >> 27) & 1)) flush_pending();
     uint32_t tmunum = (off >> 21) & 3;
     n_texw++;
@@ -2533,11 +2528,11 @@ int main(int argc, char **argv) {
                 lfb_front_idle_since = 0.0;
                 if ((uint32_t)avail > prof_max_lag) prof_max_lag = (uint32_t)avail;
                 uint32_t lim = (uint32_t)avail > 65536u ? 65536u : (uint32_t)avail;
-                uint64_t chunk[256];
+                uint64_t chunk[1024];
                 uint32_t b = 0;
                 while (b < lim) {
                     uint32_t cnt = lim - b;
-                    if (cnt > 256u) cnt = 256u;
+                    if (cnt > 1024u) cnt = 1024u;
                     double tr0 = now_ms();
                     uint32_t first = n - idx;
                     uint32_t c1 = (first >= cnt) ? cnt : first;

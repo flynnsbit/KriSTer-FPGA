@@ -1,0 +1,790 @@
+PL0_REF_CTRL 0x01011300 -> 0x01011300 (div0=19 div1=1) for 78946579 Hz
+audio_clk_wiz dynamic node not present; leaving audio clock dividers unchanged
+audio_clk_wiz dynamic node not present; leaving audio clock dividers unchanged
+PL clock: 78.947 MHz (78946579 Hz)
+IDE0: /dev/nbd0 (8704 MiB)
+IDE1: ATAPI CD-ROM (empty tray, 0 sectors, 0 tracks, server=192.168.1.13:10810, cdda=PL-FIFO@48kHz)
+keyboard: /dev/input/event1
+staged 32768-byte VGA and 65536-byte system ROM in 256 MiB at 0x40000000
+CMA: guest 0+0x8000000, packed VGA 0xf800000+0x800000
+z86 released from reset; 128 MiB RAM; audio 1x; headless
+Press Ctrl+Alt+Esc to stop z86 and return to the Linux console.
+IDE0 management service ready
+boot=3 bios=0 first=0 post=00 cpu=f000:0000fff0 requests=1203 reads=2884 stalls=78409 errors=0 fdd=0 ide0=6 ide1=6 ps2=00000003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=0 outstanding_hwm=0
+boot=5 bios=1 first=0 post=00 cpu=f000:000005ef requests=163852 reads=393396 stalls=3702260 errors=0 fdd=0 ide0=0 ide1=0 ps2=00000003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=0 outstanding_hwm=0
+pmu: dcyc=9208 dret=1762 ipc=0.191 upc=0.471 drec=10 l2_hits=44 l2_miss=97637 l2_hit=0.0%
+boot=5 bios=1 first=0 post=00 cpu=f000:00000556 requests=163852 reads=393440 stalls=3947952 errors=0 fdd=0 ide0=0 ide1=0 ps2=00000003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=0 outstanding_hwm=0
+pmu: dcyc=245692 dret=59591 ipc=0.243 upc=0.501 drec=8 l2_hits=32 l2_miss=11 l2_hit=74.4%
+boot=5 bios=1 first=0 post=00 cpu=f000:00000c70 requests=163852 reads=393440 stalls=3959908 errors=0 fdd=0 ide0=0 ide1=0 ps2=00000003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=0 outstanding_hwm=0
+pmu: dcyc=11958 dret=2907 ipc=0.243 upc=0.501 drec=0 l2_hits=0 l2_miss=0 l2_hit=0.0%
+boot=5 bios=1 first=0 post=77 cpu=f000:00008bda requests=163852 reads=393480 stalls=5020796 errors=0 fdd=0 ide0=0 ide1=0 ps2=00000003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=0 outstanding_hwm=0
+pmu: dcyc=1060890 dret=258346 ipc=0.244 upc=0.500 drec=6 l2_hits=20 l2_miss=9 l2_hit=69.0%
+boot=5 bios=1 first=0 post=77 cpu=8d92:000043ac requests=163872 reads=420121 stalls=83880588 errors=0 fdd=0 ide0=0 ide1=0 ps2=00000003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=70 outstanding_hwm=0
+pmu: dcyc=78909683 dret=10587446 ipc=0.134 upc=0.307 drec=159048 l2_hits=60781 l2_miss=6660 l2_hit=90.1%
+boot=5 bios=1 first=0 post=77 cpu=8d92:0000431c requests=163872 reads=420121 stalls=162827010 errors=0 fdd=0 ide0=0 ide1=0 ps2=00000003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=140 outstanding_hwm=0
+pmu: dcyc=78946424 dret=8835487 ipc=0.112 upc=0.365 drec=711855 l2_hits=8 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=77 cpu=0070:00000438 requests=163872 reads=420121 stalls=241773379 errors=0 fdd=0 ide0=0 ide1=0 ps2=00000003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=210 outstanding_hwm=0
+pmu: dcyc=78946365 dret=8809559 ipc=0.112 upc=0.364 drec=719961 l2_hits=1 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000053c requests=163872 reads=424065 stalls=251660941 errors=0 fdd=0 ide0=0 ide1=0 ps2=00000003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=219 outstanding_hwm=0
+pmu: dcyc=9887562 dret=2432382 ipc=0.246 upc=0.482 drec=39459 l2_hits=30682 l2_miss=986 l2_hit=96.9%
+boot=5 bios=1 first=0 post=21 cpu=27e5:0000003a requests=163876 reads=426458 stalls=330149882 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=289 outstanding_hwm=0
+pmu: dcyc=78928996 dret=15233000 ipc=0.193 upc=0.437 drec=248888 l2_hits=194420 l2_miss=598 l2_hit=99.7%
+boot=5 bios=1 first=0 post=21 cpu=0070:00000438 requests=163876 reads=426730 stalls=409090117 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=359 outstanding_hwm=0
+pmu: dcyc=78940237 dret=6301221 ipc=0.080 upc=0.463 drec=287273 l2_hits=7944 l2_miss=68 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0070:0000e82e requests=163876 reads=426730 stalls=488036514 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=430 outstanding_hwm=0
+pmu: dcyc=78946395 dret=6706259 ipc=0.085 upc=0.353 drec=269370 l2_hits=62 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000e858 requests=163876 reads=426730 stalls=566991053 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=500 outstanding_hwm=0
+pmu: dcyc=78954543 dret=6706965 ipc=0.085 upc=0.353 drec=269396 l2_hits=63 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:000006c6 requests=163876 reads=426730 stalls=645934896 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=570 outstanding_hwm=0
+pmu: dcyc=78943843 dret=6705995 ipc=0.085 upc=0.353 drec=269378 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000043d requests=163876 reads=426730 stalls=724878272 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=640 outstanding_hwm=0
+pmu: dcyc=78943376 dret=6706032 ipc=0.085 upc=0.353 drec=269361 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:0000008e requests=163876 reads=426730 stalls=803828253 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=710 outstanding_hwm=0
+pmu: dcyc=78949977 dret=6706557 ipc=0.085 upc=0.353 drec=269388 l2_hits=62 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:00000a3b requests=163876 reads=426730 stalls=882769463 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=780 outstanding_hwm=0
+pmu: dcyc=78941214 dret=6705813 ipc=0.085 upc=0.353 drec=269357 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=26a2:000006e2 requests=163876 reads=426730 stalls=961717468 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=850 outstanding_hwm=0
+pmu: dcyc=78948001 dret=6706392 ipc=0.085 upc=0.353 drec=269386 l2_hits=63 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:000004fb requests=163876 reads=426730 stalls=1040670411 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=920 outstanding_hwm=0
+pmu: dcyc=78952945 dret=6706544 ipc=0.085 upc=0.353 drec=269369 l2_hits=54 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000958 requests=163876 reads=426730 stalls=1119610010 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=990 outstanding_hwm=0
+pmu: dcyc=78939601 dret=6705704 ipc=0.085 upc=0.353 drec=269350 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000b77 requests=163876 reads=426730 stalls=1198556501 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1060 outstanding_hwm=0
+pmu: dcyc=78946489 dret=6706275 ipc=0.085 upc=0.353 drec=269380 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000b65 requests=163876 reads=426730 stalls=1277502810 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1130 outstanding_hwm=0
+pmu: dcyc=78946309 dret=6706256 ipc=0.085 upc=0.353 drec=269376 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000e82f requests=163876 reads=426730 stalls=1356455366 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1200 outstanding_hwm=0
+pmu: dcyc=78952556 dret=6706754 ipc=0.085 upc=0.353 drec=269386 l2_hits=63 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:00004601 requests=163876 reads=426730 stalls=1435396266 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1271 outstanding_hwm=0
+pmu: dcyc=78940900 dret=6705778 ipc=0.085 upc=0.353 drec=269355 l2_hits=62 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:000044f3 requests=163876 reads=426730 stalls=1514342570 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1341 outstanding_hwm=0
+pmu: dcyc=78946302 dret=6706263 ipc=0.085 upc=0.353 drec=269374 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000b64 requests=163876 reads=426730 stalls=1593290472 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1411 outstanding_hwm=0
+pmu: dcyc=78947902 dret=6706440 ipc=0.085 upc=0.353 drec=269374 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:000044fb requests=163876 reads=426730 stalls=1672235314 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1481 outstanding_hwm=0
+pmu: dcyc=78944842 dret=6706092 ipc=0.085 upc=0.353 drec=269371 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000e838 requests=163876 reads=426730 stalls=1751183452 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1551 outstanding_hwm=0
+pmu: dcyc=78948138 dret=6706394 ipc=0.085 upc=0.353 drec=269377 l2_hits=63 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:0000080c requests=163876 reads=426730 stalls=1830135038 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1621 outstanding_hwm=0
+pmu: dcyc=78951588 dret=6706742 ipc=0.085 upc=0.353 drec=269393 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=26ac:00000b37 requests=163876 reads=426730 stalls=1909075796 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1691 outstanding_hwm=0
+pmu: dcyc=78940756 dret=6705779 ipc=0.085 upc=0.353 drec=269360 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:0000083a requests=163876 reads=426730 stalls=1988023505 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1761 outstanding_hwm=0
+pmu: dcyc=78947713 dret=6706376 ipc=0.085 upc=0.353 drec=269382 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000b63 requests=163876 reads=426730 stalls=2066976254 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1831 outstanding_hwm=0
+pmu: dcyc=78952745 dret=6706796 ipc=0.085 upc=0.353 drec=269409 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1268:0000668d requests=163876 reads=426730 stalls=2145916047 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1901 outstanding_hwm=0
+pmu: dcyc=78939795 dret=6705684 ipc=0.085 upc=0.353 drec=269344 l2_hits=63 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=26a2:00000091 requests=163876 reads=426730 stalls=2224861776 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=1971 outstanding_hwm=0
+pmu: dcyc=78945731 dret=6706231 ipc=0.085 upc=0.353 drec=269380 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000b79 requests=163876 reads=426730 stalls=2303808678 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2042 outstanding_hwm=0
+pmu: dcyc=78946898 dret=6706285 ipc=0.085 upc=0.353 drec=269383 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=26a2:0000008d requests=163876 reads=426730 stalls=2382761760 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2112 outstanding_hwm=0
+pmu: dcyc=78953086 dret=6706844 ipc=0.085 upc=0.353 drec=269389 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000b76 requests=163876 reads=426730 stalls=2461702397 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2182 outstanding_hwm=0
+pmu: dcyc=78940637 dret=6705737 ipc=0.085 upc=0.353 drec=269367 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=26ac:00000872 requests=163876 reads=426730 stalls=2540654190 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2252 outstanding_hwm=0
+pmu: dcyc=78951789 dret=6706704 ipc=0.085 upc=0.353 drec=269395 l2_hits=63 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:00000a38 requests=163876 reads=426730 stalls=2619595632 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2322 outstanding_hwm=0
+pmu: dcyc=78941446 dret=6705862 ipc=0.085 upc=0.353 drec=269354 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:00000a29 requests=163876 reads=426730 stalls=2698541815 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2392 outstanding_hwm=0
+pmu: dcyc=78946183 dret=6706252 ipc=0.085 upc=0.353 drec=269373 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000b79 requests=163876 reads=426730 stalls=2777488783 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2462 outstanding_hwm=0
+pmu: dcyc=78946966 dret=6706332 ipc=0.085 upc=0.353 drec=269376 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000b79 requests=163876 reads=426730 stalls=2856437199 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2532 outstanding_hwm=0
+pmu: dcyc=78948416 dret=6706378 ipc=0.085 upc=0.353 drec=269391 l2_hits=59 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000e831 requests=163876 reads=426730 stalls=2935382130 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2602 outstanding_hwm=0
+pmu: dcyc=78944929 dret=6705866 ipc=0.085 upc=0.353 drec=269334 l2_hits=58 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=26a2:00000085 requests=163876 reads=426730 stalls=3014333233 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2672 outstanding_hwm=0
+pmu: dcyc=78951105 dret=6706712 ipc=0.085 upc=0.353 drec=269387 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:00000a36 requests=163876 reads=426730 stalls=3093278745 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2742 outstanding_hwm=0
+pmu: dcyc=78945512 dret=6706175 ipc=0.085 upc=0.353 drec=269387 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1268:00006571 requests=163876 reads=426730 stalls=3172222237 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2812 outstanding_hwm=0
+pmu: dcyc=78943492 dret=6706012 ipc=0.085 upc=0.353 drec=269362 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1268:00000b37 requests=163876 reads=426730 stalls=3251169293 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2883 outstanding_hwm=0
+pmu: dcyc=78947056 dret=6706276 ipc=0.085 upc=0.353 drec=269380 l2_hits=63 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:00000a2d requests=163876 reads=426730 stalls=3330113867 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=2953 outstanding_hwm=0
+pmu: dcyc=78944572 dret=6706132 ipc=0.085 upc=0.353 drec=269369 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=26a2:00000091 requests=163876 reads=426730 stalls=3409060158 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3023 outstanding_hwm=0
+pmu: dcyc=78946295 dret=6706299 ipc=0.085 upc=0.353 drec=269365 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000e858 requests=163876 reads=426730 stalls=3488009164 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3093 outstanding_hwm=0
+pmu: dcyc=78949004 dret=6706465 ipc=0.085 upc=0.353 drec=269396 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000b72 requests=163876 reads=426730 stalls=3566954154 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3163 outstanding_hwm=0
+pmu: dcyc=78944992 dret=6706146 ipc=0.085 upc=0.353 drec=269361 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:000009e1 requests=163876 reads=426730 stalls=3645900333 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3233 outstanding_hwm=0
+pmu: dcyc=78946177 dret=6706229 ipc=0.085 upc=0.353 drec=269376 l2_hits=63 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=26a2:0000005e requests=163876 reads=426730 stalls=3724851195 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3303 outstanding_hwm=0
+pmu: dcyc=78950864 dret=6706638 ipc=0.085 upc=0.353 drec=269394 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:00000551 requests=163876 reads=426730 stalls=3803798284 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3373 outstanding_hwm=0
+pmu: dcyc=78947085 dret=6706309 ipc=0.085 upc=0.353 drec=269372 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0d52:00000b66 requests=163876 reads=426730 stalls=3882740874 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3443 outstanding_hwm=0
+pmu: dcyc=78942590 dret=6705946 ipc=0.085 upc=0.353 drec=269376 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=26a2:00000091 requests=163876 reads=426730 stalls=3961687273 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3513 outstanding_hwm=0
+pmu: dcyc=78946401 dret=6706258 ipc=0.085 upc=0.353 drec=269375 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:0000094c requests=163876 reads=426730 stalls=4040639838 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3583 outstanding_hwm=0
+pmu: dcyc=78952563 dret=6706735 ipc=0.085 upc=0.353 drec=269401 l2_hits=63 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000e858 requests=163876 reads=426730 stalls=4119584098 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3654 outstanding_hwm=0
+pmu: dcyc=78944260 dret=6706124 ipc=0.085 upc=0.353 drec=269365 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1eb8:000004fb requests=163876 reads=426738 stalls=4198527219 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3724 outstanding_hwm=0
+pmu: dcyc=78943125 dret=6705100 ipc=0.085 upc=0.353 drec=272096 l2_hits=714 l2_miss=2 l2_hit=99.7%
+boot=5 bios=1 first=0 post=21 cpu=26ac:00000872 requests=163876 reads=426746 stalls=4277473803 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3794 outstanding_hwm=0
+pmu: dcyc=78946582 dret=6622138 ipc=0.084 upc=0.352 drec=282705 l2_hits=135 l2_miss=2 l2_hit=98.5%
+boot=5 bios=1 first=0 post=21 cpu=26a2:00000091 requests=163876 reads=426746 stalls=61453018 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3864 outstanding_hwm=0
+pmu: dcyc=78946511 dret=6622170 ipc=0.084 upc=0.352 drec=282684 l2_hits=55 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1e8c:00000020 requests=163876 reads=426746 stalls=140404523 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=3934 outstanding_hwm=0
+pmu: dcyc=78951505 dret=7431901 ipc=0.094 upc=0.328 drec=228839 l2_hits=469 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1e8c:00000019 requests=163876 reads=426746 stalls=219346630 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4004 outstanding_hwm=0
+pmu: dcyc=78942105 dret=10767077 ipc=0.136 upc=0.228 drec=1654 l2_hits=60 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=1e8c:00000019 requests=163876 reads=426746 stalls=298294460 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4074 outstanding_hwm=0
+pmu: dcyc=78947830 dret=10771214 ipc=0.136 upc=0.228 drec=1564 l2_hits=58 l2_miss=0 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=ff33:00005a10 requests=163876 reads=426774 stalls=377196888 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4144 outstanding_hwm=0
+pmu: dcyc=78948781 dret=10507714 ipc=0.133 upc=0.258 drec=147832 l2_hits=24658 l2_miss=7 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=0070:00000447 requests=163876 reads=426778 stalls=456145364 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4214 outstanding_hwm=0
+pmu: dcyc=78948478 dret=7635333 ipc=0.097 upc=0.344 drec=781894 l2_hits=21764 l2_miss=1 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:000014c1 requests=163876 reads=426782 stalls=535088993 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4284 outstanding_hwm=0
+pmu: dcyc=78943625 dret=8907884 ipc=0.113 upc=0.360 drec=733118 l2_hits=41090 l2_miss=1 l2_hit=100.0%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000143e requests=163876 reads=483666 stalls=614031484 errors=0 fdd=0 ide0=4 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4354 outstanding_hwm=0
+pmu: dcyc=78942478 dret=16018577 ipc=0.203 upc=0.473 drec=294834 l2_hits=200777 l2_miss=14221 l2_hit=93.4%
+boot=5 bios=1 first=0 post=21 cpu=0080:00002fc0 requests=163876 reads=673610 stalls=692979876 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4424 outstanding_hwm=0
+pmu: dcyc=78948407 dret=13642513 ipc=0.173 upc=0.500 drec=242551 l2_hits=93419 l2_miss=47486 l2_hit=66.3%
+boot=5 bios=1 first=0 post=21 cpu=c000:0000066d requests=171122 reads=687639 stalls=771931234 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4495 outstanding_hwm=0
+pmu: dcyc=78951358 dret=8732548 ipc=0.111 upc=0.483 drec=300182 l2_hits=62016 l2_miss=3507 l2_hit=94.6%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000011a requests=357646 reads=715364 stalls=850874663 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4556 outstanding_hwm=0
+pmu: dcyc=78944523 dret=20571467 ipc=0.261 upc=0.465 drec=93762 l2_hits=485200 l2_miss=6931 l2_hit=98.6%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c83ec requests=567448 reads=776344 stalls=929821817 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4616 outstanding_hwm=0
+pmu: dcyc=78947835 dret=25028133 ipc=0.317 upc=0.560 drec=167970 l2_hits=643319 l2_miss=15245 l2_hit=97.7%
+boot=5 bios=1 first=0 post=21 cpu=1684:0000282f requests=1564378 reads=795396 stalls=1008758799 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4676 outstanding_hwm=0
+pmu: dcyc=78941487 dret=22036447 ipc=0.279 upc=0.527 drec=340079 l2_hits=729911 l2_miss=4763 l2_hit=99.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f3e requests=2385442 reads=815940 stalls=1087701253 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4736 outstanding_hwm=0
+pmu: dcyc=78945867 dret=23669056 ipc=0.300 upc=0.543 drec=405088 l2_hits=693081 l2_miss=5136 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f60 requests=3142444 reads=836680 stalls=1166646597 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4796 outstanding_hwm=0
+pmu: dcyc=78948527 dret=24297017 ipc=0.308 upc=0.548 drec=433089 l2_hits=678025 l2_miss=5185 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f48 requests=3838642 reads=858160 stalls=1245588607 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4856 outstanding_hwm=0
+pmu: dcyc=78945129 dret=24857858 ipc=0.315 upc=0.552 drec=452774 l2_hits=668864 l2_miss=5370 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f40c requests=4474042 reads=880720 stalls=1324532930 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4916 outstanding_hwm=0
+pmu: dcyc=78947123 dret=25486886 ipc=0.323 upc=0.559 drec=479964 l2_hits=653014 l2_miss=5640 l2_hit=99.1%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f2cf requests=5048642 reads=904364 stalls=1403477561 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=4976 outstanding_hwm=0
+pmu: dcyc=78947053 dret=26053160 ipc=0.330 upc=0.564 drec=497561 l2_hits=639945 l2_miss=5911 l2_hit=99.1%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f4a5 requests=5623248 reads=925800 stalls=1482426103 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5036 outstanding_hwm=0
+pmu: dcyc=78951128 dret=26101011 ipc=0.331 upc=0.564 drec=489029 l2_hits=642519 l2_miss=5359 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f494 requests=6129406 reads=947292 stalls=1561366008 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5096 outstanding_hwm=0
+pmu: dcyc=78941926 dret=26862150 ipc=0.340 upc=0.571 drec=530336 l2_hits=626635 l2_miss=5373 l2_hit=99.1%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f377 requests=6590044 reads=968500 stalls=1640311811 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5156 outstanding_hwm=0
+pmu: dcyc=78947473 dret=27134510 ipc=0.344 upc=0.574 drec=531919 l2_hits=617963 l2_miss=5302 l2_hit=99.1%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f5cb requests=7043042 reads=988848 stalls=1719255839 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5216 outstanding_hwm=0
+pmu: dcyc=78945836 dret=27318897 ipc=0.346 upc=0.575 drec=539729 l2_hits=613975 l2_miss=5087 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f30b requests=7496042 reads=1008396 stalls=1798199231 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5276 outstanding_hwm=0
+pmu: dcyc=78945151 dret=27327041 ipc=0.346 upc=0.575 drec=537484 l2_hits=618751 l2_miss=4887 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000151a requests=7949048 reads=1030844 stalls=1877149067 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5336 outstanding_hwm=0
+pmu: dcyc=78951835 dret=27392895 ipc=0.347 upc=0.576 drec=536562 l2_hits=616460 l2_miss=5612 l2_hit=99.1%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f5e requests=8341242 reads=1052028 stalls=1956089103 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5396 outstanding_hwm=0
+pmu: dcyc=78941333 dret=27815555 ipc=0.352 upc=0.580 drec=560753 l2_hits=600095 l2_miss=5296 l2_hit=99.1%
+boot=5 bios=1 first=0 post=21 cpu=0150:001caf37 requests=8733442 reads=1073408 stalls=2035034494 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5455 outstanding_hwm=0
+pmu: dcyc=78946840 dret=27889509 ipc=0.353 upc=0.581 drec=566796 l2_hits=607280 l2_miss=5345 l2_hit=99.1%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f48 requests=9186446 reads=1097972 stalls=2113983893 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5515 outstanding_hwm=0
+pmu: dcyc=78951158 dret=27179477 ipc=0.344 upc=0.574 drec=535201 l2_hits=615925 l2_miss=6141 l2_hit=99.0%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f56 requests=9578642 reads=1119612 stalls=2192925034 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5575 outstanding_hwm=0
+pmu: dcyc=78942557 dret=27845332 ipc=0.353 upc=0.581 drec=567457 l2_hits=600835 l2_miss=5410 l2_hit=99.1%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f45 requests=9970848 reads=1143556 stalls=2271874757 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5635 outstanding_hwm=0
+pmu: dcyc=78951229 dret=27921339 ipc=0.354 upc=0.581 drec=559603 l2_hits=599508 l2_miss=5986 l2_hit=99.0%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f56 requests=10363046 reads=1166712 stalls=2350819374 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5695 outstanding_hwm=0
+pmu: dcyc=78946013 dret=27910542 ipc=0.354 upc=0.581 drec=560282 l2_hits=603263 l2_miss=5789 l2_hit=99.0%
+boot=5 bios=1 first=0 post=21 cpu=0150:001cafc2 requests=10755244 reads=1188228 stalls=2429761938 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5755 outstanding_hwm=0
+pmu: dcyc=78943935 dret=28004272 ipc=0.355 upc=0.583 drec=554785 l2_hits=616589 l2_miss=5379 l2_hit=99.1%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8524 requests=11175343 reads=1208764 stalls=2508705543 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5815 outstanding_hwm=0
+pmu: dcyc=78945251 dret=27736273 ipc=0.351 upc=0.579 drec=544264 l2_hits=608423 l2_miss=5134 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f53 requests=11600442 reads=1228780 stalls=2587649650 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5875 outstanding_hwm=0
+pmu: dcyc=78945890 dret=27241619 ipc=0.345 upc=0.576 drec=563533 l2_hits=609969 l2_miss=5004 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c84d1 requests=11993930 reads=1247140 stalls=2666595484 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5935 outstanding_hwm=0
+pmu: dcyc=78947515 dret=27630103 ipc=0.350 upc=0.580 drec=593009 l2_hits=610938 l2_miss=4590 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f46 requests=12445650 reads=1267984 stalls=2745546140 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=5995 outstanding_hwm=0
+pmu: dcyc=78952482 dret=26868529 ipc=0.340 upc=0.573 drec=562408 l2_hits=617127 l2_miss=5211 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f3e requests=12837850 reads=1286456 stalls=2824491423 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6055 outstanding_hwm=0
+pmu: dcyc=78946855 dret=27549095 ipc=0.349 upc=0.578 drec=596239 l2_hits=602955 l2_miss=4618 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f60 requests=13230042 reads=1303884 stalls=2903429371 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6115 outstanding_hwm=0
+pmu: dcyc=78939499 dret=27580610 ipc=0.349 upc=0.579 drec=589938 l2_hits=605413 l2_miss=4357 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f52 requests=13622242 reads=1321828 stalls=2982374207 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6175 outstanding_hwm=0
+pmu: dcyc=78946237 dret=27600440 ipc=0.350 upc=0.579 drec=587659 l2_hits=609224 l2_miss=4486 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f42c requests=14014444 reads=1339144 stalls=3061321376 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6235 outstanding_hwm=0
+pmu: dcyc=78948495 dret=27663780 ipc=0.350 upc=0.580 drec=581384 l2_hits=608987 l2_miss=4329 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f3f3 requests=14354354 reads=1353752 stalls=3140270500 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6295 outstanding_hwm=0
+pmu: dcyc=78950262 dret=28272898 ipc=0.358 upc=0.586 drec=613682 l2_hits=595100 l2_miss=3652 l2_hit=99.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f443 requests=14738046 reads=1370488 stalls=3219214357 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6355 outstanding_hwm=0
+pmu: dcyc=78945404 dret=27572469 ipc=0.349 upc=0.579 drec=597659 l2_hits=597423 l2_miss=4184 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f41a requests=15130242 reads=1388988 stalls=3298156219 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6414 outstanding_hwm=0
+pmu: dcyc=78943409 dret=27675991 ipc=0.351 upc=0.580 drec=579295 l2_hits=618131 l2_miss=4625 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f3a0 requests=15512268 reads=1406676 stalls=3377100487 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6474 outstanding_hwm=0
+pmu: dcyc=78945567 dret=27858772 ipc=0.353 upc=0.581 drec=591399 l2_hits=613147 l2_miss=4422 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f5bc requests=15853846 reads=1423536 stalls=3456050095 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6534 outstanding_hwm=0
+pmu: dcyc=78950841 dret=28000196 ipc=0.355 upc=0.583 drec=597285 l2_hits=590597 l2_miss=4215 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000011e requests=16246042 reads=1441228 stalls=3534991268 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6594 outstanding_hwm=0
+pmu: dcyc=78942573 dret=27792968 ipc=0.352 upc=0.581 drec=581533 l2_hits=613911 l2_miss=4423 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=f000:00001507 requests=16638246 reads=1461640 stalls=3613940634 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6654 outstanding_hwm=0
+pmu: dcyc=78950878 dret=27570927 ipc=0.349 upc=0.578 drec=576995 l2_hits=611971 l2_miss=5103 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f48 requests=17030442 reads=1479856 stalls=3692881779 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6714 outstanding_hwm=0
+pmu: dcyc=78942707 dret=27611946 ipc=0.350 upc=0.579 drec=586302 l2_hits=608485 l2_miss=4554 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f9a requests=17422642 reads=1497004 stalls=3771826415 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6774 outstanding_hwm=0
+pmu: dcyc=78946087 dret=27503662 ipc=0.348 upc=0.578 drec=590260 l2_hits=611075 l2_miss=4287 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f77 requests=17814842 reads=1511488 stalls=3850771174 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6834 outstanding_hwm=0
+pmu: dcyc=78946205 dret=27453053 ipc=0.348 upc=0.578 drec=605085 l2_hits=605618 l2_miss=3621 l2_hit=99.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f77 requests=18207042 reads=1526312 stalls=3929716701 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6894 outstanding_hwm=0
+pmu: dcyc=78947078 dret=27408776 ipc=0.347 upc=0.578 drec=605062 l2_hits=602538 l2_miss=3706 l2_hit=99.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f60 requests=18599242 reads=1541472 stalls=4008661344 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=6954 outstanding_hwm=0
+pmu: dcyc=78945973 dret=27462730 ipc=0.348 upc=0.579 drec=610691 l2_hits=598127 l2_miss=3790 l2_hit=99.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f77 requests=18991444 reads=1557132 stalls=4087608468 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7014 outstanding_hwm=0
+pmu: dcyc=78948689 dret=27489960 ipc=0.348 upc=0.578 drec=597361 l2_hits=603488 l2_miss=3915 l2_hit=99.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8524 requests=19350781 reads=1575648 stalls=4166556138 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7074 outstanding_hwm=0
+pmu: dcyc=78948974 dret=28164904 ipc=0.357 upc=0.585 drec=575760 l2_hits=610690 l2_miss=4629 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f4c requests=19654242 reads=1602140 stalls=4245497173 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7134 outstanding_hwm=0
+pmu: dcyc=78942001 dret=28331936 ipc=0.359 upc=0.590 drec=555740 l2_hits=580058 l2_miss=6623 l2_hit=98.9%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f45 requests=19864042 reads=1627188 stalls=29476907 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7194 outstanding_hwm=0
+pmu: dcyc=78947542 dret=29631051 ipc=0.375 upc=0.606 drec=558644 l2_hits=550385 l2_miss=6262 l2_hit=98.9%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f52 requests=20073842 reads=1663620 stalls=108421707 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7254 outstanding_hwm=0
+pmu: dcyc=78945522 dret=29565414 ipc=0.375 upc=0.603 drec=562669 l2_hits=550567 l2_miss=9108 l2_hit=98.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:001cafad requests=20283642 reads=1690592 stalls=187369418 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7314 outstanding_hwm=0
+pmu: dcyc=78948253 dret=29426858 ipc=0.373 upc=0.602 drec=618475 l2_hits=556772 l2_miss=6743 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f48 requests=20493442 reads=1718424 stalls=266315681 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7374 outstanding_hwm=0
+pmu: dcyc=78946641 dret=29113300 ipc=0.369 upc=0.598 drec=577222 l2_hits=540430 l2_miss=6958 l2_hit=98.7%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8fa7 requests=20642442 reads=1743492 stalls=345261889 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7433 outstanding_hwm=0
+pmu: dcyc=78946486 dret=29878764 ipc=0.378 upc=0.606 drec=658284 l2_hits=507820 l2_miss=6266 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f5b requests=20852242 reads=1783648 stalls=424206780 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7493 outstanding_hwm=0
+pmu: dcyc=78945449 dret=29418954 ipc=0.373 upc=0.602 drec=533798 l2_hits=573228 l2_miss=10040 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f4a8 requests=21001242 reads=1808280 stalls=503153755 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7553 outstanding_hwm=0
+pmu: dcyc=78947264 dret=29858980 ipc=0.378 upc=0.606 drec=664068 l2_hits=503917 l2_miss=6158 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f435 requests=21150244 reads=1832084 stalls=582100692 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7613 outstanding_hwm=0
+pmu: dcyc=78947223 dret=29915016 ipc=0.379 upc=0.607 drec=667302 l2_hits=502586 l2_miss=5951 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f452 requests=21360042 reads=1870440 stalls=661045692 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7673 outstanding_hwm=0
+pmu: dcyc=78945492 dret=29543039 ipc=0.374 upc=0.602 drec=543524 l2_hits=570169 l2_miss=9589 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f4c7 requests=21509044 reads=1894304 stalls=739993197 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7733 outstanding_hwm=0
+pmu: dcyc=78947661 dret=29925327 ipc=0.379 upc=0.605 drec=683137 l2_hits=500336 l2_miss=5966 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f5cb requests=21658042 reads=1922964 stalls=818938467 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7793 outstanding_hwm=0
+pmu: dcyc=78945557 dret=30365150 ipc=0.385 upc=0.609 drec=659606 l2_hits=538137 l2_miss=7165 l2_hit=98.7%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f2b9 requests=21867846 reads=1954900 stalls=897888884 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7853 outstanding_hwm=0
+pmu: dcyc=78950896 dret=29173529 ipc=0.370 upc=0.597 drec=603457 l2_hits=528592 l2_miss=7984 l2_hit=98.5%
+boot=5 bios=1 first=0 post=21 cpu=0150:001caf2a requests=22016842 reads=1981308 stalls=976831745 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7913 outstanding_hwm=0
+pmu: dcyc=78943139 dret=30492703 ipc=0.386 upc=0.609 drec=670181 l2_hits=535856 l2_miss=6602 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f46 requests=22226642 reads=2009572 stalls=1055776073 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=7973 outstanding_hwm=0
+pmu: dcyc=78944913 dret=29012595 ipc=0.368 upc=0.595 drec=634668 l2_hits=521780 l2_miss=7066 l2_hit=98.7%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f79 requests=22436442 reads=2041868 stalls=1134722647 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8033 outstanding_hwm=0
+pmu: dcyc=78947179 dret=29500162 ipc=0.374 upc=0.599 drec=607173 l2_hits=557619 l2_miss=8074 l2_hit=98.6%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c83f7 requests=22585442 reads=2065036 stalls=1213669634 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8093 outstanding_hwm=0
+pmu: dcyc=78947181 dret=29961168 ipc=0.380 upc=0.603 drec=716433 l2_hits=514101 l2_miss=5792 l2_hit=98.9%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f4a requests=22795248 reads=2092452 stalls=1292620674 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8153 outstanding_hwm=0
+pmu: dcyc=78951644 dret=29511855 ipc=0.374 upc=0.597 drec=634993 l2_hits=528006 l2_miss=6854 l2_hit=98.7%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f3e requests=23005042 reads=2121224 stalls=1371561870 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8213 outstanding_hwm=0
+pmu: dcyc=78941815 dret=29576233 ipc=0.375 upc=0.599 drec=629414 l2_hits=549804 l2_miss=7193 l2_hit=98.7%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f45 requests=23214842 reads=2157044 stalls=1450506513 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8273 outstanding_hwm=0
+pmu: dcyc=78945167 dret=29415155 ipc=0.373 upc=0.597 drec=650047 l2_hits=535930 l2_miss=8955 l2_hit=98.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8524 requests=23450632 reads=2184096 stalls=1529458013 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8333 outstanding_hwm=0
+pmu: dcyc=78952205 dret=29435262 ipc=0.373 upc=0.598 drec=628823 l2_hits=575032 l2_miss=6763 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f77 requests=23695250 reads=2202396 stalls=1608405730 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8393 outstanding_hwm=0
+pmu: dcyc=78948602 dret=28737331 ipc=0.364 upc=0.592 drec=637937 l2_hits=547613 l2_miss=4575 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8fae requests=23965842 reads=2219884 stalls=1687344702 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8452 outstanding_hwm=0
+pmu: dcyc=78939865 dret=28744715 ipc=0.364 upc=0.591 drec=640129 l2_hits=572799 l2_miss=4372 l2_hit=99.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f48 requests=24297242 reads=2237956 stalls=1766289337 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8512 outstanding_hwm=0
+pmu: dcyc=78945819 dret=28080036 ipc=0.356 upc=0.585 drec=610725 l2_hits=603402 l2_miss=4518 l2_hit=99.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c9841 requests=24689442 reads=2253776 stalls=1845234446 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8572 outstanding_hwm=0
+pmu: dcyc=78946504 dret=27604051 ipc=0.350 upc=0.582 drec=593386 l2_hits=614798 l2_miss=3953 l2_hit=99.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f56 requests=25081642 reads=2266556 stalls=1924179601 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8632 outstanding_hwm=0
+pmu: dcyc=78946926 dret=27484784 ipc=0.348 upc=0.580 drec=573706 l2_hits=603148 l2_miss=3197 l2_hit=99.5%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000011c requests=25473846 reads=2290024 stalls=2003128869 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8692 outstanding_hwm=0
+pmu: dcyc=78950824 dret=26639432 ipc=0.337 upc=0.573 drec=446852 l2_hits=623756 l2_miss=5867 l2_hit=99.1%
+boot=5 bios=1 first=0 post=21 cpu=f000:000000b5 requests=25562042 reads=2331904 stalls=2082071254 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8752 outstanding_hwm=0
+pmu: dcyc=78942396 dret=25557349 ipc=0.324 upc=0.565 drec=155197 l2_hits=569559 l2_miss=10470 l2_hit=98.2%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000053c requests=25650246 reads=2374056 stalls=2161021732 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8812 outstanding_hwm=0
+pmu: dcyc=78950472 dret=25363419 ipc=0.321 upc=0.566 drec=160884 l2_hits=619949 l2_miss=10538 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f4d5 requests=25738450 reads=2416008 stalls=2239971611 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8872 outstanding_hwm=0
+pmu: dcyc=78949896 dret=25476349 ipc=0.323 upc=0.565 drec=158470 l2_hits=615082 l2_miss=10488 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f309 requests=25826642 reads=2466332 stalls=2318910695 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8932 outstanding_hwm=0
+pmu: dcyc=78939086 dret=26941235 ipc=0.341 upc=0.581 drec=306218 l2_hits=617601 l2_miss=12581 l2_hit=98.0%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f362 requests=25975648 reads=2501236 stalls=2397863213 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=8992 outstanding_hwm=0
+pmu: dcyc=78952814 dret=29856484 ipc=0.378 upc=0.612 drec=634794 l2_hits=504720 l2_miss=8726 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f443 requests=26185444 reads=2539916 stalls=2476804952 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9052 outstanding_hwm=0
+pmu: dcyc=78942167 dret=29583714 ipc=0.375 upc=0.599 drec=590023 l2_hits=550143 l2_miss=9670 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f3c2 requests=26395246 reads=2581812 stalls=2555753962 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9112 outstanding_hwm=0
+pmu: dcyc=78949632 dret=29502394 ipc=0.374 upc=0.600 drec=586940 l2_hits=563967 l2_miss=10474 l2_hit=98.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f487 requests=26605042 reads=2624104 stalls=2634696138 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9172 outstanding_hwm=0
+pmu: dcyc=78942678 dret=29535351 ipc=0.374 upc=0.600 drec=577718 l2_hits=567288 l2_miss=10573 l2_hit=98.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c83ec requests=26754042 reads=2656556 stalls=2713641459 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9232 outstanding_hwm=0
+pmu: dcyc=78945525 dret=30340782 ipc=0.384 upc=0.607 drec=667250 l2_hits=537513 l2_miss=8113 l2_hit=98.5%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f5e requests=26963848 reads=2691600 stalls=2792593391 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9292 outstanding_hwm=0
+pmu: dcyc=78952332 dret=29197559 ipc=0.370 upc=0.596 drec=616123 l2_hits=527075 l2_miss=8761 l2_hit=98.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f48 requests=27173642 reads=2732832 stalls=2871535194 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9352 outstanding_hwm=0
+pmu: dcyc=78942290 dret=29419308 ipc=0.373 upc=0.598 drec=595163 l2_hits=561509 l2_miss=10308 l2_hit=98.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f3e requests=27383442 reads=2772896 stalls=2950480249 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9412 outstanding_hwm=0
+pmu: dcyc=78945660 dret=29481689 ipc=0.373 upc=0.599 drec=587488 l2_hits=566379 l2_miss=10016 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=f000:00000533 requests=27593242 reads=2813052 stalls=3029425583 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9471 outstanding_hwm=0
+pmu: dcyc=78945913 dret=29679343 ipc=0.376 upc=0.600 drec=609955 l2_hits=554664 l2_miss=10039 l2_hit=98.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f59 requests=27742248 reads=2840516 stalls=3108377863 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9531 outstanding_hwm=0
+pmu: dcyc=78952583 dret=29907294 ipc=0.379 upc=0.604 drec=654860 l2_hits=518433 l2_miss=6866 l2_hit=98.7%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f45 requests=27952042 reads=2880544 stalls=3187318195 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9591 outstanding_hwm=0
+pmu: dcyc=78940843 dret=29348280 ipc=0.372 upc=0.600 drec=591733 l2_hits=572951 l2_miss=10007 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f59 requests=28161852 reads=2922084 stalls=3266273639 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9651 outstanding_hwm=0
+pmu: dcyc=78955838 dret=29457088 ipc=0.373 upc=0.599 drec=579168 l2_hits=572114 l2_miss=10385 l2_hit=98.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001caf45 requests=28310842 reads=2952212 stalls=3345210369 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9711 outstanding_hwm=0
+pmu: dcyc=78936919 dret=30073211 ipc=0.381 upc=0.607 drec=667347 l2_hits=538648 l2_miss=7532 l2_hit=98.6%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f56 requests=28520644 reads=2985832 stalls=3424159727 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9771 outstanding_hwm=0
+pmu: dcyc=78949867 dret=29343100 ipc=0.372 upc=0.597 drec=605612 l2_hits=552128 l2_miss=8405 l2_hit=98.5%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8fa0 requests=28730442 reads=3024980 stalls=3503103920 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9831 outstanding_hwm=0
+pmu: dcyc=78944680 dret=29401603 ipc=0.372 upc=0.600 drec=580492 l2_hits=577332 l2_miss=9787 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c84fd requests=28890850 reads=3057712 stalls=3582049528 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9891 outstanding_hwm=0
+pmu: dcyc=78945938 dret=30307216 ipc=0.384 upc=0.607 drec=659192 l2_hits=553440 l2_miss=8183 l2_hit=98.5%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f56 requests=29089242 reads=3090712 stalls=3660996278 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=9951 outstanding_hwm=0
+pmu: dcyc=78947111 dret=29228183 ipc=0.370 upc=0.597 drec=616158 l2_hits=530704 l2_miss=8250 l2_hit=98.5%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f3e requests=29299048 reads=3130860 stalls=3739946610 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10011 outstanding_hwm=0
+pmu: dcyc=78950929 dret=29585610 ipc=0.375 upc=0.598 drec=581603 l2_hits=561164 l2_miss=10037 l2_hit=98.2%
+boot=5 bios=1 first=0 post=21 cpu=f000:000013fa requests=29508840 reads=3169200 stalls=3818886844 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10071 outstanding_hwm=0
+pmu: dcyc=78940814 dret=29834923 ipc=0.378 upc=0.603 drec=604739 l2_hits=559996 l2_miss=9585 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f45 requests=29657848 reads=3197148 stalls=3897839924 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10131 outstanding_hwm=0
+pmu: dcyc=78953289 dret=29924520 ipc=0.379 upc=0.602 drec=636452 l2_hits=519334 l2_miss=6987 l2_hit=98.7%
+boot=5 bios=1 first=0 post=21 cpu=0150:001e08fb requests=29867642 reads=3236596 stalls=3976780498 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10191 outstanding_hwm=0
+pmu: dcyc=78941087 dret=29526642 ipc=0.374 upc=0.599 drec=571385 l2_hits=576476 l2_miss=9862 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f452 requests=30016642 reads=3266768 stalls=4055726853 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10251 outstanding_hwm=0
+pmu: dcyc=78946659 dret=30250707 ipc=0.383 upc=0.607 drec=660284 l2_hits=541851 l2_miss=7543 l2_hit=98.6%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f441 requests=30226442 reads=3300424 stalls=4134672939 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10311 outstanding_hwm=0
+pmu: dcyc=78946591 dret=29292441 ipc=0.371 upc=0.597 drec=598788 l2_hits=547738 l2_miss=8414 l2_hit=98.5%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f35a requests=30436240 reads=3340204 stalls=4213617837 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10371 outstanding_hwm=0
+pmu: dcyc=78945301 dret=29443741 ipc=0.373 upc=0.599 drec=585191 l2_hits=572204 l2_miss=9945 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f547 requests=30585242 reads=3370372 stalls=4292566020 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10431 outstanding_hwm=0
+pmu: dcyc=78948335 dret=30134714 ipc=0.382 upc=0.604 drec=681673 l2_hits=539199 l2_miss=7542 l2_hit=98.6%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f452 requests=30795048 reads=3402756 stalls=76549044 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10490 outstanding_hwm=0
+pmu: dcyc=78950693 dret=29213962 ipc=0.370 upc=0.597 drec=599461 l2_hits=542320 l2_miss=8096 l2_hit=98.5%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f3e requests=31004842 reads=3441348 stalls=155491051 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10550 outstanding_hwm=0
+pmu: dcyc=78942517 dret=29428712 ipc=0.373 upc=0.598 drec=585016 l2_hits=570952 l2_miss=9648 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f48 requests=31153842 reads=3465348 stalls=234436253 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10610 outstanding_hwm=0
+pmu: dcyc=78945505 dret=29931183 ipc=0.379 upc=0.604 drec=684363 l2_hits=515596 l2_miss=6000 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f59 requests=31363642 reads=3503756 stalls=313381970 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10670 outstanding_hwm=0
+pmu: dcyc=78946213 dret=29404294 ipc=0.372 upc=0.599 drec=576968 l2_hits=572424 l2_miss=9602 l2_hit=98.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c84fd requests=31528800 reads=3535648 stalls=392328127 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10730 outstanding_hwm=0
+pmu: dcyc=78946504 dret=30211895 ipc=0.383 upc=0.606 drec=665196 l2_hits=543761 l2_miss=7973 l2_hit=98.6%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f5b requests=31722440 reads=3568224 stalls=471274094 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10790 outstanding_hwm=0
+pmu: dcyc=78946332 dret=29213295 ipc=0.370 upc=0.597 drec=618713 l2_hits=531496 l2_miss=8144 l2_hit=98.5%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f45 requests=31932242 reads=3606912 stalls=550221432 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10850 outstanding_hwm=0
+pmu: dcyc=78947933 dret=29360032 ipc=0.372 upc=0.598 drec=596539 l2_hits=570678 l2_miss=9672 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=f000:0000053d requests=32142046 reads=3644660 stalls=629170306 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10910 outstanding_hwm=0
+pmu: dcyc=78949373 dret=29605471 ipc=0.375 upc=0.599 drec=630946 l2_hits=561742 l2_miss=9437 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f52 requests=32291042 reads=3670016 stalls=708113357 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=10970 outstanding_hwm=0
+pmu: dcyc=78943394 dret=29626265 ipc=0.375 upc=0.602 drec=668746 l2_hits=514863 l2_miss=6339 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f3e requests=32500842 reads=3708352 stalls=787059255 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11030 outstanding_hwm=0
+pmu: dcyc=78946499 dret=29274105 ipc=0.371 upc=0.598 drec=598815 l2_hits=564540 l2_miss=9584 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f53 requests=32710646 reads=3748616 stalls=866009509 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11090 outstanding_hwm=0
+pmu: dcyc=78950663 dret=29316731 ipc=0.371 upc=0.597 drec=594311 l2_hits=563149 l2_miss=10066 l2_hit=98.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f77 requests=32859642 reads=3773168 stalls=944951458 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11150 outstanding_hwm=0
+pmu: dcyc=78942160 dret=30005436 ipc=0.380 upc=0.605 drec=684192 l2_hits=508433 l2_miss=6138 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f56 requests=33069442 reads=3814252 stalls=1023898234 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11210 outstanding_hwm=0
+pmu: dcyc=78947369 dret=29690092 ipc=0.376 upc=0.600 drec=563356 l2_hits=569532 l2_miss=10271 l2_hit=98.2%
+boot=5 bios=1 first=0 post=21 cpu=f000:000014f0 requests=33279242 reads=3852656 stalls=1102842983 errors=0 fdd=0 ide0=5 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11270 outstanding_hwm=0
+pmu: dcyc=78945355 dret=29785761 ipc=0.377 upc=0.602 drec=612315 l2_hits=567967 l2_miss=9601 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f7b requests=33428248 reads=3881196 stalls=1181794710 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11330 outstanding_hwm=0
+pmu: dcyc=78951940 dret=29892254 ipc=0.379 upc=0.603 drec=637120 l2_hits=522770 l2_miss=7135 l2_hit=98.7%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f59 requests=33638042 reads=3922020 stalls=1260736529 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11390 outstanding_hwm=0
+pmu: dcyc=78942188 dret=29459961 ipc=0.373 upc=0.600 drec=583708 l2_hits=571065 l2_miss=10206 l2_hit=98.2%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f384 requests=33847842 reads=3961692 stalls=1339681434 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11449 outstanding_hwm=0
+pmu: dcyc=78945548 dret=29519948 ipc=0.374 upc=0.600 drec=603650 l2_hits=565629 l2_miss=9918 l2_hit=98.3%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f301 requests=33996842 reads=3986296 stalls=1418628637 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11509 outstanding_hwm=0
+pmu: dcyc=78947387 dret=29822840 ipc=0.378 upc=0.603 drec=674519 l2_hits=512558 l2_miss=6151 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f443 requests=34206642 reads=4024380 stalls=1497575363 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11569 outstanding_hwm=0
+pmu: dcyc=78947251 dret=29402927 ipc=0.372 upc=0.599 drec=588973 l2_hits=568358 l2_miss=9521 l2_hit=98.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f35d requests=34416442 reads=4061348 stalls=1576520290 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11629 outstanding_hwm=0
+pmu: dcyc=78945438 dret=29660789 ipc=0.376 upc=0.602 drec=616048 l2_hits=562073 l2_miss=9242 l2_hit=98.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f421 requests=34565442 reads=4087152 stalls=1655467984 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11689 outstanding_hwm=0
+pmu: dcyc=78947867 dret=29811794 ipc=0.378 upc=0.601 drec=655786 l2_hits=519385 l2_miss=6451 l2_hit=98.8%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f48a requests=34775246 reads=4125176 stalls=1734417117 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11749 outstanding_hwm=0
+pmu: dcyc=78949726 dret=29426770 ipc=0.373 upc=0.601 drec=577984 l2_hits=573934 l2_miss=9506 l2_hit=98.4%
+boot=5 bios=1 first=0 post=21 cpu=0150:0019f33d requests=34966110 reads=4159224 stalls=1813360586 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11809 outstanding_hwm=0
+pmu: dcyc=78943917 dret=29978477 ipc=0.380 upc=0.606 drec=636516 l2_hits=556502 l2_miss=8512 l2_hit=98.5%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f52 requests=35134042 reads=4188484 stalls=1892305478 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11869 outstanding_hwm=0
+pmu: dcyc=78945256 dret=29449108 ipc=0.373 upc=0.598 drec=633366 l2_hits=523878 l2_miss=7315 l2_hit=98.6%
+boot=5 bios=1 first=0 post=21 cpu=0150:001c8f3e requests=35343842 reads=4226744 stalls=1971251219 errors=0 fdd=0 ide0=0 ide1=0 ps2=64020003
+video=640x480 frames=0 scanout_bursts=0 scanout_beats=0 underflows=0 errors=0
+video_source=VGA lines=0/0 native_frames=11929 outstanding_hwm=0
+pmu: dcyc=78946322 dret=29372367 ipc=0.372 upc=0.600 drec=581342 l2_hits=569608 l2_miss=9565 l2_hit=98.3%
+z86 stopped
+IDE0 sectors: read=27999 written=82
+IDE1 CD sectors: read=0 cdda_frames=0 underruns=0

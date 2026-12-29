@@ -1,0 +1,5 @@
+20 key enter
+40 key enter
+60 key space
+80 key enter
+105 key esc

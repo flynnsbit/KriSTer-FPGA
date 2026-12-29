@@ -1,0 +1,5 @@
+PL0_REF_CTRL=0x01010F00
+9696 /tmp/v5n/z86-run.6 --disk /dev/nbd0 --cd-server 192.168.1.13:10810 --ram-mb 128 --audio-boost 1 --rom-dir /tmp/v5n --keyboard /dev/input/event1 --headless --no-fpga --clock-hz 78946579
+10403 sh -c echo "PL0_REF_CTRL=$(devmem 0xFF5E00C0 32)"; pgrep -af "voodoo_daemon_live|z86-run|nbd_client|ukbd" || echo procs=NONE; lsmod | grep -E "^z86" || echo z86_uio=NONE; echo "overlays=$(ls /sys/kernel/config/device-tree/overlays/)"
+z86_uio                16384  1 
+overlays=
