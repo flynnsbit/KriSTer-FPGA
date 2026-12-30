@@ -1647,7 +1647,7 @@ static inline __attribute__((always_inline)) void emit_gl_vtx(float *o,
                                float x, float y, float r, float g, float b, float a,
                                float z, float fbi_w, float tmu_w, float s, float t,
                                float max_oow, float inv_w2, float inv_h2, float fh,
-                               int ob, int wbuf, int persp, int fog_en, int zalpha,
+                               int ob, int wbuf, int depth_active, int persp, int fog_en, int zalpha,
                                int need_rgb, int need_a) {
     const float inv_255 = 1.0f / 255.0f;
     const float inv_65535 = 1.0f / 65535.0f;
@@ -1660,13 +1660,22 @@ static inline __attribute__((always_inline)) void emit_gl_vtx(float *o,
         if (w_clamped < 0.0f) w_clamped = 0.0f;
         if (w_clamped > 2.0f) w_clamped = 2.0f;
         z_norm = 1.0f - 0.5f * w_clamped;
-        ndc_z = z_norm * 2.0f - 1.0f;
     } else {
         float zc = z;
         if (zc < 0.0f) zc = 0.0f;
         if (zc > 65535.0f) zc = 65535.0f;
         z_norm = zc * inv_65535;
+    }
+    if (!depth_active) {
+        /* When depth test and depth write are both disabled (e.g. Descent II painter's
+         * algorithm), keep clip-space z dead center (0.0) so gl_Position.z = +/-w_clip
+         * cannot trigger Mali-400 near/far clip-plane rejection under 1-ULP rounding. */
+        ndc_z = 0.0f;
+    } else {
         ndc_z = z_norm * 2.0f - 1.0f;
+        /* Keep strictly inside (-1, +1) so ndc_z * w_clip never grazes +/- w_clip. */
+        if (ndc_z < -0.9999f) ndc_z = -0.9999f;
+        if (ndc_z >  0.9999f) ndc_z =  0.9999f;
     }
     if (persp) {
         float inv_tmu_w = 1.0f / tmu_w;
@@ -1714,7 +1723,7 @@ static inline __attribute__((always_inline)) void emit_gl_vtx(float *o,
 
 static __attribute__((noinline)) void draw_triangle_slow(
     const tri_vtx_t in_poly[3],
-    int ob, int wbuf, int persp, int fog_en, int zalpha, int need_rgb, int need_a,
+    int ob, int wbuf, int depth_active, int persp, int fog_en, int zalpha, int need_rgb, int need_a,
     float inv_w2, float inv_h2, float fh) {
     tri_vtx_t poly[6];
     int n_poly = 3;
@@ -1767,7 +1776,7 @@ static __attribute__((noinline)) void draw_triangle_slow(
             const tri_vtx_t *p = tv[i];
             emit_gl_vtx(&dst_v[i * VF], p->x, p->y, p->r, p->g, p->b, p->a,
                         p->z, p->fbi_w, p->tmu_w, p->s, p->t,
-                        max_oow, inv_w2, inv_h2, fh, ob, wbuf, persp, fog_en, zalpha, need_rgb, need_a);
+                        max_oow, inv_w2, inv_h2, fh, ob, wbuf, depth_active, persp, fog_en, zalpha, need_rgb, need_a);
         }
         finish_gl_tri(dst_v);
     }
@@ -1785,6 +1794,7 @@ static void draw_triangle(int flt) {
     int texen = (cp >> 27) & 1;
     int persp = texen && (tm & 1);
     int wbuf = (fbz_tri >> 3) & 1;
+    int depth_active = ((fbz_tri >> 4) & 1) | ((fbz_tri >> 10) & 1);
     int ob = (fbz_tri >> 17) & 1;
     int cpa_loc = (cp >> 5) & 3;
     const float inv_w2 = cached_inv_w2;
@@ -1792,8 +1802,8 @@ static void draw_triangle(int flt) {
     const float fh = (float)H;
     const int fog_en = (fm & 1);
     const int zalpha = (fm >> 3) & 3;
-    const int need_z = !wbuf || cpa_loc == 2 || (fog_en && zalpha == 2);
-    const int need_fbi_w = wbuf || cpa_loc == 3 || (fog_en && zalpha == 0);
+    const int need_z = (depth_active && !wbuf) || cpa_loc == 2 || (fog_en && zalpha == 2);
+    const int need_fbi_w = (depth_active && wbuf) || cpa_loc == 3 || (fog_en && zalpha == 0);
     const int need_rgb = ((cp & 3u) == 0u) || (((cp >> 4) & 1u) == 0u) || (((cp >> 7) & 1u) != 0u);
     const int need_a = (((cp >> 2) & 3u) == 0u) || (cpa_loc == 0) || (fog_en && zalpha != 0 && zalpha != 2);
 
@@ -1868,11 +1878,11 @@ static void draw_triangle(int flt) {
         }
         float *dst_v = alloc_gl_tri();
         emit_gl_vtx(&dst_v[0],      ax,  ay,  r0, g0, b0, a0, z0, fw0, tw0, s0, t0,
-                    max_oow, inv_w2, inv_h2, fh, ob, wbuf, persp, fog_en, zalpha, need_rgb, need_a);
+                    max_oow, inv_w2, inv_h2, fh, ob, wbuf, depth_active, persp, fog_en, zalpha, need_rgb, need_a);
         emit_gl_vtx(&dst_v[VF],     vx1, vy1, r1, g1, b1, a1, z1, fw1, tw1, s1, t1,
-                    max_oow, inv_w2, inv_h2, fh, ob, wbuf, persp, fog_en, zalpha, need_rgb, need_a);
+                    max_oow, inv_w2, inv_h2, fh, ob, wbuf, depth_active, persp, fog_en, zalpha, need_rgb, need_a);
         emit_gl_vtx(&dst_v[2 * VF], vx2, vy2, r2, g2, b2, a2, z2, fw2, tw2, s2, t2,
-                    max_oow, inv_w2, inv_h2, fh, ob, wbuf, persp, fog_en, zalpha, need_rgb, need_a);
+                    max_oow, inv_w2, inv_h2, fh, ob, wbuf, depth_active, persp, fog_en, zalpha, need_rgb, need_a);
         batch_tris++;
         n_tri++;
     } else {
@@ -1881,7 +1891,7 @@ static void draw_triangle(int flt) {
             { vx1, vy1, r1, g1, b1, a1, z1, fw1, tw1, s1, t1 },
             { vx2, vy2, r2, g2, b2, a2, z2, fw2, tw2, s2, t2 }
         };
-        draw_triangle_slow(poly, ob, wbuf, persp, fog_en, zalpha, need_rgb, need_a, inv_w2, inv_h2, fh);
+        draw_triangle_slow(poly, ob, wbuf, depth_active, persp, fog_en, zalpha, need_rgb, need_a, inv_w2, inv_h2, fh);
     }
     if (__builtin_expect(verbose, 0))
         printf("tri%s A(%.2f,%.2f) B(%.2f,%.2f) C(%.2f,%.2f)\n", flt ? "F" : "", ax/16.0, ay/16.0, vx1/16.0, vy1/16.0, vx2/16.0, vy2/16.0);

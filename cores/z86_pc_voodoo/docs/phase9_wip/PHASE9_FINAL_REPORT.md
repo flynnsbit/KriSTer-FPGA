@@ -3,7 +3,7 @@
 **Date:** 2026-12-29  
 **Target Device:** AMD Kria KV260 (`xck26-sfvc784-2LV-c`)  
 **Shippable Bitstream:** `voodoo9_ship_107` (`107.143 MHz`, `PL0_REF_CTRL = 0x01010E00`, static `24.576 MHz` Z1 audio)  
-**Host Daemon:** `daemon_v7` (`voodoo_daemon_live`, 78/78 unit tests PASS, `wc=1` Normal-NC/WC + dirty Y-band LFB + 64K RGB565 LUT)  
+**Host Daemon:** `daemon_v8` (`voodoo_daemon_live`, 76/76 unit tests PASS including S4 clip-Z safety, `wc=1` Normal-NC/WC + dirty Y-band LFB + 64K RGB565 LUT + Mali-400 `ndc_z` clip-plane fix)  
 **Policy:** Zero DOS-side modifications (`.cfg`, `.bat`, `AUTOEXEC`, `GLIDE2X.OVL`, `GL_SAGE.DXE` untouched; golden VHD & golden bitstream SHA-verified intact).
 
 ---
@@ -25,7 +25,7 @@ Verified from Vivado 2024.1 post-route `TIMING_voodoo9_ship_107.txt` and `UTIL_v
 ### Bundle SHA-256 Checksums
 - `z86_pc.bit.bin`: `e13ed0c3194d98a0002c1b5a355bca53ca5f3714f17fd8006d2c99a5609cf4cc`
 - `z86_pc.dtbo`: `95a4ae4a05241e7d8d9ca7aa46e55beebc77af60a8af14641b757b15bbcb3d2f`
-- `voodoo_daemon_live` (`daemon_v7`): `1cdeb7cd2ba5256cadb73f8b09e679c3b6d19141c3079470789394ec95fc7c07`
+- `voodoo_daemon_live` (`daemon_v8`): `892693986019a709afc9424e533e036df8154bdd232e909cd9713035cbc804de`
 
 ### Golden Artifact Integrity (Verified Unchanged)
 - Golden VHD (`eXoDOS_3dfx_Voodoo_z86.vhd`): `6e399d8ae01776dbbf0f2ca9c2d70f1211da550d4e12f0370b9405fcdf2961a2`
@@ -39,7 +39,7 @@ Every game was executed live on KV260 (`192.168.1.15`) from the unmodified golde
 
 | # | Stock Game | Swaps | Triangles | Median (`p50`) FPS | Eff FPS | CD-DA Frames (Underruns) | `gl_errors` | `dret=0` | Visual / Audio Check |
 |---|---|---:|---:|---:|---:|---|---:|---:|---|
-| 1 | **Descent II (`D2_3DFX`)** | 3,809 | 468,154 | **60.0 FPS** (`16.67 ms`) | **53.01** | — | 0 | 0 | 60 FPS VSync-locked 3D mine + PiP missile cam; clean Z1 audio |
+| 1 | **Descent II (`D2_3DFX`)** | 3,932 | 482,304 | **60.0 FPS** (`16.67 ms`) | **53.16** | — | 0 | 0 | 60 FPS VSync-locked watertight 3D mine + PiP missile cam (`daemon_v8` `ndc_z` fix); clean Z1 audio |
 | 2 | **Tomb Raider (`TOMB3D`)** | 2,979 | 1,214,656 | **30.0 FPS** (`33.33 ms`) | **29.31** | 4,584,481 (`0`) | 0 | 0 | 30 FPS engine-cap Peru Caves + orchestral CD-DA; clean Z1 audio |
 | 3 | **Shadow Warrior (`SW3DFX`)** | 2,400 | 5,382,819 | **22.0 FPS** (`45.44 ms`) | **18.83** | 5,893,045 (`0`) | 0 | 0 | Live 3D Dojo Level 1 katana combat + CD-DA; clean Z1 audio |
 | 4 | **Carmageddon (`CARMA3D`)** | 2,458 | 664,235 | **19.3 FPS** (`51.73 ms`) | **11.86** | 11,567,398 (`0`) | 0 | 0 | Live 3D sunset city race + Fear Factory CD-DA; `!swap_drained_q` fix verified |
@@ -47,7 +47,7 @@ Every game was executed live on KV260 (`192.168.1.15`) from the unmodified golde
 | 6 | **Furcol (`FURCOL3D`)** | 1,640 | 804,669 | **17.9 FPS** (`55.81 ms`) | **18.30** | — | 0 | 0 | Live 3D soccer pitch match (`269M` LFB writes); clean Z1 audio |
 | 7 | **Blood (`BLOOD3D`)** | 644 | 3,269,178 | **6.6 FPS** (`152.31 ms`) | **4.83** | — | 0 | 0 | Live 3D attract demo + Episode 1 pitchfork; clean Z1 audio |
 
-**Totals across 7/7 games:** `15,198` rendered frames, `13.78M` triangles, `672M` LFB writes, `22.04M` CD-DA frames (`0` underruns), `0` GL errors, `0` CPU stalls.
+**Totals across 7/7 games:** `15,321` rendered frames, `13.79M` triangles, `672M` LFB writes, `22.04M` CD-DA frames (`0` underruns), `0` GL errors, `0` CPU stalls.
 
 ### Silicon Fmax Characterization (`115.385 MHz` / `WNS = -0.106..-0.135 ns`)
 We also characterized the same RTL at `115.385 MHz` (`1500 / 13`, `PL0=0x01010D00`):
@@ -68,8 +68,9 @@ We also characterized the same RTL at `115.385 MHz` (`1500 / 13`, `PL0=0x01010D0
 3. **Descent II L2 Eviction Coherence & Teardown Order (`evict_read_go` + `run_game_v8.sh`):**
    - Verified `evict_read_go` over `3,000,000` cycles (`Vtb_mem_fuzz`) and `5,000,000` full-CPU cycles (`Vtb_d2_deadlock +no_irq`) with `0` assertions/deadlocks.
    - Fixed `run_game_v8.sh` to stop `z86-run` before `voodoo_daemon_live`, eliminating false teardown ring-full `dret=0` stalls across all 7 games.
-4. **Host Daemon v7 (`software/host/daemon/voodoo_daemon_live.c`):**
-   - Normal-NC/WC ring mapping (`/dev/uio0` map1), dirty Y-band LFB compositing (`lfb_comp = 0.54 ms/f` on Descent II, `5.3 ms/f` on Furcol), 64K RGB565 LUT, batched `HEAD_ADDR` publication (`64` entries). 78/78 unit tests PASS.
+4. **Host Daemon v8 (`software/host/daemon/voodoo_daemon_live.c`):**
+   - Normal-NC/WC ring mapping (`/dev/uio0` map1), dirty Y-band LFB compositing (`lfb_comp = 0.54 ms/f` on Descent II, `5.3 ms/f` on Furcol), 64K RGB565 LUT, batched `HEAD_ADDR` publication (`64` entries).
+   - **Descent II Mali-400 Near-Clip-Plane Fix (`emit_gl_vtx()`):** Descent II renders back-to-front with depth test and depth write both disabled (`fbzMode = 0x00084321`, `startZ = 0.0`). Previously, `emit_gl_vtx()` emitted `ndc_z = -1.0f` (`gl_Position.z = -w_clip`), sitting directly on Mali-400's near clip plane (`z = -w`) and causing 1-ULP rounding under perspective `w_clip > 1.0` to clip/slice wall and floor triangles out of the tunnel as the ship moved. Setting `ndc_z = 0.0f` when depth test & write are disabled (and clamping `ndc_z` strictly inside `[-0.9999f, +0.9999f]` when depth is active) completely eliminated all missing/shifting tunnel triangles (`76/76` unit tests PASS, bit-exact match on offline traces, live `ship107_d2_v8` visually verified watertight).
 5. **KV260 Core Isolation & Baseline Protection (`tools/phase9_wip/kv260_core_guard.sh`, `run_v8_locked.sh`, `run_game_v8.sh`):**
    - Cores run strictly as ephemeral `/tmp/` apps serialized via `/tmp/kv260-board.lock`.
    - Hard `PL0_REG` (`^0x01[0-9a-fA-F]{6}$`) validation prevents accidental `CLKACT=0` FPD AXI hangs.
