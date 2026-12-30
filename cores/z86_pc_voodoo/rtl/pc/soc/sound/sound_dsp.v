@@ -458,20 +458,26 @@ always @(posedge clk) begin
 end
 
 reg ce_smp;
-reg [27:0] smp_sum = 0;
-wire [28:0] smp_next = {1'b0, smp_sum} + {1'b0, clk_smp};
-wire [28:0] smp_sub  = smp_next - {1'b0, clock_rate};
+wire [27:0] smp_sum;
+wire [28:0] smp_next, smp_sub;
+wire        smp_next_co, smp_sub_lt;
+dsp_addsub48 #(.W(29)) u_smp_add (
+	.a({1'b0, smp_sum}), .b({1'b0, clk_smp}), .en(1'b1), .sub(1'b0), .cin(1'b0),
+	.y(smp_next), .cout(smp_next_co)
+);
+dsp_addsub48 #(.W(29)) u_smp_sub (
+	.a(smp_next), .b({1'b0, clock_rate}), .en(1'b1), .sub(1'b1), .cin(1'b0),
+	.y(smp_sub), .cout(smp_sub_lt)
+);
+dsp_cnt48 #(.W(28)) u_smp_sum (
+	.clk(clk), .rst_n(rst_n), .clr(1'b0),
+	.load_en(1'b1), .load_val(!smp_sub_lt ? smp_sub[27:0] : smp_next[27:0]),
+	.en(1'b0), .sub(1'b0), .step(28'd0), .cin(1'b0),
+	.q(smp_sum)
+);
 always @(posedge clk) begin
-	if(!rst_n) begin
-		smp_sum <= 28'd0;
-		ce_smp  <= 1'b0;
-	end else if(smp_next >= {1'b0, clock_rate}) begin
-		smp_sum <= smp_sub[27:0];
-		ce_smp  <= 1'b1;
-	end else begin
-		smp_sum <= smp_next[27:0];
-		ce_smp  <= 1'b0;
-	end
+	if(!rst_n) ce_smp <= 1'b0;
+	else       ce_smp <= !smp_sub_lt;
 end
 
 reg sample_rate_active;
@@ -622,16 +628,18 @@ wire dma_restart_possible = ~tr0 || (
 	(~dma_in_progress || dma_auto_restart)
 );
 
-reg [15:0] len_left;
-always @(posedge clk) begin
-	if(!rst_n)                                                      len_left <= 16'd0;
-	else if(sw_reset || highspeed_reset)                            len_left <= 16'd0;
-	else if((dma_single_start && ~highspeed_mode) || cmd_pause_dac) len_left <= { write_buffer[7:0], write_buffer[15:8] };
-	else if(dma_auto_start || dma_auto_restart || highspeed_start)  len_left <= { block_size };
-	else if((dma_valid|dma_ack_stereo) && len_left > 16'd0)         len_left <= len_left - 1'd1;
-	else if(pause_decrement && len_left > 16'd0)                    len_left <= len_left - 1'd1;
-	else if(pause_finished || dma_finished)                         len_left <= 16'd0;
-end
+wire        len_load_buf = (dma_single_start && ~highspeed_mode) || cmd_pause_dac;
+wire        len_load_en  = len_load_buf || dma_auto_start || dma_auto_restart || highspeed_start;
+wire [15:0] len_load_val = len_load_buf ? { write_buffer[7:0], write_buffer[15:8] } : block_size;
+wire        len_dec_en   = ((dma_valid | dma_ack_stereo) || pause_decrement) && (|len_left);
+wire        len_clr      = sw_reset || highspeed_reset || (!len_load_en && !len_dec_en && (pause_finished || dma_finished));
+wire [15:0] len_left;
+dsp_cnt48 #(.W(16)) u_sdsp_len_left (
+	.clk(clk), .rst_n(rst_n), .clr(len_clr),
+	.load_en(len_load_en), .load_val(len_load_val),
+	.en(len_dec_en), .sub(1'b1), .step(16'd0), .cin(1'b1),
+	.q(len_left)
+);
 
 reg dma_in_progress;
 always @(posedge clk) begin

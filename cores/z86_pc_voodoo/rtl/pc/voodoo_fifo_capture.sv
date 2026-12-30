@@ -3,7 +3,7 @@
 // + batched HEAD_ADDR publication + non-blocking local status/register reads.
 `timescale 1ns/1ps
 module voodoo_fifo_capture #(
-    parameter [31:0] SLICE_BASE    = 32'h5F00_0000,
+    parameter [31:0] SLICE_BASE    = 32'h4E00_0000,
     parameter [31:0] RING_ENTRIES  = 32'd1302528,    // 0x9F0000 / 8
     parameter        INIT_HEADER   = 1'b1,
     parameter        DIRECT_MIRROR = 1'b1
@@ -21,7 +21,7 @@ module voodoo_fifo_capture #(
     input  wire [3:0]  mmio_be,
     input  wire [31:0] mmio_wdata,
     output wire        mmio_hit,
-    output reg         mmio_done,
+    output wire        mmio_done,
     output reg  [31:0] mmio_rdata,
 
     input  wire        vretrace,
@@ -87,8 +87,8 @@ module voodoo_fifo_capture #(
     wire is_fbiinit2_rd = is_reg && (boff[9:2] == 8'h86);
     wire is_dacdata_wr  = is_reg && (boff[9:2] == 8'h8b);
     wire is_sync_wr     = is_reg && ((boff[9:2] == 8'h48) ||
-                                     (boff[9:2] == 8'h49) ||
-                                     (boff[9:2] == 8'h4A));
+                                     (boff[9:2] == 8'h49));
+    wire is_swap_wr     = is_reg &&  (boff[9:2] == 8'h4A);
     wire is_lfb_mirror_wr = DIRECT_MIRROR && (is_lfb && !boff_acc[21]);
 
     localparam [4:0] S_RESET_INIT = 5'd0,
@@ -107,7 +107,8 @@ module voodoo_fifo_capture #(
                      S_DONE       = 5'd13,
                      S_FULL_WAIT  = 5'd14,
                      S_RD_LFB     = 5'd15,
-                     S_RD_FLAGS   = 5'd16;
+                     S_RD_FLAGS   = 5'd16,
+                     S_RD_L3_EVAL = 5'd17;
     reg [4:0] state, ret_state, rd_ret_state;
 
     localparam int PQ_BITS  = 9;
@@ -129,7 +130,9 @@ module voodoo_fifo_capture #(
     wire       drain_active = (d_state != D_IDLE);
     reg [4:0]  d_burst_len;
     reg [4:0]  d_beats_left;
-    reg [4:0]  d_head_unpub;
+    reg [6:0]  d_head_unpub;
+    // Pipeline up to 7 outstanding HP2 write bursts; wait for b_inflight==0 only before HEAD_ADDR.
+    reg [3:0]  b_inflight;
     reg        d_need_mirror;
     reg [23:0] d_off;
     reg [31:0] d_data;
@@ -149,7 +152,156 @@ module voodoo_fifo_capture #(
 
     wire        pq_full  = (pq_count >= PQ_DEPTH);
     wire        pq_empty = (pq_count == 0);
-    wire [31:0] pq_used  = head - tail_shadow + {22'd0, pq_count} + {27'd0, d_head_unpub} + (drain_active ? 32'd16 : 32'd0);
+
+    wire [31:0] head_dsp, head_ddr_dsp, slot_dsp, captured_writes_dsp, enq_seq_dsp, clamp_violations_dsp;
+    wire [25:0] sync_timer_dsp;
+    wire [31:0] head_minus_tail_c, pq_used, ring_free_q_w, ring_free_rd, slots_to_wrap;
+    wire [31:0] l3_ring_used_c, head_p1_c, enq_seq_p1_c, slot_plus_blen_c, slot_minus_ring_c;
+    wire [31:0] d0_c, d1_c, d2_c, d3_c;
+    wire        pq_space_lt_c, ring_low_lt_c, head_tail_lt_c, slot_lt_ring_c;
+    wire [31:0] pq_space_y, ring_low_y, head_tail_y;
+    wire        u_hmt_co, u_pqu_co, u_rfq_co, u_rfr_co, u_stw_co, u_l3r_co, u_hp1_co, u_ep1_co;
+    wire        u_spb_co, u_d0_co, u_d1_co, u_d2_co, u_d3_co;
+    wire [31:0] pq_extra_c = {22'd0, pq_count} + {25'd0, d_head_unpub} + (drain_active ? 32'd16 : 32'd0);
+
+    always @* begin
+        head             = head_dsp;
+        head_ddr         = head_ddr_dsp;
+        slot             = slot_dsp;
+        captured_writes  = captured_writes_dsp;
+        enq_seq          = enq_seq_dsp;
+        clamp_violations = clamp_violations_dsp;
+        sync_timer       = sync_timer_dsp;
+    end
+
+    dsp_addsub48 #(.W(32)) u_head_minus_tail (
+        .a(head_dsp), .b(tail_shadow), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(head_minus_tail_c), .cout(u_hmt_co)
+    );
+    dsp_addsub48 #(.W(32)) u_pq_used (
+        .a(head_minus_tail_c), .b(pq_extra_c), .en(1'b1), .sub(1'b0), .cin(1'b0),
+        .y(pq_used), .cout(u_pqu_co)
+    );
+    dsp_addsub48 #(.W(32)) u_pq_space_cmp (
+        .a(pq_used), .b(RING_ENTRIES - 32'd4), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(pq_space_y), .cout(pq_space_lt_c)
+    );
+    dsp_addsub48 #(.W(32)) u_ring_low_cmp (
+        .a(ring_used_q), .b(RING_ENTRIES - (RING_ENTRIES >> 4)), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(ring_low_y), .cout(ring_low_lt_c)
+    );
+    dsp_addsub48 #(.W(32)) u_head_tail_cmp (
+        .a(head_minus_tail_c), .b(RING_ENTRIES), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(head_tail_y), .cout(head_tail_lt_c)
+    );
+    dsp_addsub48 #(.W(32)) u_ring_free_q (
+        .a(RING_ENTRIES), .b(ring_used_q), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(ring_free_q_w), .cout(u_rfq_co)
+    );
+    dsp_addsub48 #(.W(32)) u_ring_free_rd (
+        .a(RING_ENTRIES), .b(l3_ring_used_q), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(ring_free_rd), .cout(u_rfr_co)
+    );
+    dsp_addsub48 #(.W(32)) u_slots_to_wrap (
+        .a(RING_ENTRIES), .b(slot_dsp), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(slots_to_wrap), .cout(u_stw_co)
+    );
+    dsp_addsub48 #(.W(32)) u_l3_ring_used (
+        .a(head_dsp), .b(rd_data_q[31:0]), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(l3_ring_used_c), .cout(u_l3r_co)
+    );
+    dsp_addsub48 #(.W(32)) u_head_p1 (
+        .a(head_dsp), .b(32'd0), .en(1'b1), .sub(1'b0), .cin(1'b1),
+        .y(head_p1_c), .cout(u_hp1_co)
+    );
+    dsp_addsub48 #(.W(32)) u_enq_seq_p1 (
+        .a(enq_seq_dsp), .b(32'd0), .en(1'b1), .sub(1'b0), .cin(1'b1),
+        .y(enq_seq_p1_c), .cout(u_ep1_co)
+    );
+    dsp_addsub48 #(.W(32)) u_slot_plus_blen (
+        .a(slot_dsp), .b({27'd0, d_burst_len}), .en(1'b1), .sub(1'b0), .cin(1'b0),
+        .y(slot_plus_blen_c), .cout(u_spb_co)
+    );
+    dsp_addsub48 #(.W(32)) u_slot_minus_ring (
+        .a(slot_plus_blen_c), .b(RING_ENTRIES), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(slot_minus_ring_c), .cout(slot_lt_ring_c)
+    );
+    dsp_addsub48 #(.W(32)) u_swap_d0 (
+        .a(rd_data_q[31:0]), .b(swap_seq[0]), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(d0_c), .cout(u_d0_co)
+    );
+    dsp_addsub48 #(.W(32)) u_swap_d1 (
+        .a(rd_data_q[31:0]), .b(swap_seq[1]), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(d1_c), .cout(u_d1_co)
+    );
+    dsp_addsub48 #(.W(32)) u_swap_d2 (
+        .a(rd_data_q[31:0]), .b(swap_seq[2]), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(d2_c), .cout(u_d2_co)
+    );
+    dsp_addsub48 #(.W(32)) u_swap_d3 (
+        .a(rd_data_q[31:0]), .b(swap_seq[3]), .en(1'b1), .sub(1'b1), .cin(1'b0),
+        .y(d3_c), .cout(u_d3_co)
+    );
+
+    wire d_burst_bwait_fire = (d_state == D_BURST_BWAIT) && (!m_axi_awvalid || m_axi_awready);
+    wire d_head_send_fire   = (d_state == D_HEAD_SEND) && m_axi_bvalid && m_axi_bready;
+    wire s_wr_head_fire     = (state == S_WR_HEAD);
+    wire s_idle_wr_be       = (state == S_IDLE) && mmio_valid && mmio_hit && mmio_write && (|mmio_be);
+    wire clamp_inc_en       = ((state == S_AXI_WR) && !in_slice(w_addr)) ||
+                              ((state == S_AXI_RD) && !in_slice(r_addr));
+    wire sync_timer_clr     = (!(sync_req || swap_stall)) || !ring_pending ||
+                              (tail_shadow != sync_seen_tail) ||
+                              (s_idle_wr_be && is_sync_wr);
+    wire sync_timer_inc     = !sync_timer_clr && !sync_expired && !(&sync_timer_dsp);
+
+    dsp_cnt48 #(.W(32)) u_cnt_head (
+        .clk(clk), .rst_n(rst_n), .clr(1'b0),
+        .load_en(d_head_send_fire), .load_val(head_ddr_dsp),
+        .en(s_wr_head_fire), .sub(1'b0), .step(32'd0), .cin(1'b1),
+        .q(head_dsp)
+    );
+    dsp_cnt48 #(.W(32)) u_cnt_head_ddr (
+        .clk(clk), .rst_n(rst_n), .clr(1'b0),
+        .load_en(s_wr_head_fire && !d_burst_bwait_fire), .load_val(head_p1_c),
+        .en(d_burst_bwait_fire), .sub(1'b0), .step({27'd0, d_burst_len}), .cin(1'b0),
+        .q(head_ddr_dsp)
+    );
+    dsp_cnt48 #(.W(32)) u_cnt_captured_writes (
+        .clk(clk), .rst_n(rst_n), .clr(1'b0),
+        .load_en(1'b0), .load_val(32'd0),
+        .en(d_burst_bwait_fire || s_wr_head_fire), .sub(1'b0),
+        .step(d_burst_bwait_fire ? {27'd0, d_burst_len} : 32'd1), .cin(1'b0),
+        .q(captured_writes_dsp)
+    );
+    dsp_cnt48 #(.W(32)) u_cnt_enq_seq (
+        .clk(clk), .rst_n(rst_n), .clr(1'b0),
+        .load_en(1'b0), .load_val(32'd0),
+        .en(do_enq || s_wr_head_fire), .sub(1'b0), .step(32'd0), .cin(1'b1),
+        .q(enq_seq_dsp)
+    );
+    dsp_cnt48 #(.W(32)) u_cnt_slot (
+        .clk(clk), .rst_n(rst_n),
+        .clr(!d_burst_bwait_fire && s_wr_head_fire && (slot_dsp == RING_ENTRIES - 32'd1)),
+        .load_en(d_burst_bwait_fire && !slot_lt_ring_c), .load_val(slot_minus_ring_c),
+        .en(d_burst_bwait_fire || s_wr_head_fire), .sub(1'b0),
+        .step(d_burst_bwait_fire ? {27'd0, d_burst_len} : 32'd1), .cin(1'b0),
+        .q(slot_dsp)
+    );
+    dsp_cnt48 #(.W(32)) u_cnt_clamp_violations (
+        .clk(clk), .rst_n(rst_n), .clr(1'b0),
+        .load_en(1'b0), .load_val(32'd0),
+        .en(clamp_inc_en), .sub(1'b0), .step(32'd0), .cin(1'b1),
+        .q(clamp_violations_dsp)
+    );
+    dsp_cnt48 #(.W(26)) u_cnt_sync_timer (
+        .clk(clk), .rst_n(rst_n), .clr(sync_timer_clr),
+        .load_en(1'b0), .load_val(26'd0),
+        .en(sync_timer_inc), .sub(1'b0), .step(26'd0), .cin(1'b1),
+        .q(sync_timer_dsp)
+    );
+    wire unused_voodoo_dsp = ^{u_hmt_co, u_pqu_co, u_rfq_co, u_rfr_co, u_stw_co, u_l3r_co,
+                               u_hp1_co, u_ep1_co, u_spb_co, u_d0_co, u_d1_co, u_d2_co, u_d3_co,
+                               pq_space_y, ring_low_y, head_tail_y};
 
     reg [31:0] slot;
     reg [31:0] head_ddr;
@@ -178,30 +330,51 @@ module voodoo_fifo_capture #(
         in_slice = (a >= SLICE_BASE) && (a < SLICE_END) && (a[2:0] == 3'b000);
     endfunction
 
+    reg         mmio_done_q;
+    reg         ring_space_ok_q;
+    reg  [31:0] enq_seq;
+    reg  [31:0] swap_seq [0:3];
+    reg  [1:0]  swap_wr_ptr, swap_rd_ptr;
+    reg  [2:0]  swap_cnt;
+    reg         swap_ge2_q;
+    reg         swap_drained_q;
+    reg         swap_pub_pend;
+    reg  [3:0]  l3_slot_done_q;
+    reg         l3_head_eq_tail_q;
+    reg  [31:0] l3_ring_used_q;
+    wire        swap_stall = swap_ge2_q;
+
+    // Registered ring occupancy derivatives to eliminate 32-bit subtractors on
+    // read_needs_drain and sst_status -> mmio_rdata/CE paths.
+    reg  [31:0] ring_used_q;
+    reg         ring_low_q;
+    reg  [15:0] memfifo_free_q;
+
     reg  [25:0] sync_timer;
     reg         sync_expired;
     reg  [31:0] sync_seen_tail;
     reg         daemon_alive;
     reg         sync_req;
-    wire        ring_pending = (head != tail_shadow) || !pq_empty || drain_active || (d_head_unpub != 0);
-    wire        sync_busy    = sync_req && ring_pending && daemon_alive && !sync_expired;
-    wire        busy = ((state != S_IDLE) && (state != S_DONE) && (state != S_RD_L3) && (state != S_RD_FLAGS)) || sync_busy;
-    wire [31:0] ring_used = head - tail_shadow;
-    wire [31:0] ring_free = RING_ENTRIES - ring_used;
-    wire        ring_low  = (ring_used >= (RING_ENTRIES - (RING_ENTRIES >> 4)));
-    wire [15:0] memfifo_free = (ring_free > 32'hFFFF) ? 16'hFFFF : ring_free[15:0];
-    wire [31:0] ring_free_rd = RING_ENTRIES - (head - rd_data_q[31:0]);
+    wire        ring_pending = (head != tail_shadow) || !pq_empty || drain_active || (d_head_unpub != 0) || (b_inflight != 4'd0);
+    wire        sync_busy    = (sync_req || swap_ge2_q) && ring_pending && daemon_alive && !sync_expired;
+    wire        busy = ((state != S_IDLE) && (state != S_DONE) && (state != S_RD_L3) && (state != S_RD_L3_EVAL) && (state != S_RD_FLAGS)) || sync_busy;
     wire [15:0] memfifo_free_rd = (ring_free_rd > 32'hFFFF) ? 16'hFFFF : ring_free_rd[15:0];
     wire [9:0]  pq_free_slots = PQ_DEPTH - pq_count;
     wire [5:0]  pci_fifo_free = (pq_free_slots >= 10'd63) ? 6'h3F : pq_free_slots[5:0];
-    assign sst_status = {1'b0, 3'd0, memfifo_free, displayed_buffer,
-                         busy, 1'b0, busy, vretrace, pci_fifo_free};
+    // SST-1 status[6] is active-low vertical retrace (1=active display, 0=in vblank/retrace).
+    // Synthesize from the 60 Hz vretrace_line counter (0..479 active, 480..524 retrace) so it
+    // toggles reliably even when VGA_ONDEMAND_SCANOUT=1 ties video_vsync to 0.
+    wire        sst_vretrace_n = (vretrace_line < 12'd480);
+    assign sst_status = {1'b0, swap_cnt[2:0], memfifo_free_q, displayed_buffer,
+                         busy, 1'b0, busy, sst_vretrace_n, pci_fifo_free};
 
-    wire read_needs_drain = (is_status_rd && (sync_req || ring_low)) || (is_lfb && !boff[21]);
-    wire drain_not_quiet  = !pq_empty || drain_active || (d_head_unpub != 0);
+    // Refresh TAIL_ADDR whenever any swap is pending (!swap_drained_q) so swap_cnt
+    // accurately decrements 1->0 for games polling grBufferNumPending()==0 (e.g. Carmageddon),
+    // while still returning busy=0 for rem_swaps<2 (full triple buffering).
+    wire read_needs_drain = (is_status_rd && (sync_req || !swap_drained_q || ring_low_q)) || (is_lfb && !boff[21]);
+    wire drain_not_quiet  = !pq_empty || drain_active || (d_head_unpub != 0) || (b_inflight != 4'd0);
 
     wire [31:0] entry_addr    = SLICE_BASE + RING_OFF + {8'd0, slot[20:0], 3'b000};
-    wire [31:0] slots_to_wrap = RING_ENTRIES - slot;
     wire [9:0]  beats_to_4kb  = 10'd512 - {1'b0, entry_addr[11:3]};
     wire [4:0]  lim_q         = (pq_count >= 10'd16) ? 5'd16 : pq_count[4:0];
     wire [4:0]  lim_wrap      = (slots_to_wrap >= 32'd16) ? 5'd16 : slots_to_wrap[4:0];
@@ -233,11 +406,16 @@ module voodoo_fifo_capture #(
     wire [63:0] mirror_data = {req_data, req_data};
 
     wire do_enq = (state == S_IDLE) && mmio_valid && mmio_hit && mmio_write && (|mmio_be) &&
-                  !pq_full && (pq_used < RING_ENTRIES) && hdr_ready;
+                  !pq_full && ring_space_ok_q && hdr_ready;
     wire do_enq_lfb = do_enq && is_lfb_mirror_wr;
+    wire fast_wr_zero_be = (state == S_IDLE) && mmio_valid && mmio_hit && mmio_write && !(|mmio_be);
+    wire fast_wr_accept  = do_enq || fast_wr_zero_be;
+    assign mmio_done     = mmio_done_q || fast_wr_accept;
 
+    // Batch HEAD_ADDR publication to 64 entries (4x fewer HP2 round-trips on Blood/Carmageddon)
+    // while still flushing immediately on queue idle, swapbufferCMD, or sync/LFB read.
     wire want_head_pub = (d_head_unpub != 0) &&
-                         ((d_head_unpub >= 5'd16) || pq_empty ||
+                         ((d_head_unpub >= 7'd64) || pq_empty || swap_pub_pend ||
                           (mmio_valid && mmio_hit && !mmio_write && read_needs_drain));
 
     reg do_deq;
@@ -245,7 +423,7 @@ module voodoo_fifo_capture #(
     always @* begin
         do_deq = 1'b0;
         do_deq_lfb = 1'b0;
-        if (d_state == D_IDLE && !guest_axi_busy && hdr_ready && !want_head_pub && !pq_empty) begin
+        if (d_state == D_IDLE && !guest_axi_busy && hdr_ready && !want_head_pub && !pq_empty && (b_inflight < 4'd6)) begin
             do_deq = 1'b1;
         end else if (d_state == D_PREFETCH && d_burst_len > 5'd1) begin
             do_deq = 1'b1;
@@ -268,15 +446,24 @@ module voodoo_fifo_capture #(
             ret_state <= S_IDLE;
             rd_ret_state <= S_IDLE;
             hdr_ready <= !INIT_HEADER;
-            head <= 32'd0;
-            head_ddr <= 32'd0;
-            slot <= 32'd0;
             tail_shadow <= 32'd0;
             prod_dropped <= 32'd0;
-            clamp_violations <= 32'd0;
-            captured_writes <= 32'd0;
             init_idx <= 4'd0;
-            mmio_done <= 1'b0;
+            mmio_done_q <= 1'b0;
+            ring_space_ok_q <= 1'b1;
+            swap_wr_ptr <= 2'd0;
+            swap_rd_ptr <= 2'd0;
+            swap_cnt <= 3'd0;
+            swap_ge2_q <= 1'b0;
+            swap_drained_q <= 1'b1;
+            swap_pub_pend <= 1'b0;
+            l3_slot_done_q <= 4'd0;
+            l3_head_eq_tail_q <= 1'b1;
+            l3_ring_used_q <= 32'd0;
+            ring_used_q <= 32'd0;
+            ring_low_q <= 1'b0;
+            memfifo_free_q <= 16'hFFFF;
+            for (di = 0; di < 4; di = di + 1) swap_seq[di] <= 32'd0;
             mmio_rdata <= 32'd0;
             dac_read_result <= 8'd0;
             fbiinit2_store <= 32'd0;
@@ -300,7 +487,6 @@ module voodoo_fifo_capture #(
             vretrace_prev <= 1'b0;
             vline_div     <= 12'd0;
             vretrace_line <= 12'd0;
-            sync_timer    <= 26'd0;
             sync_expired  <= 1'b0;
             sync_seen_tail <= 32'd0;
             daemon_alive  <= 1'b0;
@@ -311,18 +497,21 @@ module voodoo_fifo_capture #(
             d_state <= D_IDLE;
             d_burst_len <= 5'd0;
             d_beats_left <= 5'd0;
-            d_head_unpub <= 5'd0;
+            d_head_unpub <= 7'd0;
+            b_inflight   <= 4'd0;
             d_need_mirror <= 1'b0;
             d_off <= 24'd0; d_data <= 32'd0; d_be <= 4'd0; d_tex0 <= 1'b0; d_lfb <= 1'b0;
         end else begin
-            mmio_done <= 1'b0;
-            if (!sync_req || !ring_pending || tail_shadow != sync_seen_tail) begin
+            mmio_done_q <= 1'b0;
+            ring_space_ok_q <= pq_space_lt_c;
+            ring_used_q <= head_minus_tail_c;
+            ring_low_q <= !ring_low_lt_c;
+            memfifo_free_q <= (ring_free_q_w > 32'hFFFF) ? 16'hFFFF : ring_free_q_w[15:0];
+            if ((!(sync_req || swap_stall)) || !ring_pending || tail_shadow != sync_seen_tail) begin
                 sync_seen_tail <= tail_shadow;
-                sync_timer <= 26'd0;
                 sync_expired <= 1'b0;
             end else if (!sync_expired) begin
                 if (&sync_timer) sync_expired <= 1'b1;
-                else sync_timer <= sync_timer + 26'd1;
             end
             vretrace_prev <= vretrace;
             if (vretrace && !vretrace_prev) begin
@@ -354,46 +543,46 @@ module voodoo_fifo_capture #(
                 if (mmio_valid && mmio_hit && !(!mmio_write && read_needs_drain && drain_not_quiet)) begin
                     if (!mmio_write) begin
                         if (is_status_rd) begin
-                            if (sync_req || ring_low) begin
+                            if (sync_req || !swap_drained_q || ring_low_q) begin
                                 r_addr <= TAIL_ADDR;
                                 rd_ret_state <= S_RD_L3;
                                 state <= S_AXI_RD;
                             end else begin
                                 mmio_rdata <= sst_status & ~32'h0000_0380;
-                                mmio_done <= 1'b1;
+                                mmio_done_q <= 1'b1;
                                 state <= S_DONE;
                             end
                         end else if (is_fbiinit2_rd && init_enable[2]) begin
                             mmio_rdata <= {24'd0, dac_read_result};
-                            mmio_done <= 1'b1;
+                            mmio_done_q <= 1'b1;
                             state <= S_DONE;
                         end else if (is_fbiinit2_rd) begin
                             mmio_rdata <= fbiinit2_store;
-                            mmio_done <= 1'b1;
+                            mmio_done_q <= 1'b1;
                             state <= S_DONE;
                         end else if (is_reg && boff[9:2] == 8'h84) begin
                             mmio_rdata <= fbiinit0_store;
-                            mmio_done <= 1'b1;
+                            mmio_done_q <= 1'b1;
                             state <= S_DONE;
                         end else if (is_reg && boff[9:2] == 8'h85) begin
                             mmio_rdata <= fbiinit1_store;
-                            mmio_done <= 1'b1;
+                            mmio_done_q <= 1'b1;
                             state <= S_DONE;
                         end else if (is_reg && boff[9:2] == 8'h87) begin
                             mmio_rdata <= fbiinit3_store;
-                            mmio_done <= 1'b1;
+                            mmio_done_q <= 1'b1;
                             state <= S_DONE;
                         end else if (is_reg && boff[9:2] == 8'h80) begin
                             mmio_rdata <= fbiinit4_store;
-                            mmio_done <= 1'b1;
+                            mmio_done_q <= 1'b1;
                             state <= S_DONE;
                         end else if (is_reg && boff[9:2] == 8'h81) begin
                             mmio_rdata <= {20'd0, vretrace_line};
-                            mmio_done <= 1'b1;
+                            mmio_done_q <= 1'b1;
                             state <= S_DONE;
                         end else if (is_reg && boff[9:2] == 8'h82) begin
                             mmio_rdata <= {6'd0, vline_div[11:2], 4'd0, vretrace_line};
-                            mmio_done <= 1'b1;
+                            mmio_done_q <= 1'b1;
                             state <= S_DONE;
                         end else if (is_lfb && !boff[21]) begin
                             req_off <= boff;
@@ -402,7 +591,7 @@ module voodoo_fifo_capture #(
                             state <= S_AXI_RD;
                         end else begin
                             mmio_rdata <= 32'd0;
-                            mmio_done <= 1'b1;
+                            mmio_done_q <= 1'b1;
                             state <= S_DONE;
                         end
                     end else if (|mmio_be) begin
@@ -428,61 +617,116 @@ module voodoo_fifo_capture #(
                         if (is_reg && boff[9:2] == 8'h80) fbiinit4_store <= mmio_wdata;
                         if (is_sync_wr) begin
                             sync_req <= 1'b1;
-                            sync_timer <= 26'd0;
                             sync_expired <= 1'b0;
                         end
                         req_be   <= mmio_be;
                         req_tex0 <= is_tex0;
                         req_lfb  <= is_lfb;
-                        if (!pq_full && (pq_used < RING_ENTRIES) && hdr_ready) begin
+                        if (!pq_full && ring_space_ok_q && hdr_ready) begin
                             pq_mem[pq_wptr] <= {is_lfb, is_tex0, mmio_be, mmio_wdata, boff_acc};
                             pq_wptr <= pq_wptr + 9'd1;
-                            mmio_done <= 1'b1;
-                            state <= S_DONE;
+                            if (is_swap_wr) begin
+                                swap_pub_pend <= 1'b1;
+                                if (swap_cnt < 3'd4) begin
+                                    swap_seq[swap_wr_ptr] <= enq_seq_p1_c;
+                                    swap_wr_ptr <= swap_wr_ptr + 2'd1;
+                                    swap_cnt <= swap_cnt + 3'd1;
+                                    swap_ge2_q <= (swap_cnt >= 3'd1);
+                                    swap_drained_q <= 1'b0;
+                                end
+                            end
+                            // 1-cycle combinational accept via fast_wr_accept: stay in S_IDLE (no S_DONE bubble)
+                            state <= S_IDLE;
                         end else if (pq_full || drain_not_quiet) begin
                             state <= S_IDLE;
-                        end else if ((head - tail_shadow) >= RING_ENTRIES) begin
+                        end else if (!head_tail_lt_c) begin
                             r_addr <= TAIL_ADDR;
                             rd_ret_state <= S_RD_TAIL;
                             state <= S_AXI_RD;
                         end else begin
+                            if (is_swap_wr) begin
+                                swap_pub_pend <= 1'b1;
+                                if (swap_cnt < 3'd4) begin
+                                    swap_seq[swap_wr_ptr] <= enq_seq_p1_c;
+                                    swap_wr_ptr <= swap_wr_ptr + 2'd1;
+                                    swap_cnt <= swap_cnt + 3'd1;
+                                    swap_ge2_q <= (swap_cnt >= 3'd1);
+                                    swap_drained_q <= 1'b0;
+                                end
+                            end
                             state <= S_WR_ENTRY;
                         end
                     end else begin
-                        mmio_done <= 1'b1;
-                        state <= S_DONE;
+                        // Zero-BE write accepted combinationally via fast_wr_zero_be
+                        state <= S_IDLE;
                     end
                 end
             end
-            S_RD_L3: begin
+            S_RD_L3: begin : s_rd_l3_blk
+                // Stage 1: evaluate all 4 swap_seq comparisons in parallel via DSP48E2 subtractors
+                // and capture tail_shadow + ring_used before S_RD_L3_EVAL.
                 tail_shadow <= rd_data_q[31:0];
-                if (sync_req && (head != rd_data_q[31:0])) begin
+                l3_head_eq_tail_q <= (head == rd_data_q[31:0]);
+                l3_ring_used_q <= l3_ring_used_c;
+                l3_slot_done_q <= {!d3_c[31], !d2_c[31], !d1_c[31], !d0_c[31]};
+                state <= S_RD_L3_EVAL;
+            end
+            S_RD_L3_EVAL: begin : s_rd_l3_eval_blk
+                // Stage 2: pure FF/LUT prefix count of completed swaps (0 32-bit subtractors).
+                reg       sd0, sd1, sd2, sd3;
+                reg [2:0] done_swaps;
+                reg [2:0] rem_swaps;
+                sd0 = l3_slot_done_q[swap_rd_ptr];
+                sd1 = l3_slot_done_q[swap_rd_ptr + 2'd1];
+                sd2 = l3_slot_done_q[swap_rd_ptr + 2'd2];
+                sd3 = l3_slot_done_q[swap_rd_ptr + 2'd3];
+                if (swap_cnt >= 3'd1 && sd0) begin
+                    if (swap_cnt >= 3'd2 && sd1) begin
+                        if (swap_cnt >= 3'd3 && sd2) begin
+                            if (swap_cnt >= 3'd4 && sd3) done_swaps = 3'd4;
+                            else                         done_swaps = 3'd3;
+                        end else                         done_swaps = 3'd2;
+                    end else                             done_swaps = 3'd1;
+                end else                                 done_swaps = 3'd0;
+                rem_swaps = swap_cnt - done_swaps;
+                swap_rd_ptr    <= swap_rd_ptr + done_swaps[1:0];
+                swap_cnt       <= rem_swaps;
+                swap_ge2_q     <= (rem_swaps >= 3'd2);
+                swap_drained_q <= (rem_swaps == 3'd0);
+                if ((sync_req && !l3_head_eq_tail_q) || (rem_swaps >= 3'd2)) begin
                     r_addr <= FLAGS_ADDR;
                     rd_ret_state <= S_RD_FLAGS;
                     state <= S_AXI_RD;
                 end else begin
-                    if (head == rd_data_q[31:0])
+                    if (l3_head_eq_tail_q)
                         sync_req <= 1'b0;
-                    mmio_rdata <= {1'b0, 3'd0, memfifo_free_rd, displayed_buffer,
-                                   3'b000, vretrace, pci_fifo_free};
-                    mmio_done <= 1'b1;
+                    mmio_rdata <= {1'b0, rem_swaps[2:0], memfifo_free_rd, displayed_buffer,
+                                   3'b000, sst_vretrace_n, pci_fifo_free};
+                    mmio_done_q <= 1'b1;
                     state <= S_DONE;
                 end
             end
             S_RD_FLAGS: begin
                 daemon_alive <= rd_data_q[8];
-                if (sync_req && rd_data_q[8] && !sync_expired && (head != tail_shadow))
+                if (rd_data_q[8] && !sync_expired &&
+                    ((sync_req && (head != tail_shadow)) || swap_ge2_q))
                     mmio_rdata <= (sst_status & ~32'h0000_0100) | 32'h0000_0280;
                 else begin
                     sync_req <= 1'b0;
+                    if (!rd_data_q[8] || sync_expired) begin
+                        swap_cnt       <= 3'd0;
+                        swap_ge2_q     <= 1'b0;
+                        swap_drained_q <= 1'b1;
+                        swap_rd_ptr    <= swap_wr_ptr;
+                    end
                     mmio_rdata <= sst_status & ~32'h0000_0380;
                 end
-                mmio_done <= 1'b1;
+                mmio_done_q <= 1'b1;
                 state <= S_DONE;
             end
             S_RD_LFB: begin
                 mmio_rdata <= req_off[2] ? rd_data_q[63:32] : rd_data_q[31:0];
-                mmio_done <= 1'b1;
+                mmio_done_q <= 1'b1;
                 state <= S_DONE;
             end
             S_RD_TAIL: begin
@@ -490,7 +734,7 @@ module voodoo_fifo_capture #(
                 state <= S_CHECK;
             end
             S_CHECK: begin
-                if ((head - tail_shadow) >= RING_ENTRIES) begin
+                if (!head_tail_lt_c) begin
                     full_timer <= 8'd0;
                     state <= S_FULL_WAIT;
                 end else
@@ -520,14 +764,10 @@ module voodoo_fifo_capture #(
             end
             S_WR_HEAD: begin
                 w_addr <= HEAD_ADDR;
-                w_data <= {32'd0, head + 32'd1};
+                w_data <= {32'd0, head_p1_c};
                 w_strb <= 8'h0F;
                 ret_state <= S_DONE;
-                captured_writes <= captured_writes + 32'd1;
-                head <= head + 32'd1;
-                head_ddr <= head + 32'd1;
-                slot <= (slot == RING_ENTRIES - 1) ? 32'd0 : slot + 32'd1;
-                mmio_done <= 1'b0;
+                mmio_done_q <= 1'b0;
                 state <= S_AXI_WR;
             end
             S_DONE: begin
@@ -535,9 +775,8 @@ module voodoo_fifo_capture #(
             end
             S_AXI_WR: begin
                 if (!in_slice(w_addr)) begin
-                    clamp_violations <= clamp_violations + 32'd1;
                     state <= ret_state;
-                    if (ret_state == S_DONE) mmio_done <= 1'b1;
+                    if (ret_state == S_DONE) mmio_done_q <= 1'b1;
                 end else begin
                     m_axi_awaddr  <= w_addr;
                     m_axi_awlen   <= 8'd0;
@@ -556,12 +795,11 @@ module voodoo_fifo_capture #(
                 if (m_axi_bvalid && m_axi_bready) begin
                     m_axi_bready <= 1'b0;
                     state <= ret_state;
-                    if (ret_state == S_DONE) mmio_done <= 1'b1;
+                    if (ret_state == S_DONE) mmio_done_q <= 1'b1;
                 end
             end
             S_AXI_RD: begin
                 if (!in_slice(r_addr)) begin
-                    clamp_violations <= clamp_violations + 32'd1;
                     rd_data_q <= 64'd0;
                     state <= rd_ret_state;
                 end else begin
@@ -583,20 +821,30 @@ module voodoo_fifo_capture #(
             endcase
 
             // ---------------- Tier 3 Burst Posted-Queue Drain FSM ----------------
+            // Continuously accept AXI B responses for pipelined drain bursts.
+            if (!guest_axi_busy) begin
+                m_axi_bready <= (b_inflight != 4'd0) || (d_state == D_HEAD_SEND);
+                if (m_axi_bvalid && m_axi_bready && (b_inflight != 4'd0))
+                    b_inflight <= b_inflight - 4'd1;
+            end
+
             case (d_state)
             D_IDLE: begin
                 if (!guest_axi_busy && hdr_ready) begin
                     if (want_head_pub) begin
-                        m_axi_awaddr  <= HEAD_ADDR;
-                        m_axi_awlen   <= 8'd0;
-                        m_axi_awvalid <= 1'b1;
-                        m_axi_wdata   <= {32'd0, head_ddr};
-                        m_axi_wstrb   <= 8'h0F;
-                        m_axi_wlast   <= 1'b1;
-                        m_axi_wvalid  <= 1'b1;
-                        m_axi_bready  <= 1'b1;
-                        d_state <= D_HEAD_SEND;
-                    end else if (!pq_empty) begin
+                        // Ensure all prior ring/mirror writes are visible in DDR before publishing HEAD_ADDR.
+                        if (b_inflight == 4'd0) begin
+                            m_axi_awaddr  <= HEAD_ADDR;
+                            m_axi_awlen   <= 8'd0;
+                            m_axi_awvalid <= 1'b1;
+                            m_axi_wdata   <= {32'd0, head_ddr};
+                            m_axi_wstrb   <= 8'h0F;
+                            m_axi_wlast   <= 1'b1;
+                            m_axi_wvalid  <= 1'b1;
+                            m_axi_bready  <= 1'b1;
+                            d_state <= D_HEAD_SEND;
+                        end
+                    end else if (!pq_empty && (b_inflight < 4'd6)) begin
                         d_burst_len  <= next_burst_len;
                         d_beats_left <= next_burst_len;
                         pq_rptr      <= pq_rptr + 9'd1;
@@ -615,6 +863,7 @@ module voodoo_fifo_capture #(
                 m_axi_wlast   <= (d_burst_len == 5'd1);
                 m_axi_wvalid  <= 1'b1;
                 m_axi_bready  <= 1'b1;
+                b_inflight    <= b_inflight + 4'd1 - ((m_axi_bvalid && m_axi_bready && b_inflight != 4'd0) ? 4'd1 : 4'd0);
                 if (d_burst_len > 5'd1) begin
                     pq_rptr <= pq_rptr + 9'd1;
                 end
@@ -639,15 +888,10 @@ module voodoo_fifo_capture #(
             end
             D_BURST_BWAIT: begin
                 if (m_axi_awvalid && m_axi_awready) m_axi_awvalid <= 1'b0;
-                if (m_axi_bvalid && m_axi_bready) begin
-                    m_axi_bready    <= 1'b0;
-                    captured_writes <= captured_writes + {27'd0, d_burst_len};
-                    head_ddr        <= head_ddr + {27'd0, d_burst_len};
-                    d_head_unpub    <= d_head_unpub + d_burst_len;
-                    if (slot + {27'd0, d_burst_len} >= RING_ENTRIES)
-                        slot <= slot + {27'd0, d_burst_len} - RING_ENTRIES;
-                    else
-                        slot <= slot + {27'd0, d_burst_len};
+                // Do NOT stall on BVALID: advance immediately once AW handshake completes!
+                if (!m_axi_awvalid || m_axi_awready) begin
+                    m_axi_awvalid   <= 1'b0;
+                    d_head_unpub    <= d_head_unpub + {2'd0, d_burst_len};
                     if (d_need_mirror) begin
                         m_axi_awaddr  <= {d_mirror_addr[31:3], 3'b000};
                         m_axi_awlen   <= 8'd0;
@@ -657,6 +901,7 @@ module voodoo_fifo_capture #(
                         m_axi_wlast   <= 1'b1;
                         m_axi_wvalid  <= 1'b1;
                         m_axi_bready  <= 1'b1;
+                        b_inflight    <= b_inflight + 4'd1 - ((m_axi_bvalid && m_axi_bready && b_inflight != 4'd0) ? 4'd1 : 4'd0);
                         d_state       <= D_MIRROR_SEND;
                     end else begin
                         d_state <= D_IDLE;
@@ -666,8 +911,10 @@ module voodoo_fifo_capture #(
             D_MIRROR_SEND: begin
                 if (m_axi_awvalid && m_axi_awready) m_axi_awvalid <= 1'b0;
                 if (m_axi_wvalid && m_axi_wready)   m_axi_wvalid  <= 1'b0;
-                if (m_axi_bvalid && m_axi_bready) begin
-                    m_axi_bready <= 1'b0;
+                // Pipeline mirror writes without waiting for BVALID (next burst starts immediately).
+                if ((!m_axi_awvalid || m_axi_awready) && (!m_axi_wvalid || m_axi_wready)) begin
+                    m_axi_awvalid <= 1'b0;
+                    m_axi_wvalid  <= 1'b0;
                     d_state      <= D_IDLE;
                 end
             end
@@ -676,8 +923,8 @@ module voodoo_fifo_capture #(
                 if (m_axi_wvalid && m_axi_wready)   m_axi_wvalid  <= 1'b0;
                 if (m_axi_bvalid && m_axi_bready) begin
                     m_axi_bready <= 1'b0;
-                    head         <= head_ddr;
-                    d_head_unpub <= 5'd0;
+                    d_head_unpub <= 7'd0;
+                    if (pq_empty) swap_pub_pend <= 1'b0;
                     d_state      <= D_IDLE;
                 end
             end

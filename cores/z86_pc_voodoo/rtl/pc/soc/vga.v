@@ -701,22 +701,26 @@ always @(posedge clk_vga) clk_rate <= clock_rate_vga;
 
 reg ce_video;
 reg [27:0] pixclk;
-reg [27:0] ce_video_sum;
+wire [27:0] ce_video_sum;
+wire [28:0] ce_video_next, ce_video_sub;
+wire        ce_video_next_co, ce_video_sub_lt;
+dsp_addsub48 #(.W(29)) u_vga_ce_add (
+	.a({1'b0, ce_video_sum}), .b({1'b0, pixclk}), .en(1'b1), .sub(1'b0), .cin(1'b0),
+	.y(ce_video_next), .cout(ce_video_next_co)
+);
+dsp_addsub48 #(.W(29)) u_vga_ce_sub (
+	.a(ce_video_next), .b({1'b0, clk_rate}), .en(1'b1), .sub(1'b1), .cin(1'b0),
+	.y(ce_video_sub), .cout(ce_video_sub_lt)
+);
+dsp_cnt48 #(.W(28)) u_vga_ce_sum (
+	.clk(clk_vga), .rst_n(vga_rst_n), .clr(1'b0),
+	.load_en(1'b1), .load_val(!ce_video_sub_lt ? ce_video_sub[27:0] : ce_video_next[27:0]),
+	.en(1'b0), .sub(1'b0), .step(28'd0), .cin(1'b0),
+	.q(ce_video_sum)
+);
 always @(posedge clk_vga) begin
-	if(~vga_rst_n) begin
-		ce_video_sum <= 28'd0;
-		ce_video <= 1'b0;
-	end
-	else begin
-		ce_video <= 1'b0;
-		if(ce_video_sum + pixclk >= clk_rate) begin
-			ce_video_sum <= ce_video_sum + pixclk - clk_rate;
-			ce_video <= 1'b1;
-		end
-		else begin
-			ce_video_sum <= ce_video_sum + pixclk;
-		end
-	end
+	if(~vga_rst_n) ce_video <= 1'b0;
+	else           ce_video <= !ce_video_sub_lt;
 end
 
 wire [4:0] clock_select = {crtc_reg31[7:6],crtc_reg34[1],general_clock_select};
@@ -730,11 +734,18 @@ always @(posedge clk_vga) begin
 	endcase
 end
 
+wire [27:0] clk_pix_cmp_y;
+wire        clk_rate_lt_pixclk;
+dsp_addsub48 #(.W(28)) u_vga_pixclk_cmp (
+	.a(clk_rate), .b(pixclk_orig), .en(1'b1), .sub(1'b1), .cin(1'b0),
+	.y(clk_pix_cmp_y), .cout(clk_rate_lt_pixclk)
+);
+
 generate
 if (ONDEMAND_SCANOUT) begin : gen_pixclk_ondemand
 	// DisplayPort on-demand scanout runs at native CRTC timing (vga_f60 = 0).
 	always @(posedge clk_vga) begin
-		pixclk <= (clk_rate < pixclk_orig) ? clk_rate : pixclk_orig;
+		pixclk <= clk_rate_lt_pixclk ? clk_rate : pixclk_orig;
 	end
 end else begin : gen_pixclk_stream
 	reg [31:0] pixcnt;
@@ -742,7 +753,7 @@ end else begin : gen_pixclk_stream
 	reg        old_sync;
 	always @(posedge clk_vga) begin
 		if(~vga_rst_n || ~vga_f60) begin
-			pixclk <= (clk_rate<pixclk_orig) ? clk_rate : pixclk_orig;
+			pixclk <= clk_rate_lt_pixclk ? clk_rate : pixclk_orig;
 			pixcnt <= 32'd0;
 			pix60 <= 32'd0;
 			old_sync <= 1'b0;
@@ -1259,15 +1270,17 @@ always @(posedge clk_vga) if (render_ce || scanline_request_accept) begin
 	else if(dot_memory_load_vertical_retrace_end) memory_panning_reg <= attrib_panning_value;
 end
 
-reg [15:0] memory_address;
-always @(posedge clk_vga) if (render_ce) begin
-	if(dot_memory_load_first_in_line_matched)  memory_address <= 16'd0;
-	else if(dot_memory_load_first_in_frame)    memory_address <= memory_address_start_reg;
-	else if(dot_memory_load_first_in_line)     memory_address <= (!scanline_skip_vertical_repeat &&
-	                                                             (memory_row_scan_double || memory_row_scan_reg < crtc_row_max)) ? memory_start_line :
-	                                                                                                                              memory_start_line + { 6'd0, crtc_address_offset[8:0], 1'b0 };
-	else if(dot_memory_load)                   memory_address <= memory_address + 16'd1;
-end
+wire [15:0] mem_addr_line_val = (!scanline_skip_vertical_repeat &&
+	(memory_row_scan_double || memory_row_scan_reg < crtc_row_max)) ?
+	memory_start_line : (memory_start_line + { 6'd0, crtc_address_offset[8:0], 1'b0 });
+wire [15:0] memory_address;
+dsp_cnt48 #(.W(16)) u_vga_mem_addr (
+	.clk(clk_vga), .rst_n(1'b1), .clr(render_ce && dot_memory_load_first_in_line_matched),
+	.load_en(render_ce && (dot_memory_load_first_in_frame || dot_memory_load_first_in_line)),
+	.load_val(dot_memory_load_first_in_frame ? memory_address_start_reg : mem_addr_line_val),
+	.en(render_ce && dot_memory_load), .sub(1'b0), .step(16'd0), .cin(1'b1),
+	.q(memory_address)
+);
 
 reg [4:0] memory_row_scan;
 always @(posedge clk_vga) if (render_ce) begin
@@ -1677,8 +1690,8 @@ localparam [2:0] VGA_H_TOTAL_EXTRA = 3'd4; // +5 = +4 zero-based
 localparam [0:0] VGA_V_TOTAL_EXTRA = 1'd1; // +2 = +1 zero-based
 
 reg  [3:0] dot_cnt;
-reg  [8:0] horiz_cnt;
-reg [10:0] vert_cnt;
+wire [8:0] horiz_cnt;
+wire [10:0] vert_cnt;
 
 wire  [8:0] horiz_total    = crtc_horizontal_total + VGA_H_TOTAL_EXTRA;
 wire [10:0] vert_total     = crtc_vertical_total   + VGA_V_TOTAL_EXTRA;
@@ -1724,31 +1737,29 @@ always @(posedge clk_vga) begin
 end
 
 // horiz_cnt (the character counter) is clocked by character_last_dot
-always @(posedge clk_vga) begin
-	if(scanline_request_accept)
-		horiz_cnt <= horiz_total - 1'b1;
-	else if(render_ce && character_last_dot) begin
-		if (horiz_last_cnt)       horiz_cnt <= 9'd0;
-		else                      horiz_cnt <= horiz_cnt + 1'd1;
-	end
-end
+dsp_cnt48 #(.W(9)) u_vga_horiz_cnt (
+	.clk(clk_vga), .rst_n(1'b1),
+	.clr(!scanline_request_accept && render_ce && character_last_dot && horiz_last_cnt),
+	.load_en(scanline_request_accept), .load_val(horiz_total - 9'd1),
+	.en(render_ce && character_last_dot), .sub(1'b0), .step(9'd0), .cin(1'b1),
+	.q(horiz_cnt)
+);
 
 // vert_cnt (the scanline counter) is clocked by HSYNC
-always @(posedge clk_vga) begin
-	if(scanline_request_accept)
-		vert_cnt <= scanline_y;
-	else if(render_ce && character_last_dot && hss) begin
-		if (vert_last_cnt)        vert_cnt <= 11'd0;
-		else                      vert_cnt <= vert_cnt + 1'd1;
-	end
-end
+dsp_cnt48 #(.W(11)) u_vga_vert_cnt (
+	.clk(clk_vga), .rst_n(1'b1),
+	.clr(!scanline_request_accept && render_ce && character_last_dot && hss && vert_last_cnt),
+	.load_en(scanline_request_accept), .load_val(scanline_y),
+	.en(render_ce && character_last_dot && hss), .sub(1'b0), .step(11'd0), .cin(1'b1),
+	.q(vert_cnt)
+);
 
 // In on-demand mode this second, minimal CRTC runs at the programmed native
 // pixel cadence. It preserves guest-visible display/retrace timing while the
 // renderer above advances only for requested HDMI source rows.
 reg [3:0] native_dot_cnt;
-reg [8:0] native_horiz_cnt;
-reg [10:0] native_vert_cnt;
+wire [8:0] native_horiz_cnt;
+wire [10:0] native_vert_cnt;
 reg native_dot_div;
 reg native_vsync;
 reg native_vblank;
@@ -1771,11 +1782,24 @@ wire native_vblank_start = ce_video && native_character_last && native_hss &&
 	native_vbs;
 wire native_retrace_end = ce_video && native_vsync_last && ~native_vsync;
 
+dsp_cnt48 #(.W(9)) u_vga_native_horiz_cnt (
+	.clk(clk_vga), .rst_n(vga_rst_n),
+	.clr(ce_video && native_character_last && native_horiz_last),
+	.load_en(1'b0), .load_val(9'd0),
+	.en(ce_video && native_character_last), .sub(1'b0), .step(9'd0), .cin(1'b1),
+	.q(native_horiz_cnt)
+);
+dsp_cnt48 #(.W(11)) u_vga_native_vert_cnt (
+	.clk(clk_vga), .rst_n(vga_rst_n),
+	.clr(ce_video && native_character_last && native_hss && native_vert_last),
+	.load_en(1'b0), .load_val(11'd0),
+	.en(ce_video && native_character_last && native_hss), .sub(1'b0), .step(11'd0), .cin(1'b1),
+	.q(native_vert_cnt)
+);
+
 always @(posedge clk_vga) begin
 	if(~vga_rst_n) begin
 		native_dot_cnt <= 4'd0;
-		native_horiz_cnt <= 9'd0;
-		native_vert_cnt <= 11'd0;
 		native_dot_div <= 1'b0;
 		native_vsync <= 1'b0;
 		native_vblank <= 1'b0;
@@ -1789,11 +1813,7 @@ always @(posedge clk_vga) begin
 			else native_dot_cnt <= native_dot_cnt + 1'b1;
 		end
 		if(native_character_last) begin
-			if(native_horiz_last) native_horiz_cnt <= 9'd0;
-			else native_horiz_cnt <= native_horiz_cnt + 1'b1;
 			if(native_hss) begin
-				if(native_vert_last) native_vert_cnt <= 11'd0;
-				else native_vert_cnt <= native_vert_cnt + 1'b1;
 				if(native_vss) native_vsync <= 1'b1;
 				else if(native_vse) native_vsync <= 1'b0;
 				if(native_vbs) native_vblank <= 1'b1;
@@ -1804,11 +1824,14 @@ always @(posedge clk_vga) begin
 	end
 end
 
-always @(posedge clk_vga) begin
-	if(~vga_rst_n) scanline_native_frames <= 32'd0;
-	else if(ONDEMAND_SCANOUT && native_retrace_end)
-		scanline_native_frames <= scanline_native_frames + 1'b1;
-end
+wire [31:0] scanline_native_frames_dsp;
+dsp_cnt48 #(.W(32)) u_vga_native_frames (
+	.clk(clk_vga), .rst_n(vga_rst_n), .clr(1'b0),
+	.load_en(1'b0), .load_val(32'd0),
+	.en(ONDEMAND_SCANOUT && native_retrace_end), .sub(1'b0), .step(32'd0), .cin(1'b1),
+	.q(scanline_native_frames_dsp)
+);
+always @* scanline_native_frames = scanline_native_frames_dsp;
 
 //------------------------------------------------------------------------------ dot memory load
 

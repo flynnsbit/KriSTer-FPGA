@@ -48,6 +48,8 @@ module store_queue
     input  logic [1:0]  address_size,
     input  logic        address_fence,
     input  logic        address_cache_maint,
+    input  logic        address_cm_fast_en = 1'b0,
+    input  logic        address_cm_fast    = 1'b0,
     input  logic        address_canceled,
     input  logic        address_alloc,
     input  logic [31:0] address_value,
@@ -152,7 +154,9 @@ module store_queue
     logic coal_defer;
     logic [3:0] commit_store_id, commit_store_id_d, tail_store_id, tail_store_id_d;
     logic [3:0] pending_bytes, pending_bytes_d, response_bytes;
-    logic reserving, committing, spill_committing, accepting, accept_pipelined, responding, popping;
+    (* keep = "true" *) logic reserving;
+    (* keep = "true" *) logic clear_keep;
+    logic committing, spill_committing, accepting, accept_pipelined, responding, popping;
     logic resp_is_store_idx, responding_head, responding_pipe, resp_is_pair, popping_pipe, popping_pipe2, popping_head;
     logic [INDEX_BITS-1:0] resp_idx, resp_idx_next;
     logic issue_single_frag, issue_can_pipeline, issue_coalesce;
@@ -189,13 +193,14 @@ module store_queue
     assign head_data_out = USE_DATA_RAM ? issue_data_ram[31:0] : head_entry.data[31:0];
     assign fwd_bank_byte = fwd_bank_byte_ram;
     assign reserve_ready = used < COUNT_BITS'(STORES);
-    assign reserving = reserve_valid && reserve_ready && !clear;
+    assign clear_keep = clear;
+    assign reserving = reserve_valid && reserve_ready && !clear_keep;
     // Stage 93: a successful macro (or multi-macro group) promotes its complete consecutive
     // store group on the same publication edge. Evaluate 1-bit eligibility per physical row
     // before rotating by `commit_cursor`, use direct `<=` vs `<` (ROB tags never reach 16'hffff),
     // compute the leading-ones prefix in parallel, and gate with `commit_valid` at the end so
     // `committing` and `commit_rows` never traverse a serial 12-row increment chain.
-    logic [STORES-1:0] row_commit_elig, elig_rot, prefix_raw;
+    logic [STORES-1:0] row_commit_elig, elig_rot;
     // Stage 93: evaluate per-row eligibility, rotate by commit_cursor, and compute
     // a balanced 2-level quad-tree leading-ones prefix before gating with late commit_valid
     // (avoiding a 10-LUT serial `&elig_rot[s:0]` ripple chain into `commit_store_id_next`/`senior`).
@@ -218,22 +223,41 @@ module store_queue
         assign elig_rot[s] = row_commit_elig[sb_add_wrap(commit_cursor, s)];
     end
     localparam int COMMIT_QUADS = (STORES + 3) / 4;
-    (* keep = "true" *) logic [COMMIT_QUADS-1:0] commit_quad_all;
+    logic [COMMIT_QUADS-1:0] commit_quad_all;
     for (genvar q = 0; q < COMMIT_QUADS; q++) begin : commit_quad_gen
         localparam int QLO = q * 4;
         localparam int QHI = ((q * 4 + 3) < STORES) ? (q * 4 + 3) : (STORES - 1);
         assign commit_quad_all[q] = &elig_rot[QHI:QLO];
     end
-    for (genvar s = 0; s < STORES; s++) begin : commit_prefix_gen
-        localparam int Q = s / 4;
-        localparam int QLO = Q * 4;
-        if (Q == 0) begin : q0
-            assign prefix_raw[s] = &elig_rot[s:0];
-        end else begin : qn
-            assign prefix_raw[s] = (&commit_quad_all[Q-1:0]) && (&elig_rot[s:QLO]);
+    // Stage 93: compute commit_rows[s] directly from registered `commit_cursor` mask
+    // + `row_commit_elig` (2 LUT6 levels total, eliminating rotate -> keep quad -> un-rotate
+    // ~8-LUT chain on the 29-level retirement_control -> store_queue/row_ctrl_q wall).
+    logic [STORES-1:0] older_or_eq_mask [STORES];
+    always_comb begin : build_commit_order_masks
+        for (int s = 0; s < STORES; s++) begin
+            logic [INDEX_BITS-1:0] dist_s;
+            dist_s = sb_sub_wrap(INDEX_BITS'(s), commit_cursor);
+            for (int k = 0; k < STORES; k++) begin
+                logic [INDEX_BITS-1:0] dist_k;
+                dist_k = sb_sub_wrap(INDEX_BITS'(k), commit_cursor);
+                older_or_eq_mask[s][k] = (dist_k <= dist_s);
+            end
         end
-        // Direct inverse-index lookup avoids a 12-stage variable-index scatter chain.
-        assign commit_rows[s] = commit_valid && prefix_raw[sb_sub_wrap(INDEX_BITS'(s), commit_cursor)];
+    end
+    // Stage 93: group per-row eligibility masks into parallel 2-row LUT6 pairs
+    // (`{commit_cursor[3:0], elig[2p], elig[2p+1]}`) so Vivado builds a balanced
+    // 2-level tree instead of a 6-LUT serial daisy-chain into `entries_d[s].senior`.
+    localparam int COMMIT_PAIRS = (STORES + 1) / 2;
+    for (genvar s = 0; s < STORES; s++) begin : commit_prefix_gen
+        (* keep = "true" *) logic [COMMIT_PAIRS-1:0] commit_pair_ok;
+        for (genvar p = 0; p < COMMIT_PAIRS; p++) begin : pair_gen
+            localparam int K0 = 2 * p;
+            localparam int K1 = 2 * p + 1;
+            wire m0 = row_commit_elig[K0] | ~older_or_eq_mask[s][K0];
+            wire m1 = (K1 < STORES) ? (row_commit_elig[K1] | ~older_or_eq_mask[s][K1]) : 1'b1;
+            assign commit_pair_ok[p] = m0 & m1;
+        end
+        assign commit_rows[s] = commit_valid && (&commit_pair_ok);
     end
     // Stage 93: precompute per-quad local leading-ones counts and candidate next
     // cursors/counts from registered state so `commit_cursor_d`/`senior_used_d`/
@@ -403,7 +427,7 @@ module store_queue
             (qword_mode ? ({1'b0, linear[2:0]} + issue_total_bytes <= 4'd8)
                         : ({2'b00, linear[1:0]} + issue_total_bytes <= 4'd4));
         issue_can_pipeline = PIPELINE_STORES && issue_single_frag &&
-            !issue_entry.device && !fragment_discard;
+            (!issue_entry.device || (linear[31:24] == 8'hE0)) && !fragment_discard;
         e0_lo_only = ({1'b0, linear[2:0]} + issue_total_bytes) <= 4'd4;
         e0_hi_only = linear[2];
         e1_lo_only = ({1'b0, next_linear[2:0]} + next_total_bytes) <= 4'd4;
@@ -730,7 +754,7 @@ module store_queue
             end
             // `reserving` is gated by `!clear`, so `entries[row].tag` is already registered
             // on clear (severing the 31-level retirement_scan -> allocator -> reserving cone).
-            if (clear && !entries_d[row].senior && (!micro_clear || entries[row].tag > micro_cutoff)) begin
+            if (clear_keep && !entries_d[row].senior && (!micro_clear || entries[row].tag > micro_cutoff)) begin
                 entries_d[row].valid       = 0;
                 entries_d[row].ar          = 0;
                 entries_d[row].dr          = 0;
@@ -756,21 +780,24 @@ module store_queue
     // from `entries_d`/`sb_discard`/`direct_valid`). Because speculative SB rows sit in
     // strict program order from `commit_cursor`, FIFO first-set-bit finds the minimum
     // `sta_tag` with zero 16-bit comparators.
-    logic              next_cm_senior, next_cm_spec;
+    logic              next_cm_senior, next_cm_spec, cm_addr_fire;
     uop_tag_t          next_cm_tag;
+    assign cm_addr_fire = address_cm_fast_en ? address_cm_fast :
+        (address_valid && address_fence && address_cache_maint && !address_canceled);
     always_comb begin : cache_maint_summary
         logic [STORES-1:0]       cm_live_n, cm_senior_n, cm_spec_n, cm_spec_rot, cm_oldest_rot;
         logic [COMMIT_QUADS-1:0] cm_quad_any;
         uop_tag_t                cm_row_tag [STORES];
         for (int row = 0; row < STORES; row++) begin
             logic row_addr_hit_cm, row_senior_n;
-            row_addr_hit_cm = address_valid && row_addr_match_vec[row];
+            // Cache-maintenance fences never require DTLB translation (`address_cm_fast`)
+            // and never pair with FP_STD_REAL32/64 (`data_canceled`), severing
+            // `u_xlate_p1/page1_step_q -> sta_rot_busy -> sb_data_valid -> oldest_cm_tag_q`.
+            row_addr_hit_cm = cm_addr_fire && row_addr_match_vec[row];
             cm_live_n[row] = entries[row].valid &&
                 !((head == INDEX_BITS'(row)) && (fence_senior_popping || output_releasing)) &&
-                !(data_hit_vec[row] && data_canceled) &&
-                (row_addr_hit_cm
-                    ? (address_fence && address_cache_maint && !address_canceled && !entries[row].canceled)
-                    : (entries[row].ar && !entries[row].canceled && entries[row].cache_maint));
+                !entries[row].canceled &&
+                (row_addr_hit_cm || (entries[row].ar && entries[row].cache_maint));
             // Stage 93: keep `commit_rows` off the 13-level `cm_spec_rot -> oldest_cm_tag_q`
             // priority tree (cuts 35-level synth wall -> ~22 levels); `cm_senior_n` still
             // includes `commit_rows` (2-level OR tree) so `p0_older_cache_maint` stays bit-exact.
@@ -839,6 +866,9 @@ module store_queue
             tail_store_id <= 0;
         end else begin
 `ifndef SYNTHESIS
+            assert (!address_cm_fast_en ||
+                    (address_cm_fast == (address_valid && address_fence && address_cache_maint && !address_canceled)))
+                else $fatal(1, "store_queue address_cm_fast diverged from address_valid/cache_maint");
             assert (!(commit_valid && commit_range && commit_bound == 16'hffff))
                 else $fatal(1, "store_queue commit_bound reached 16'hffff");
             if (committing) begin
@@ -1079,7 +1109,9 @@ module store_queue
             logic       senior, pending, std_retired, sta_retired, smc_checked, smc_hit;
             logic [3:0] progress;
         } sb_ctrl_t;
-        sb_ctrl_t row_ctrl_q;
+        // Keep `clear && !entries_d[row].senior` off FDRE `/R` pins via extract_reset="no"
+        // on the register declaration itself (Vivado ignores it on `always_ff`).
+        (* extract_reset = "no" *) sb_ctrl_t row_ctrl_q;
         (* extract_reset = "no" *) logic [31:0] row_address_q;
         (* extract_reset = "no" *) logic [28:0] row_next_qword_q;
         (* extract_reset = "no" *) logic [63:0] row_data_q;
@@ -1153,6 +1185,9 @@ module store_queue
                     else $fatal(1, "store_queue sta_rot_raw_vec missed live STA on STD row %0d", row);
                 assert (!(clear && (data_hit_vec[row] || sta_data_rot_vec[row]) && entries_d[row].senior))
                     else $fatal(1, "store_queue promoted row %0d to senior on same clear edge as STA/STD arrival", row);
+                assert (!(data_hit_vec[row] && data_canceled &&
+                          (entries[row].cache_maint || (cm_addr_fire && row_addr_match_vec[row]))))
+                    else $fatal(1, "store_queue cache_maint row %0d canceled by FP STD", row);
                 assert (!(reserving && tail == INDEX_BITS'(row) &&
                           (entries[row].valid || entries[row].ar || entries[row].dr ||
                            entries[row].fence || entries[row].cache_maint || entries[row].canceled ||
@@ -1220,7 +1255,7 @@ module store_queue
                  fence_senior_popping || canceled_senior_popping ||
                  fence_retire_popping || canceled_retire_popping || output_releasing)) ||
                 (popping_pipe2 && (next_head == INDEX_BITS'(row)));
-            d_valid_no_accept = entries[row].valid && !row_head_done && !(clear && !entries_d[row].senior);
+            d_valid_no_accept = entries[row].valid && !row_head_done && !(clear_keep && !entries_d[row].senior);
             // Stage 41/93: evaluate next-cycle SMC status strictly from resident/arriving STA rows
             // (a newly-reserved Stage-21 slot always has ar=0), keeping `output_queue -> alloc ->
             // reserving` completely off `smc_block_pair_q`.

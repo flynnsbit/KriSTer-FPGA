@@ -5,7 +5,7 @@
  *
  * Wire protocol: mgl_proto.h (BAR0 + 0x1f0, self-framing "MG"|op, payload_dwords, payload...)
  */
-#include "../mgl_proto.h"
+#include "mgl_proto.h"
 
 /* ---------------- Counters & protocol state ---------------- */
 static uint32_t mgl_draws   = 0;
@@ -786,7 +786,6 @@ static void mgl_do_swap(uint32_t interval) {
 #else
     swap_wait_vsync = (interval & 1u) ? 1 : 0;
     if (use_drm) {
-        if (live_mode) live_visibility();
         /* Ensure drm_scanout_blit quad is never culled/scissored/masked by MiniGL state */
         glDisable(GL_CULL_FACE);
         glDisable(GL_SCISSOR_TEST);
@@ -800,6 +799,8 @@ static void mgl_do_swap(uint32_t interval) {
         double tb1 = now_ms();
         drm_scanout_present(no_vsync ? 0 : (drm_vsync || swap_wait_vsync));
         double tb2 = now_ms();
+        drm_presented = 1;
+        if (live_mode) live_visibility();
         prof_blit_ms += (tb1 - tb0);
         prof_present_ms += (tb2 - tb1);
         if (n_swap == 0)

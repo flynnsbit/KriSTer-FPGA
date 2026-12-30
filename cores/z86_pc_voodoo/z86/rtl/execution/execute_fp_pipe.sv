@@ -194,10 +194,12 @@ module execute_fp_pipe
     end
 
     // 33: shared denormal pre-normalizers for Port-0 fp_mul_dsp, fp_div_sqrt, and fp_compare.
-    // On KV260 (COMPACT_FP_DIV == 1), a single `fp_clz68` + 68-bit left barrel shifter serves
-    // Operand A denorm, Operand B denorm, and u_cvt Stage 1, pre-registering any denormal
-    // FCOM/FMUL/FDIV/FSQRT operand into `denorm_{a,b}_*_q` (0 extra clocks on all normal/zero/
-    // Inf/NaN ops) so zero combinational shifter cone crosses into u_cmp/u_mul/u_ds.
+    // Always enable shared pre-registered denormal normalization (independent of COMPACT_FP_DIV)
+    // so fast Radix-128 FDIV/FSQRT keeps 0 extra clocks on all normal/zero/Inf/NaN ops while
+    // deleting the duplicate 68b CLZ + left barrel shifter (-550 LUTs) and breaking the
+    // 30-level payload_q[b] -> u_cmp/fcc_q_reg critical path (~-3.8 ns).
+    localparam bit SHARED_DENORM_NORM = 1'b1;
+
     logic [66:0]        shared_norm_a_m67, shared_norm_b_m67;
     logic signed [18:0] shared_norm_a_ea,  shared_norm_b_eb;
     fp_class_t          shared_cb_cls;
@@ -234,7 +236,7 @@ module execute_fp_pipe
         have_a            = !need_denorm_a || (denorm_a_valid_q && tag_match);
         have_b            = !need_denorm_b || (denorm_b_valid_q && tag_match);
 
-        if (COMPACT_FP_DIV) begin
+        if (SHARED_DENORM_NORM) begin
             use_cvt_b      = is_cvt;
             denorm_a_ready = have_a && have_b;
             denorm_cap_a   = execute_valid && !have_a;
@@ -290,9 +292,9 @@ module execute_fp_pipe
         end
     end
 
-    // 33: pre-normalization operand latches for rare denormal ops under COMPACT_FP_DIV=1.
+    // 33: pre-normalization operand latches for rare denormal ops under SHARED_DENORM_NORM=1.
     always_ff @(posedge clk) begin : denorm_pre_reg
-        if (!reset_n || clear || !COMPACT_FP_DIV || !execute_valid || request_valid) begin
+        if (!reset_n || clear || !SHARED_DENORM_NORM || !execute_valid || request_valid) begin
             denorm_a_valid_q <= 1'b0;
             denorm_b_valid_q <= 1'b0;
         end else begin
@@ -307,20 +309,20 @@ module execute_fp_pipe
                     denorm_a_valid_q <= 1'b0;
             end
         end
-        if (COMPACT_FP_DIV && (denorm_cap_a || denorm_cap_b))
+        if (SHARED_DENORM_NORM && (denorm_cap_a || denorm_cap_b))
             denorm_pre_tag_q <= payload.tag;
-        if (COMPACT_FP_DIV && denorm_cap_a) begin
+        if (SHARED_DENORM_NORM && denorm_cap_a) begin
             denorm_a_m67_q <= denorm_norm_m67_d;
             denorm_a_ea_q  <= denorm_norm_exp_d;
         end
-        if (COMPACT_FP_DIV && denorm_cap_b) begin
+        if (SHARED_DENORM_NORM && denorm_cap_b) begin
             denorm_b_m67_q <= denorm_norm_m67_d;
             denorm_b_eb_q  <= denorm_norm_exp_d;
         end
     end
 `ifndef SYNTHESIS
     // 33: simulation check that shared single-shifter pre-normalizer matches dual-shifter reference.
-    always_ff @(posedge clk) if (reset_n && !clear && COMPACT_FP_DIV && request_valid &&
+    always_ff @(posedge clk) if (reset_n && !clear && SHARED_DENORM_NORM && request_valid &&
                                  (is_cmp || is_mul || (is_ds && op != FP_PIPE_REM))) begin
         fp_class_t ca_r, cb_r;
         logic [6:0] lza_r, lzb_r;

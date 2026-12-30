@@ -149,12 +149,18 @@ module ebl
 
         bq_writes_pending = |(bq_valid_q & bq_write_q);
         for (int c = 0; c < 2; c++) begin
+            logic bar0_wr;
             to_bbl[c]     = L2 && !req_io[c] && !req_bypass[c] && l2_cacheable(req_addr[c], CACHEABLE_LIMIT);
             to_uc_fifo[c] = !to_bbl[c] && req_write[c] && !req_line[c] && !req_io[c];
+            bar0_wr       = (req_addr[c][31:24] == 8'hE0);
             if (to_bbl[c]) begin
                 eligible[c] = req_valid[c] && !warm_cpu_drop && (bq_count < 3'd4);
             end else if (to_uc_fifo[c]) begin
-                eligible[c] = req_valid[c] && cpu_reset_n && (uc_count < 4'd8) && l2_writes_drained;
+                // Posted Voodoo BAR0 MMIO writes (0xE0xxxxxx) target an independent AXI HP2
+                // aperture disjoint from guest RAM/VGA/DMA, so they do not wait on L2 drain.
+                // Younger BAR0 reads / non-BAR0 uncached ops still drain uc_count==0 & L2.
+                eligible[c] = req_valid[c] && cpu_reset_n && (uc_count < 4'd8) &&
+                              (l2_writes_drained || bar0_wr);
             end else begin
                 eligible[c] = req_valid[c] && cpu_reset_n && !active && !dev_pend_valid_q &&
                               (uc_count == 4'd0) && !ack_valid && l2_writes_drained;

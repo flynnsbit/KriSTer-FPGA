@@ -22,7 +22,8 @@ module isb
 #(
     parameter bit ENABLE_DEVICE_MMIO = 0,
     parameter logic [31:0] EPOCH_LIMIT = 32'h0fffffff,
-    parameter bit HAS_PREDECODE = 0
+    parameter bit HAS_PREDECODE = 0,
+    parameter bit HAS_SELECTED_IS_DEVICE = 0
 ) (
     input  logic        clk,
     input  logic        reset_n,
@@ -91,8 +92,9 @@ module isb
     input  fetch_select_t selected,
     input  logic [31:0] selected_linear,
     input  logic [31:0] selected_physical,
+    input  logic        selected_is_device = 1'b0,
     input  int          selected_resident,  // Half holding the selected line, or -1.
-    output logic        candidate_valid,
+    (* max_fanout = 32 *) output logic candidate_valid,
     output logic [31:0] candidate_ip,
 
     // BTB 124 (branch_target_buffer, Fig. 6): stage-11 pre-lookup / stage-12 lookup
@@ -158,7 +160,8 @@ module isb
     (* extract_reset = "no" *) ild_byte_pre_t [15:0]          line_pre_q[LINES];
     (* extract_reset = "no" *) btb_block_t                    line_pred_q[LINES];
     (* extract_reset = "no" *) instruction_byte_mark_t [15:0] line_marks_q[LINES];
-    logic [LINES-1:0]                                         line_marks_any_q, line_marks_any_d;
+    (* extract_reset = "no" *) logic [LINES-1:0] line_marks_any_q;
+    logic [LINES-1:0] line_marks_any_d;
     // 11/13: per-slot 4-bit allocation generation mixed into `candidate_id[5:2]` so
     // reclaiming an ISB slot within the same epoch never aliases stale ILD `mark_result`
     // / L1I `mark_wb` / BTB responses from the evicted line.
@@ -396,7 +399,33 @@ module isb
                 return half;
         end
     endfunction
-    assign lookahead2_slot_available = lookahead2_half() >= 0;
+    // 11: direct per-slot availability OR-reductions (independent of LRU permutation order
+    // and `!line_is_next2`, cutting 2-3 LUT levels off `line_is_next -> nextip -> candidate_valid`).
+    logic [HALVES-1:0] la2_slot_ok, tgt_slot_ok, tgt_next_slot_ok;
+    always_comb begin : precompute_slot_avail
+        logic can_reclaim_spare_en, head_taken_or_s13;
+        can_reclaim_spare_en = !hold_sequential || (mark_retry_valid && mark_retry_pc == next_pc);
+        head_taken_or_s13    = head_actually_taken ||
+            (stage13_taken && btb_result_owner_q.physical == head_line);
+        for (int half = 0; half < HALVES; half++) begin
+            logic free_h, clean_h;
+            free_h  = !state_q.lines[half].valid;
+            clean_h = free_h || !line_wanted[half];
+            la2_slot_ok[half] = !state_q.lines[half].pending &&
+                (free_h || (!line_wanted[half] &&
+                            (!state_q.lines[half].marks_self_only || next_valid_btb_nt)));
+            tgt_slot_ok[half] = !state_q.lines[half].pending &&
+                (clean_h ||
+                 (can_reclaim_spare_en && !line_is_head[half] && !line_is_next[half]) ||
+                 hold_sequential ||
+                 (head_taken_or_s13 && !line_is_head[half]));
+            tgt_next_slot_ok[half] = !state_q.lines[half].pending &&
+                (clean_h ||
+                 (!line_is_target[half] &&
+                  (hold_sequential || (head_actually_taken && !line_is_head[half]))));
+        end
+    end
+    assign lookahead2_slot_available = |la2_slot_ok;
 
     // US5630083: refill a free half, else the LRU half behind the window.
     // A pending half is never stolen, so an accepted request keeps its slot
@@ -430,7 +459,7 @@ module isb
                 target_slot = half;
         end
     endfunction
-    assign target_slot_available = target_slot() >= 0;
+    assign target_slot_available = |tgt_slot_ok;
 
     // Where a speculative target+16 block may land: never evict `target_line`
     // or a pending half, and only reclaim wanted sequential lines when
@@ -458,7 +487,7 @@ module isb
                 return half;
         end
     endfunction
-    assign target_next_slot_available = target_next_slot() >= 0;
+    assign target_next_slot_available = |tgt_next_slot_ok;
 
     logic [31:0] itlb_physical, stage12_phys_now, held_phys_addr_q;
     logic        itlb_hit, itlb_miss, itlb_pcd, itlb_pwt, held_pf_complete, held_phys_valid_q, held_phys_pcd_q;
@@ -579,7 +608,8 @@ module isb
         end else slot = spare_half();
 
         if (selected.valid && reset_n && !init_valid && !stop_fetch &&
-                (!redirect_valid || retain_blocks) && (paging_enable || !is_device(selected_physical)) &&
+                (!redirect_valid || retain_blocks) &&
+                (paging_enable || !(HAS_SELECTED_IS_DEVICE ? selected_is_device : is_device(selected_physical))) &&
                 state_q.epoch != 0 && (!state_q.held || (request_valid && request_ready) || held_pf_complete)) begin
             if (resident_slot >= 0) begin
                 btb_request_d.valid = 1;
@@ -944,8 +974,8 @@ module isb
         logic [15:0] mark_distance;
         logic [31:0] mark_dist32;
         logic [15:0] mark_advance;
-        logic [31:0] mark_off_m, mark_lin_p16;
-        logic catch_up_ahead, catch_up_behind;
+        logic [31:0] mark_off_m, mark_lin_p16, mark_pc_seq, mark_seq_lin, mark_seq_next_lin;
+        logic catch_up_ahead, catch_up_behind, mark_catch_up;
         logic block_current, mark_current, has_m;
         state_d = fill_view;
         line_marks_any_d = fill_marks_any;
@@ -954,8 +984,12 @@ module isb
         mark_advance = 0;
         mark_off_m = 32'd0;
         mark_lin_p16 = 32'd0;
+        mark_pc_seq = 32'd0;
+        mark_seq_lin = 32'd0;
+        mark_seq_next_lin = 32'd0;
         catch_up_ahead = 0;
         catch_up_behind = 0;
+        mark_catch_up = 1'b0;
         block_current = 0;
         mark_current = 0;
         has_m = 1'b0;
@@ -1037,14 +1071,16 @@ module isb
             end
             begin : catch_up_mark_pc
                 logic retry_rewind;
+                mark_pc_seq   = state_d.mark_pc;
                 mark_dist32   = (next_pc - state_q.mark_pc) - {16'd0, mark_advance};
                 mark_distance = mark_dist32[15:0];
                 catch_up_ahead  = code32 ? (mark_dist32 != 32'd0 && !mark_dist32[31])
                                          : (mark_distance != 16'd0 && !mark_distance[15]);
                 catch_up_behind = code32 ? (mark_dist32[31] && mark_dist32 != 32'h8000_0000)
                                          : (mark_distance[15] && mark_distance != 16'h8000);
-                retry_rewind = !mark_busy && mark_retry_valid && mark_retry_pc == next_pc && catch_up_behind;
-                if ((!mark_busy && catch_up_ahead) || retry_rewind)
+                retry_rewind  = !mark_busy && mark_retry_valid && mark_retry_pc == next_pc && catch_up_behind;
+                mark_catch_up = (!mark_busy && catch_up_ahead) || retry_rewind;
+                if (mark_catch_up)
                     state_d.mark_pc = next_pc;
                 if (retry_rewind) begin
                     state_d.mark_epoch = state_q.mark_epoch + 2'd1;
@@ -1056,13 +1092,16 @@ module isb
                 end
             end
             if (state_d.epoch == 0 && state_d.outstanding == 0 && !state_d.held) state_d.epoch = 1;
-            // 13H: compute `mark_raw_lin` and `mark_next_raw_lin` in parallel with
-            // `redirect_state` so late `redirect_valid` drives only a 2:1 mux, not 4 CARRY8s.
-            mark_off_m                = fetch_offset_mask(state_d.mark_pc, code32);
-            state_d.mark_raw_lin      = cs_base + mark_off_m;
+            // 13H (Wall #4): compute sequential `mark_seq_lin` in parallel with `catch_up_ahead`,
+            // and reuse precomputed `head_linear`/`next_linear` when `mark_catch_up` selects `next_pc`
+            // (eliminates cascaded 32b adder after `next_pc` / `catch_up_ahead` with 0% IPC cost).
+            mark_off_m                = fetch_offset_mask(mark_pc_seq, code32);
+            mark_seq_lin              = cs_base + mark_off_m;
             mark_lin_p16              = eff_cs_base_p16 + mark_off_m;
-            state_d.mark_next_raw_lin = fast_succ_linear(state_d.mark_pc, cs_base, eff_cs_base_p16,
-                                                         state_d.mark_raw_lin, mark_lin_p16, code32);
+            mark_seq_next_lin         = fast_succ_linear(mark_pc_seq, cs_base, eff_cs_base_p16,
+                                                         mark_seq_lin, mark_lin_p16, code32);
+            state_d.mark_raw_lin      = mark_catch_up ? head_linear : mark_seq_lin;
+            state_d.mark_next_raw_lin = mark_catch_up ? next_linear : mark_seq_next_lin;
         end
         if (redirect_valid) begin
             state_d = redirect_state_d;
@@ -1363,6 +1402,15 @@ module isb
         end
         if (reset_n && !init_valid) begin
 `ifndef SYNTHESIS
+            assert (lookahead2_slot_available === (lookahead2_half() >= 0))
+                else $fatal(1, "ISB flattened lookahead2_slot_available diverged");
+            assert (target_slot_available === (target_slot() >= 0))
+                else $fatal(1, "ISB flattened target_slot_available diverged");
+            assert (target_next_slot_available === (target_next_slot() >= 0))
+                else $fatal(1, "ISB flattened target_next_slot_available diverged");
+            if (HAS_SELECTED_IS_DEVICE && selected.valid)
+                assert (selected_is_device === is_device(selected_physical))
+                    else $fatal(1, "ISB precomputed selected_is_device diverged from is_device(selected_physical)");
             if (mark_result_valid && !mark_target_stale && !redirect_valid) begin
                 for (int line = 0; line < LINES; line++)
                     assert (!(fill_view.lines[line].valid && !state_q.lines[line].valid &&

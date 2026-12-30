@@ -15,7 +15,9 @@
 module nextip
     import z86_pkg::*;
     import z86_fetch_pkg::*;
-(
+#(
+    parameter bit ENABLE_DEVICE_MMIO = 0
+) (
     input  logic          clk,
     input  logic          reset_n,
     input  logic          init_valid,
@@ -23,6 +25,9 @@ module nextip
     input  logic          cs_base_changed = 1'b0,
     input  logic          code32,
     input  logic          a20_enable,
+    input  logic          device_mmio_enable = 1'b0,
+    input  logic [31:0]   device_mmio_base   = 32'd0,
+    input  logic [31:0]   device_mmio_mask   = 32'd0,
 
     // ISB 410: registered halves, held target and speculation gates.
     input  fetch_state_t  state,
@@ -59,11 +64,12 @@ module nextip
     input  logic          stage13_taken,
     input  logic [31:0]   stage13_target,
 
-    // Selected stage-11 lookup: request, linear address, physical line and
-    // the half already holding it (-1 when not resident).
+    // Selected stage-11 lookup: request, linear address, physical line,
+    // precomputed device-MMIO flag, and the half already holding it (-1 when not resident).
     output fetch_select_t selected,
     output logic [31:0]   linear,
     output logic [31:0]   physical,
+    output logic          selected_is_device,
     output int            resident
 );
     localparam int LINES = FETCH_LINES;
@@ -72,6 +78,21 @@ module nextip
     fetch_select_t restart_request, prediction_request, demand_request;
     fetch_select_t target_request, target_next_request, sequential_request, lookahead2_request, revisit_request;
     logic [31:0] prediction_linear, prediction_line, revisit_line, revisit_linear;
+    logic        revisit_is_device;
+
+    function automatic logic is_device_addr(input logic [31:0] address);
+        return ENABLE_DEVICE_MMIO &&
+            (is_vga_window(address) ||
+             is_device_mmio(address, device_mmio_enable, device_mmio_base, device_mmio_mask));
+    endfunction
+    logic dev_head, dev_next, dev_next2, dev_target, dev_target_next, dev_pred, dev_restart;
+    assign dev_head        = is_device_addr(head_line);
+    assign dev_next        = is_device_addr(next_line);
+    assign dev_next2       = (LINES >= 3) ? is_device_addr(next2_line) : 1'b0;
+    assign dev_target      = is_device_addr(target_line);
+    assign dev_target_next = (LINES >= 3) ? is_device_addr(target_next_line) : 1'b0;
+    assign dev_pred        = is_device_addr(prediction_line);
+    assign dev_restart     = is_device_addr(redirect_head);
 
     // Pending halves count as resident: never issue the same fill twice.
     function automatic logic half_resident(input logic [31:0] base);
@@ -96,6 +117,7 @@ module nextip
         revisit_request = '0;
         revisit_line = next_line;
         revisit_linear = next_linear;
+        revisit_is_device = dev_next;
         target_valid_resident = 1'b0;
         target_needs_btb = 1'b0;
         target_next_needs_btb = 1'b0;
@@ -173,6 +195,7 @@ module nextip
         lookahead2_request.pc = next2_block_pc;
         revisit_line = next_line;
         revisit_linear = next_linear;
+        revisit_is_device = dev_next;
         // ID's cursor can already point past a grabbed taken branch. Its
         // fall-through is dead even when the bytes are resident: refreshing
         // that offset would replace the prediction needed on a backward grab.
@@ -185,6 +208,7 @@ module nextip
                     revisit_request.pc = next2_block_pc;
                     revisit_line = next2_line;
                     revisit_linear = next2_linear;
+                    revisit_is_device = dev_next2;
                 end
             end
         end
@@ -195,6 +219,7 @@ module nextip
                 revisit_request.pc = next_block_pc;
                 revisit_line = next_line;
                 revisit_linear = next_linear;
+                revisit_is_device = dev_next;
             end
         end
         for (int line = 0; line < LINES; line++) begin
@@ -204,6 +229,7 @@ module nextip
                 revisit_request.pc = next_pc;
                 revisit_line = head_line;
                 revisit_linear = head_linear;
+                revisit_is_device = dev_head;
             end
         end
     end
@@ -257,36 +283,44 @@ module nextip
             ((redirect_valid && !retain_blocks) || cs_base_changed) ? '0 : non_restart_sel;
         linear   = restart_request.valid ? redirect_linear : non_restart_lin;
     end
-    // 11: the selected source's physical line and resident half.
+    // 11: the selected source's physical line, device flag (parallel pre-mux), and resident half.
     always_comb begin : source_lines
         physical = (LINES >= 3) ? next2_line : head_line;
+        selected_is_device = (LINES >= 3) ? dev_next2 : dev_head;
         resident = (LINES >= 3) ? resident_half(next2_line) : -1;
         if (target_next_request.valid) begin
             physical = target_next_request.target_next ? target_next_line : target_line;
+            selected_is_device = target_next_request.target_next ? dev_target_next : dev_target;
             resident = resident_half(target_next_request.target_next ? target_next_line : target_line);
         end
         if (revisit_request.valid) begin
             physical = revisit_line;
+            selected_is_device = revisit_is_device;
             resident = resident_half(revisit_line);
         end
         if (sequential_request.valid) begin
             physical = next_line;
+            selected_is_device = dev_next;
             resident = resident_half(next_line);
         end
         if (target_request.valid) begin
             physical = target_line;
+            selected_is_device = dev_target;
             resident = resident_half(target_line);
         end
         if (demand_request.valid) begin
             physical = head_line;
+            selected_is_device = dev_head;
             resident = resident_half(head_line);
         end
         if (prediction_request.valid) begin
             physical = prediction_line;
+            selected_is_device = dev_pred;
             resident = resident_half(prediction_line);
         end
         if (restart_request.valid) begin
             physical = redirect_head;
+            selected_is_device = dev_restart;
             resident = resident_half(redirect_head);
         end
     end

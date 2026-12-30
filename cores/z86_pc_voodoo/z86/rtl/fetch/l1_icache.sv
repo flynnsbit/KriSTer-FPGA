@@ -100,7 +100,7 @@ module l1_icache
     (* extract_reset = "no" *) tag_t snoop_tag;
     sb_sab_t      sb_sab_local_q;
     (* extract_reset = "no" *) logic [7:0]   sb_sab_set1_q[NST];
-    logic [NST-1:0] sb_sab_wrap_q;
+    (* extract_reset = "no" *) logic [19:0]  sb_sab_pfn1_q[NST];
     logic         dcu_store_valid_local_q;
     (* extract_reset = "no" *) logic [27:0]  dcu_store_set_local_q;
     logic smc_s2_valid_q, smc_s2_t1_hit_q;
@@ -123,19 +123,16 @@ module l1_icache
     logic [LINE_WORD_BITS-1:0] hit_word;
     logic [NST-1:0] sab_lo_match, sab_hi_match;
     logic dcu_lo_match;
-    // 12: compare compressed SAB line0 + wrapped set1 against ITLB physical address
-    // using one shared `req_pfn_m1` subtractor (replaces 12x28b adders + 12x20b comparators).
+    // 12: pre-filter SAB low set bits in parallel with ITLB PFN compare
+    // (eliminates 20-bit subtractor `req_pfn_m1` after late ITLB output -> -3 CARRY8s, ~-1.1 ns).
     always_comb begin : stage12_sab_prematch
-        logic [19:0] req_pfn_m1;
-        req_pfn_m1 = req_addr[31:12] - 20'd1;
         for (int r = 0; r < NST; r++) begin
             logic lo0, lo1;
-            logic [19:0] exp_pfn;
             lo0 = sb_sab_local_q[r].valid && (sb_sab_local_q[r].line0[7:0] == req_addr[11:4]);
             lo1 = sb_sab_local_q[r].valid && sb_sab_local_q[r].crosses_16b && (sb_sab_set1_q[r] == req_addr[11:4]);
-            exp_pfn = (lo1 && sb_sab_wrap_q[r]) ? req_pfn_m1 : req_addr[31:12];
             sab_lo_match[r] = lo0 || lo1;
-            sab_hi_match[r] = sb_sab_local_q[r].line0[27:8] == exp_pfn;
+            sab_hi_match[r] = (lo0 && (sb_sab_local_q[r].line0[27:8] == req_addr[31:12])) ||
+                              (lo1 && (sb_sab_pfn1_q[r]              == req_addr[31:12]));
         end
         dcu_lo_match = dcu_store_valid_local_q && (dcu_store_set_local_q[7:0] == req_addr[11:4]);
     end
@@ -242,7 +239,9 @@ module l1_icache
     generate
         for (genvar w = 0; w < WAYS; w++) begin : way
             wire write = install && victim == WAY_BITS'(w);
-            sdp_ram #(.WIDTH(LINE_WORD_BITS), .ADDR_BITS(SET_BITS), .STYLE("block")) data (
+            // Offload L1I way data+predecode arrays to URAM288 (unconditional 1-cyc sync read;
+            // frees 16 RAMB36 tiles on 16K 4-way L1I for ROB_COMMIT_BRAM + 16K L1D).
+            sdp_ram #(.WIDTH(LINE_WORD_BITS), .ADDR_BITS(SET_BITS), .STYLE("ultra")) data (
                 .clk, .write_enable(write), .write_address(fill_set), .write_data({fill_pre, mem_resp_data}),
                 .read_enable(ram_read_en), .read_address(ram_read_set), .read_data(way_word[w]));
             sdp_ram #(.WIDTH(TAG_BITS), .ADDR_BITS(SET_BITS), .STYLE("block")) tag (
@@ -406,6 +405,23 @@ module l1_icache
     assign mem_io = 0;
     assign mem_bypass = miss_bypass;
 
+    // 11/12: precompute per-source stale checks in parallel with late `lookup_valid`
+    // so `sample_stale` updates through a single final LUT after `lookup_valid`
+    // (cuts 3 LUT levels off `cs_base -> ISB -> lookup_valid -> sample_stale_reg/D`).
+    (* keep = "true" *) logic stale_on_lookup, stale_on_other;
+    always_comb begin : sample_stale_precompute
+        logic stale_replay, stale_hold;
+        stale_on_lookup = (install && (fill_set == set_of(lookup_linear))) ||
+                          (invalidate_valid && (set_of(invalidate_addr) == set_of(lookup_linear)));
+        stale_replay    = (install && (fill_set == set_of(req_addr))) ||
+                          (invalidate_valid && (set_of(invalidate_addr) == set_of(req_addr)));
+        stale_hold      = sample_stale ||
+                          (install && (fill_set == sample_set)) ||
+                          (invalidate_valid && (set_of(invalidate_addr) == sample_set)) ||
+                          (sample_valid && sab_conflict);
+        stale_on_other  = replay ? stale_replay : stale_hold;
+    end
+
     // 11 sample ownership, 12 commit, 13 response, and the miss, fill,
     // snoop and replacement state they share.
     always_ff @(posedge clk) begin
@@ -417,7 +433,6 @@ module l1_icache
             miss_active <= 0; miss_sent <= 0; miss_cacheable <= 0; miss_no_alloc <= 0; miss_bypass <= 0; miss_poisoned <= 0;
             snoop_s2 <= 0; snoop_set <= 0;
             sb_sab_local_q <= '0;
-            sb_sab_wrap_q <= '0;
             dcu_store_valid_local_q <= 1'b0;
             smc_s2_valid_q <= 0; smc_s2_t1_hit_q <= 0;
             resp_valid <= 0;
@@ -434,7 +449,6 @@ module l1_icache
             // so the unconditional URAM read never exposes an unowned set.
             if (read_enable) begin
                 sample_valid <= 1;
-                sample_stale <= 0;
                 sample_set <= read_set;
             end else if (accept || !req_valid) begin
                 sample_valid <= 0;
@@ -442,16 +456,15 @@ module l1_icache
             // Local FF copy of MOB/DCU store set filters (US5434987) — breaks cross-chip path.
             sb_sab_local_q          <= sb_sab;
             for (int r = 0; r < NST; r++) begin
+                logic wrap_r;
+                wrap_r = (sb_sab[r].line0[7:0] == 8'hff);
                 sb_sab_set1_q[r] <= sb_sab[r].line0[7:0] + 8'd1;
-                sb_sab_wrap_q[r] <= (sb_sab[r].line0[7:0] == 8'hff);
+                sb_sab_pfn1_q[r] <= sb_sab[r].line0[27:8] + {19'd0, wrap_r};
             end
             dcu_store_valid_local_q <= dcu_store_valid;
             dcu_store_set_local_q   <= dcu_store_set;
             // An install, an arriving snoop, or an overlapping SAB/DCU store in the sampled set outdates it.
-            if ((install && fill_set == (read_enable ? read_set : sample_set)) ||
-                (invalidate_valid && set_of(invalidate_addr) == (read_enable ? read_set : sample_set)) ||
-                (sample_valid && !read_enable && sab_conflict))
-                sample_stale <= 1;
+            sample_stale <= invalidate_all || (lookup_valid ? stale_on_lookup : stale_on_other);
 `ifndef Z86_HARDWARE
             if (replay) merges <= merges + 1;
 `endif
@@ -508,7 +521,6 @@ module l1_icache
             end
             if (invalidate_all) begin
                 for (int s = 0; s < (1 << SET_BITS); s++) valid[s] <= 0;
-                sample_stale <= 1;
                 snoop_s2 <= 0;
             end
         end

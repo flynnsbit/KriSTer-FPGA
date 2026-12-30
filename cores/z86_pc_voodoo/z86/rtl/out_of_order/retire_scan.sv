@@ -109,9 +109,7 @@ module retire_scan
     logic [4:0] queue_count[DEPTH], read_count, second_count;
     logic queue_eom[DEPTH];
     logic queue_has_fault[DEPTH];
-`ifndef SYNTHESIS
-    uop_tag_t head_tag_q;
-`endif
+    uop_tag_t head_tag_q, next_head_tag;
     logic [7:0] first_fault_code_q, read_fault, second_fault;
     logic [3:0] first_fault_offset_q, read_fault_offset, second_fault_offset;
     logic fault_seen_q;
@@ -366,7 +364,7 @@ module retire_scan
     assign c2 = NEED_CAND2_4 ? queue_count[h2] : 5'd0;
     assign c3 = NEED_CAND2_4 ? queue_count[h3] : 5'd0;
     assign c4 = NEED_CAND2_4 ? queue_count[h4] : 5'd0;
-    assign t_cand0 = queue_tag[h0];
+    assign t_cand0 = head_tag_q;
     assign t_cand1 = queue_tag[h1];
     assign t_cand2 = NEED_CAND2_4 ? queue_tag[h2] : 16'd0;
     assign t_cand3 = NEED_CAND2_4 ? queue_tag[h3] : 16'd0;
@@ -429,14 +427,20 @@ module retire_scan
     assign candidate4_eom = NEED_CAND2_4 && queue_eom[h4];
     assign candidate4_fault = (NEED_CAND2_4 && queue_has_fault[h4]) ? first_fault_code_q : 8'd0;
 
+    // 92: adder-free next `head_tag_q` using pre-registered `queue_tag` entries or `query_tag` on drain.
+    always_comb begin : calc_next_head_tag
+        if (pop2)      next_head_tag = (used >= 4'd4) ? queue_tag[h3] : query_tag;
+        else if (pop1) next_head_tag = (used >= 4'd3) ? queue_tag[h2] : query_tag;
+        else if (pop)  next_head_tag = (used >= 4'd2) ? queue_tag[h1] : query_tag;
+        else           next_head_tag = head_tag_q;
+    end
+
     // 91 cursor feedback / 92 control pointers (reset/clear/restart only on pointers,
     // keeping high-fanout clear/restart off the 8-entry payload arrays).
     always_ff @(posedge clk) begin : scan_control
         if (!reset_n) begin
             query_tag <= uop_tag_t'(1);
-`ifndef SYNTHESIS
             head_tag_q <= uop_tag_t'(1);
-`endif
             query_slot_q  <= 6'd0;
             query_slot1_q <= 6'd1;
             query_slot2_q <= 6'd2;
@@ -449,9 +453,7 @@ module retire_scan
             first_fault_offset_q <= 4'd0;
         end else if (clear || restart_identity) begin
             query_tag <= restart_identity ? uop_tag_t'(1) : restart_tag;
-`ifndef SYNTHESIS
             head_tag_q <= restart_identity ? uop_tag_t'(1) : restart_tag;
-`endif
             query_slot_q  <= restart_slot;
             query_slot1_q <= rob_add_wrap(restart_slot, 6'd1);
             query_slot2_q <= rob_add_wrap(restart_slot, 6'd2);
@@ -480,8 +482,11 @@ module retire_scan
             end
             if (pop) begin
                 head <= head + 3'(pop_n);
+                head_tag_q <= next_head_tag;
 `ifndef SYNTHESIS
-                head_tag_q <= head_tag_q + uop_tag_t'(pop_slots);
+                assert (next_head_tag == head_tag_q + uop_tag_t'(pop_slots))
+                    else $fatal(1, "retire_scan next_head_tag=%0d diverged from head_tag_q+pop_slots=%0d",
+                                next_head_tag, head_tag_q + uop_tag_t'(pop_slots));
 `endif
             end
 `ifndef SYNTHESIS

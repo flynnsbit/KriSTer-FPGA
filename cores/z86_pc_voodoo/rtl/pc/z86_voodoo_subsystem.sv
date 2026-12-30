@@ -6,10 +6,10 @@
 //                Voodoo Memory Space Enable is set.
 // Both ports use valid / done: the master holds valid until done pulses, then drops valid.
 // AXI4 master: 64-bit, to a free S_AXI_HP port (or an interconnect into HP), addresses clamped to
-//              0x5F000000-0x5FFFFFFF.
+//              0x4E000000-0x4EFFFFFF.
 `timescale 1ns/1ps
 module z86_voodoo_subsystem #(
-    parameter [31:0] SLICE_BASE   = 32'h5F00_0000,
+    parameter [31:0] SLICE_BASE   = 32'h4E00_0000,
     parameter [31:0] RING_ENTRIES = 32'd1302528,
     parameter [4:0]  VOODOO_DEV   = 5'd1
 ) (

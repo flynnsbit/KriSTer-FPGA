@@ -405,10 +405,13 @@ module fp_div_sqrt
     logic [77:0] div_mul_x;
     logic [11:0] div_mul_y;
     (* use_dsp = "yes" *) logic [37:0] div_p0, div_p1, div_p2;
-    logic [89:0] pre_prod_c;
-    logic [85:0] div_r_plus_b, div_p_even, div_p_odd;
-    logic [85:0] div_s_try, div_c_try, div_r_try;
-    logic [85:0] div_s_fix, div_c_fix, div_r_fix;
+    (* use_dsp = "yes" *) logic [89:0] pre_prod_c;
+    (* use_dsp = "yes" *) logic [85:0] div_r_plus_b;
+    logic [85:0] div_p_even, div_p_odd;
+    logic [85:0] div_s_try, div_c_try;
+    (* use_dsp = "yes" *) logic [85:0] div_r_try;
+    logic [85:0] div_s_fix, div_c_fix;
+    (* use_dsp = "yes" *) logic [85:0] div_r_fix;
     logic [6:0]  div_q_dig;
     logic [77:0] div_next_rem;
 

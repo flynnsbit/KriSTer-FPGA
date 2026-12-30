@@ -188,7 +188,7 @@ module retire_commit
     output retirement_payload_t last_payload
 );
     macro_descriptor_t context_q;
-    uop_tag_t end_tag_q, start_tag_q;
+    uop_tag_t end_tag_q, start_tag_q, cur_tag_q, cur_tag_p1_q, cur_tag_p2_q;
     logic [4:0] context_count_q;
     logic eom_q, instruction_active, macro_mid_q, macro0_has_store_q;
     logic finish, eligible0, macro0_has_store;
@@ -272,19 +272,23 @@ module retire_commit
     // -------------------------------------------------------------------------
     assign eligible0 = commit_left != 0 && payload_valid[0] &&
         payload0.macrotag == context_q.tag &&
-        payload0.tag == start_tag_q + uop_tag_t'(commit_index);
-    assign accept0 = retirement_enabled && !event_flush && !inst_bp_fault && eligible0;
+        payload0.tag == cur_tag_q;
+    // 93: `eligible0` requires `commit_left != 0`, whereas `inst_bp_fault`,
+    // `fault_event`, `assist_request` and `replay_request` all require `commit_left == 0`.
+    // Keep those mutually-exclusive cones off `accept0`/`retire_accept` so
+    // `retire_scan -> inst_bp_ready` never chains into `rat_retire` or `checkpoint_publish`.
+    assign accept0 = retirement_enabled && !event_flush && eligible0;
 
     assign same_macro1 = (RETIRE_LANES >= 2) && commit_left >= 5'd2 && payload_valid[1] &&
         !exclusive0 && !u0.flow_fl3 && !exclusive1 &&
         (!u1.flow_fl3 || context_q.streaming) &&
         payload1.macrotag == context_q.tag &&
-        payload1.tag == start_tag_q + uop_tag_t'(commit_index) + 16'd1;
+        payload1.tag == cur_tag_p1_q;
     assign same_macro2 = (RETIRE_LANES >= 3) && same_macro1 && commit_left >= 5'd3 && payload_valid[2] &&
         !u1.flow_fl3 && !exclusive2 &&
         (!u2.flow_fl3 || context_q.streaming) &&
         payload2.macrotag == context_q.tag &&
-        payload2.tag == start_tag_q + uop_tag_t'(commit_index) + 16'd2;
+        payload2.tag == cur_tag_p2_q;
     assign same_macro1_out = same_macro1;
     assign same_macro2_out = same_macro2;
 
@@ -406,7 +410,7 @@ module retire_commit
     assign software_marker = eligible0 && u0.kind == U_SYSTEM && u0.op == SYSTEM_SOFT_EVENT;
     assign stop_retired = u0.kind == U_STOP || (accept1 && u1.kind == U_STOP) || (accept2 && u2.kind == U_STOP);
 
-    assign retire_accept = !(event_flush || software_request || assist_request || replay_request || fault_event) && accept0;
+    assign retire_accept = !software_marker && accept0;
     assign retire_publish = retire_accept && publish;
     assign context_start = start_valid && (!instruction_active || publish);
 
@@ -618,6 +622,9 @@ module retire_commit
             context_q <= '0;
             end_tag_q <= 0;
             start_tag_q <= 0;
+            cur_tag_q <= 16'd0;
+            cur_tag_p1_q <= 16'd1;
+            cur_tag_p2_q <= 16'd2;
             context_count_q <= 0;
             eom_q <= 0;
             instruction_active <= 0;
@@ -635,8 +642,16 @@ module retire_commit
             macro0_step = (pair_2_1_ok || span_2_1_ok) ? 5'd2 :
                           (pair_macro || span_macro)   ? 5'd1 : 5'(accept_count);
 `ifndef SYNTHESIS
+            assert (!accept0 || (!inst_bp_fault && !fault_event && !assist_request && !replay_request))
+                else $fatal(1, "retire_commit accept0 overlapped commit_left==0 fault/assist/replay/inst_bp");
+            assert (retire_accept == (!(event_flush || software_request || assist_request || replay_request || fault_event) && accept0))
+                else $fatal(1, "retire_commit retire_accept shortcut diverged");
             assert (!span_macro || start_valid)
                 else $fatal(1, "retire_commit span_macro committed younger uops without starting next macro");
+            assert (commit_left == 0 || (cur_tag_q == start_tag_q + uop_tag_t'(commit_index) &&
+                                         cur_tag_p1_q == cur_tag_q + 16'd1 &&
+                                         cur_tag_p2_q == cur_tag_q + 16'd2))
+                else $fatal(1, "retire_commit cur_tag_q diverged from start_tag_q + commit_index");
 `endif
             checkpoint_valid <= 0;
             if (event_flush || software_request || assist_request || replay_request) begin
@@ -662,6 +677,9 @@ module retire_commit
                 else $fatal(1, "Retirement lost its reserved macro");
                 commit_left <= commit_left - macro0_step;
                 commit_index <= commit_index + macro0_step;
+                cur_tag_q <= cur_tag_q + uop_tag_t'(macro0_step);
+                cur_tag_p1_q <= cur_tag_p1_q + uop_tag_t'(macro0_step);
+                cur_tag_p2_q <= cur_tag_p2_q + uop_tag_t'(macro0_step);
                 uops_retired <= uops_retired + 32'(accept_count);
                 if (publish) begin
                     instruction_active <= 0;
@@ -696,6 +714,9 @@ module retire_commit
                 context_q <= start_cand.macro;
                 end_tag_q <= start_cand.tag + uop_tag_t'(start_cand.count);
                 start_tag_q <= start_cand.tag;
+                cur_tag_q <= start_cand.tag + uop_tag_t'(start_skip);
+                cur_tag_p1_q <= start_cand.tag + uop_tag_t'(start_skip) + 16'd1;
+                cur_tag_p2_q <= start_cand.tag + uop_tag_t'(start_skip) + 16'd2;
                 context_count_q <= start_cand.count;
                 eom_q <= start_cand.eom;
                 commit_left <= start_cand.count - {3'd0, start_skip};

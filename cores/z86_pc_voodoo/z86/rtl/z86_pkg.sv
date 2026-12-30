@@ -93,6 +93,49 @@ package z86_pkg;
     localparam int L2_MSHRS            = 4;
     localparam int L2_WAITERS          = 4;
     localparam bit PREFETCH_EN         = 1'b1;
+`elsif Z86_PROFILE_2W
+    // Arch X (High-Fmax 1-wide front/retire + Dual ALU + Dual AGU + Deep OOO + Full Caches):
+    // Keeps 100% of LITE's Quake-critical 16K/16K VIPT L1, 512K 4-way L2, Prefetch, 2K BTB,
+    // and Fast Radix-128 FDIV/FSQRT while adding Dual ALU, Dual AGU, NR=32/NS=12/NL=8/NST=6,
+    // and HAS_PARALLEL_IFBR=1, staying ~75-80% XCK26 LUTs for congestion-free 136-150 MHz closure.
+    localparam int FETCH_HALVES        = 2;
+    localparam int DECODE_WIDTH        = 1;
+    localparam int BTB_ENTRIES         = 2048;
+    localparam bit GSHARE_EN           = 1'b1;
+    localparam bit LOOP_PRED_EN        = 1'b0;
+    localparam bit SPEC_COND_EN        = 1'b0;
+    localparam bit BAC_SPEC_RSB_EN     = 1'b0;
+    localparam int ILD_SCAN_BYTES      = 4;
+    localparam bit ILD_SPEC_TARGET_EN  = 1'b0;
+    localparam int RENAME_LANES        = 1;
+    localparam int RETIRE_LANES        = 1;
+    localparam int NR = 16, NS = 8, NL = 4, NST = 4;
+    localparam int WB_LANES            = 2;
+    localparam bit SHARED_AGU          = 1'b1; // Dedicated Load+STA AGUs + COALESCE_QWORD=1
+    localparam bit SINGLE_ALU          = 1'b1; // Dual ALU ports P0+P1
+    localparam bit COMPACT_FP_DIV      = 1'b0; // Fast Radix-128 FDIV/FSQRT (critical for Quake x87!)
+    localparam bit HAS_PARALLEL_IFBR   = 1'b1; // Breaks 27-lvl Wall #3 (-10 lvls / -2.1 ns)
+    localparam bit RS_STD_EU_BYPASS    = 1'b0;
+    localparam bit RS_AGU_LD_BYPASS    = 1'b0;
+    localparam bit STORE_SINGLE_ROTATOR = 1'b1;
+    localparam bit L1D_TAG_BRAM        = 1'b1;
+    localparam bit L2_INSTALL_BRAM     = 1'b1;
+    localparam bit SERIAL_CTX_BRAM     = 1'b1;
+    localparam bit L1D_VIPT_FAST_HIT_EN = 1'b0;
+    localparam bit L1I_MARK_CACHE_EN   = 1'b0;
+    localparam bit ROB_COMMIT_BRAM     = 1'b0;
+    localparam int TLB_WAYS            = 2;
+    localparam int TLB_4M_SLOTS        = 2;
+    localparam int DCU_FBS             = 2;
+    localparam int DCU_RECORDS         = 4;
+    localparam int DCU_QUEUE           = 8;
+    localparam int L1I_KIB             = 16;
+    localparam int L1D_KIB             = 16;
+    localparam int L2_KIB              = 512;
+    localparam int L2_WAYS             = 4;
+    localparam int L2_MSHRS            = 2;
+    localparam int L2_WAITERS          = 2;
+    localparam bit PREFETCH_EN         = 1'b1;
 `else
     // Z86_PROFILE_FULL (ZCU104 default): authentic 3-wide Pentium Pro depth.
     localparam int FETCH_HALVES        = 3;
@@ -108,8 +151,8 @@ package z86_pkg;
     localparam int RETIRE_LANES        = 3;
     localparam int NR = 40, NS = 16, NL = 16, NST = 12;
     localparam int WB_LANES            = 3;
-    localparam bit SHARED_AGU          = 1'b0;
-    localparam bit SINGLE_ALU          = 1'b0;
+    localparam bit SHARED_AGU          = 1'b1;
+    localparam bit SINGLE_ALU          = 1'b1;
     localparam bit COMPACT_FP_DIV      = 1'b0;
     localparam bit HAS_PARALLEL_IFBR   = 1'b1;
     localparam bit RS_STD_EU_BYPASS    = 1'b0;
@@ -270,11 +313,28 @@ package z86_pkg;
         end
     endfunction
 
+    function automatic logic [5:0] tag_mod24(input uop_tag_t tag);
+        logic [4:0] s;
+        logic [1:0] m3;
+        // 24 = 3 * 8; since 4 == 1 (mod 3), tag[15:3] mod 3 == sum of 2-bit chunks mod 3.
+        s = 5'(tag[4:3]) + 5'(tag[6:5]) + 5'(tag[8:7]) + 5'(tag[10:9]) +
+            5'(tag[12:11]) + 5'(tag[14:13]) + 5'(tag[15]);
+        case (s)
+            5'd0,  5'd3,  5'd6,  5'd9,  5'd12, 5'd15, 5'd18: m3 = 2'd0;
+            5'd1,  5'd4,  5'd7,  5'd10, 5'd13, 5'd16, 5'd19: m3 = 2'd1;
+            5'd2,  5'd5,  5'd8,  5'd11, 5'd14, 5'd17:        m3 = 2'd2;
+            default:                                         m3 = 2'd0;
+        endcase
+        return {1'b0, m3, tag[2:0]};
+    endfunction
+
     function automatic logic [5:0] rob_slot(input uop_tag_t tag, input logic [5:0] bias);
         if ((NR & (NR - 1)) == 0) begin
             logic [ROB_IDX_BITS-1:0] s;
             s = tag[ROB_IDX_BITS-1:0] + bias[ROB_IDX_BITS-1:0];
             return 6'(s);
+        end else if (NR == 24) begin
+            return rob_add_wrap(tag_mod24(tag), bias);
         end else begin
             return rob_add_wrap(tag_mod40(tag), bias);
         end

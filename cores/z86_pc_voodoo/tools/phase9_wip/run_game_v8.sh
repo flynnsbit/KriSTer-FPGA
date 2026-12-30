@@ -14,34 +14,57 @@ set -uo pipefail
 
 KV=${KV:-root@192.168.1.248}
 SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=8"
-B=${BUNDLE_DIR:-/home/flynnsbit/voodoo-stage/phase8_games/voodoo7_bundle}
+B=${BUNDLE_DIR:-/home/flynnsbit/voodoo-stage/phase8_games/voodoo8_100_bundle}
+BIT_FILE=${BIT:-$B/z86_pc.bit.bin}
+DTBO_FILE=${DTBO:-$B/z86_pc.dtbo}
+LIMA_TGZ=${LIMA_TGZ:-$B/voodoo-lima-pkg.tgz}
+[ -r "$LIMA_TGZ" ] || LIMA_TGZ=/home/flynnsbit/voodoo-stage/phase8_games/voodoo8_100_bundle/voodoo-lima-pkg.tgz
+[ -r "$BIT_FILE" ] || { echo "MISSING_BIT: $BIT_FILE"; exit 2; }
+[ -r "$DTBO_FILE" ] || { echo "MISSING_DTBO: $DTBO_FILE"; exit 2; }
 F=/home/flynnsbit/voodoo-stage/phase8_games/fixed
 CD_DIR=${CD_DIR:-/data/misterplex/z486-vhd/cd}
 CD_PORT=${CD_PORT:-10810}
 HOST_IP=${HOST_IP:-192.168.1.13}
 NBD_PORT=${NBD_PORT:-10809}
 ENABLE_LIVE_VGA=${ENABLE_LIVE_VGA:-1}
+VOODOO_PHYS=${VOODOO_PHYS:-0x5F000000}
 DUMP_SCR_AT_END=${DUMP_SCR_AT_END:-0}   # set 1 to type ASSIGN before exit when at DOS prompt
 BOOT1_ROM=${BOOT1_ROM:-$F/boot1.rom}
-Z86_BIN=${Z86_BIN:-$F/z86-run}
+Z86_BIN=${Z86_BIN:-/home/flynnsbit/voodoo-stage/phase8_games/voodoo8_100_bundle/z86-run}
 DAEMON_BIN=${DAEMON_BIN:-$F/voodoo_daemon_live}
 DUMPVGA_BIN=${DUMPVGA_BIN:-$F/dump_vga}
+UKBD_BIN=${UKBD_BIN:-/data/misterplex/voodoo-phase9-work/tools/ukbd}
+[ -x "$UKBD_BIN" ] || UKBD_BIN=/tmp/voodoo-phase5/stage/ukbd
+# Hard safety guard: never allow an invalid PL0_REG (must be 0x01xxxxxx with CLKACT=1)
+# to gate PL0 clock off before PL AXI accesses, which hangs ZynqMP FPD and triggers WDT reset.
+case "${PL0_REG:-0x01010F00}" in
+  0x01[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
+  *) echo "FATAL: invalid PL0_REG='${PL0_REG:-}' (must match 0x01xxxxxx with CLKACT=1)"; exit 2 ;;
+esac
 NBD_SRV=${NBD_SRV:-$F/nbd_server_cow_multi.py}
 
 R=${RUN_DIR:?}
 GAME_CMD=${GAME_CMD:?}
 TIMELINE=${TIMELINE:?}
+[ -r "$TIMELINE" ] || { echo "MISSING_TIMELINE: $TIMELINE"; exit 2; }
+POST_TIMELINE_WAIT=${POST_TIMELINE_WAIT:-5}
 mkdir -p "$R"; rm -f "$R"/*.log "$R"/*.txt "$R"/*.sha256 "$R"/*.mkv
-NBD_PID=""; CD_PID=""; FF_PID=""
+NBD_PID=""; CD_PID=""; FF_PID=""; UART_PID=""
+[ -r /home/flynnsbit/voodoo-stage/phase8_games/kv260_core_guard.sh ] && source /home/flynnsbit/voodoo-stage/phase8_games/kv260_core_guard.sh
+if declare -F kv260_start_uart_log >/dev/null 2>&1; then
+  UART_PID=$(kv260_start_uart_log "$R/uart.log")
+fi
 
 teardown() {
   echo "=== TEARDOWN ==="
   if [ -n "$FF_PID" ] && kill -0 "$FF_PID" 2>/dev/null; then kill -INT "$FF_PID" 2>/dev/null; sleep 3; kill -TERM "$FF_PID" 2>/dev/null; fi
   $SSH "$KV" bash -s << 'KVTD' || true
     set +e
-    for pf in daemon.pid; do [ -f "/tmp/v5n/$pf" ] && kill -INT $(cat "/tmp/v5n/$pf") 2>/dev/null; done
-    sleep 2
+    # Stop z86-run FIRST while voodoo_daemon_live is still draining the ring so
+    # ring-full backpressure during teardown never looks like a CPU dret=0 stall.
     for pf in z86.pid ukbd.pid nbd_client.pid fifo_holder.pid; do [ -f "/tmp/v5n/$pf" ] && kill $(cat "/tmp/v5n/$pf") 2>/dev/null; done
+    sleep 2
+    for pf in daemon.pid; do [ -f "/tmp/v5n/$pf" ] && kill -INT $(cat "/tmp/v5n/$pf") 2>/dev/null; done
     sleep 2
     pkill -f "voodoo_daemon_live|z86-run|nbd_client|ukbd" 2>/dev/null
     sleep 1
@@ -75,6 +98,7 @@ KVTD
   sha256sum /data/misterplex/z486-vhd/Quake_3dfx_z86.vhd | tee "$R/vhd_after.sha256"
   diff -q "$R/vhd_before.sha256" "$R/vhd_after.sha256" >/dev/null && echo "VHD_SHA256_UNCHANGED_OK" || echo "VHD_SHA256_CHANGED!!"
   sha256sum /tmp/voodoo-phase5/stage/z86_pc.bit.bin | tee "$R/golden_bit_after.sha256"
+  if declare -F kv260_stop_uart_log >/dev/null 2>&1; then kv260_stop_uart_log "$UART_PID"; fi
 }
 trap teardown EXIT
 
@@ -82,20 +106,24 @@ $SSH "$KV" 'echo "=== PREFLIGHT ==="; grep -E "^40000000-5fffffff : reserved" /p
 grep -q "40000000-5fffffff : reserved" "$R/preflight.txt" || { echo "IOMEM_CHECK_FAILED"; exit 4; }
 sha256sum /data/misterplex/z486-vhd/Quake_3dfx_z86.vhd | tee "$R/vhd_before.sha256"
 sha256sum /tmp/voodoo-phase5/stage/z86_pc.bit.bin | tee "$R/golden_bit_before.sha256"
-sha256sum "$B/z86_pc.bit.bin" "$B/z86_pc.dtbo" "$DAEMON_BIN" "$Z86_BIN" "$BOOT1_ROM" "$DUMPVGA_BIN" | tee "$R/release_inputs.sha256"
+sha256sum "$BIT_FILE" "$DTBO_FILE" "$DAEMON_BIN" "$Z86_BIN" "$BOOT1_ROM" "$DUMPVGA_BIN" | tee "$R/release_inputs.sha256"
 
 $SSH "$KV" 'rm -rf /tmp/v5n && mkdir -p /tmp/v5n/lima /tmp/v5n/mesa_cache && (lsmod | grep -q "^nbd " || insmod /lib/modules/$(uname -r)/kernel/drivers/block/nbd.ko)'
 tar -cf - -C /tmp/voodoo-phase5/stage z86_uio_plddr.ko fstat_blk.so nbd_client ukbd | $SSH "$KV" 'tar -xf - -C /tmp/v5n'
-tar -cf - -C "$B" z86_pc.bit.bin z86_pc.dtbo voodoo-lima-pkg.tgz -C /tmp/voodoo-phase5/stage boot0.rom | $SSH "$KV" 'tar -xf - -C /tmp/v5n'
+$SSH "$KV" 'cat > /tmp/v5n/z86_pc.bit.bin' < "$BIT_FILE"
+$SSH "$KV" 'cat > /tmp/v5n/z86_pc.dtbo' < "$DTBO_FILE"
+$SSH "$KV" 'cat > /tmp/v5n/voodoo-lima-pkg.tgz' < "$LIMA_TGZ"
+$SSH "$KV" 'cat > /tmp/v5n/boot0.rom' < /tmp/voodoo-phase5/stage/boot0.rom
 $SSH "$KV" 'cat > /tmp/v5n/boot1.rom' < "$BOOT1_ROM"
 $SSH "$KV" 'cat > /tmp/v5n/voodoo_daemon_live && chmod +x /tmp/v5n/voodoo_daemon_live' < "$DAEMON_BIN"
 $SSH "$KV" 'cat > /tmp/v5n/z86-run.6 && chmod +x /tmp/v5n/z86-run.6' < "$Z86_BIN"
 $SSH "$KV" 'cat > /tmp/v5n/dump_vga && chmod +x /tmp/v5n/dump_vga' < "$DUMPVGA_BIN"
+$SSH "$KV" 'cat > /tmp/v5n/ukbd && chmod +x /tmp/v5n/ukbd' < "$UKBD_BIN"
 $SSH "$KV" 'cat > /tmp/v5n/enable_dp_live_vga_and_audio.sh && chmod +x /tmp/v5n/enable_dp_live_vga_and_audio.sh' < "$F/enable_dp_live_vga_and_audio.sh"
 $SSH "$KV" 'cat > /tmp/v5n/timeline.txt' < "$TIMELINE"
 $SSH "$KV" 'sha256sum /tmp/v5n/z86_pc.bit.bin /tmp/v5n/z86_pc.dtbo /tmp/v5n/boot1.rom /tmp/v5n/voodoo_daemon_live /tmp/v5n/z86-run.6 /tmp/v5n/dump_vga' | tee "$R/loaded.sha256"
 
-$SSH "$KV" "ENABLE_LIVE_VGA='${ENABLE_LIVE_VGA}' CLOCK_HZ='${CLOCK_HZ:-99999000}'" bash -s << 'KVLOAD'
+$SSH "$KV" "ENABLE_LIVE_VGA='${ENABLE_LIVE_VGA}' CLOCK_HZ='${CLOCK_HZ:-99999000}' VOODOO_PHYS='${VOODOO_PHYS}'" bash -s << 'KVLOAD'
   set -euo pipefail
   cd /tmp/v5n
   gzip -dc voodoo-lima-pkg.tgz | tar -xf - -C lima
@@ -111,10 +139,11 @@ $SSH "$KV" "ENABLE_LIVE_VGA='${ENABLE_LIVE_VGA}' CLOCK_HZ='${CLOCK_HZ:-99999000}
   devmem 0xFD3A0000 32 0x3B1; devmem 0xFD3A0014 32 0x3B1
   devmem 0xFD3B0000 32 0x3B0; devmem 0xFD3B0014 32 0x3B0
   # Clear ring pointers AND stale voodoo_active (0xC8) / fbiInit[0] (0x100) from prior runs!
-  devmem 0x5F000040 32 0
-  devmem 0x5F000080 32 0
-  devmem 0x5F0000C8 32 0
-  devmem 0x5F000100 32 0
+  VBASE=$((VOODOO_PHYS))
+  devmem $(printf 0x%X $((VBASE + 0x40))) 32 0
+  devmem $(printf 0x%X $((VBASE + 0x80))) 32 0
+  devmem $(printf 0x%X $((VBASE + 0xC8))) 32 0
+  devmem $(printf 0x%X $((VBASE + 0x100))) 32 0
   ENABLE_LIVE_VGA="$ENABLE_LIVE_VGA" CLOCK_HZ="$CLOCK_HZ" /tmp/v5n/enable_dp_live_vga_and_audio.sh
 KVLOAD
 
@@ -134,7 +163,7 @@ FF_PID=$!
 sleep 2
 date '+FFMPEG_START %F %T' > "$R/host_times.txt"
 
-$SSH "$KV" "PL0_REG='${PL0_REG}' CLOCK_HZ='${CLOCK_HZ}' LABEL='${LABEL}' AUDIO_WIZ_REG0='${AUDIO_WIZ_REG0}' AUDIO_WIZ_REG2='${AUDIO_WIZ_REG2}' GAME_CMD='$GAME_CMD' HOST_IP='${HOST_IP}' NBD_PORT='${NBD_PORT}' CD_PORT='${CD_PORT}' ENABLE_LIVE_VGA='${ENABLE_LIVE_VGA}' DUMP_SCR_AT_END='${DUMP_SCR_AT_END}'" bash -s << 'KVBOOT'
+$SSH "$KV" "PL0_REG='${PL0_REG}' CLOCK_HZ='${CLOCK_HZ}' LABEL='${LABEL}' AUDIO_WIZ_REG0='${AUDIO_WIZ_REG0}' AUDIO_WIZ_REG2='${AUDIO_WIZ_REG2}' GAME_CMD='$GAME_CMD' HOST_IP='${HOST_IP}' NBD_PORT='${NBD_PORT}' CD_PORT='${CD_PORT}' ENABLE_LIVE_VGA='${ENABLE_LIVE_VGA}' DUMP_SCR_AT_END='${DUMP_SCR_AT_END}' VOODOO_PHYS='${VOODOO_PHYS}' VOODOO_NO_UIO='${VOODOO_NO_UIO:-0}'" bash -s << 'KVBOOT'
   set -uo pipefail
   cd /tmp/v5n
   rm -f kbd.fifo && mkfifo kbd.fifo
@@ -151,20 +180,24 @@ $SSH "$KV" "PL0_REG='${PL0_REG}' CLOCK_HZ='${CLOCK_HZ}' LABEL='${LABEL}' AUDIO_W
   # Z1 AUDIO FIX: Program audio_clk_wiz, start DRM daemon, and arm DP TX audio (AUD_SRST 1->0 + DP_TX=1)
   # WHILE z86_dp_audio is STILL IN RESET (run=0) so channel=0/block_frame=0 aligns cleanly (proven -73dB 6/6)!
   devmem 0xA0040008 32 0 >/dev/null 2>&1 || true
-  echo "wiz program ${AUDIO_WIZ_REG0} ${AUDIO_WIZ_REG2}"
-  devmem 0xA0050208 32 ${AUDIO_WIZ_REG2}
-  devmem 0xA0050200 32 ${AUDIO_WIZ_REG0}
-  devmem 0xA005020C 32 0
-  sleep 0.05
-  devmem 0xA005025C 32 3
-  sleep 0.05
-  echo "wiz status=$(devmem 0xA0050004 32) cfg0=$(devmem 0xA0050200 32) out0=$(devmem 0xA0050208 32)"
+  if [ "${AUDIO_WIZ_REG0:-none}" != "none" ] && ls /proc/device-tree/axi/*a0050000* /proc/device-tree/fpga-full/*a0050000* /proc/device-tree/*/*a0050000* >/dev/null 2>&1; then
+    echo "wiz program ${AUDIO_WIZ_REG0} ${AUDIO_WIZ_REG2}"
+    devmem 0xA0050208 32 ${AUDIO_WIZ_REG2}
+    devmem 0xA0050200 32 ${AUDIO_WIZ_REG0}
+    devmem 0xA005020C 32 0
+    sleep 0.05
+    devmem 0xA005025C 32 3
+    sleep 0.05
+    echo "wiz status=$(devmem 0xA0050004 32) cfg0=$(devmem 0xA0050200 32) out0=$(devmem 0xA0050208 32)"
+  else
+    echo "wiz static (skipping 0xA0050000 DRP)"
+  fi
   LIMA=/tmp/v5n/lima/voodoo-lima
-  MESA_SHADER_CACHE_DIR=/tmp/v5n/mesa_cache LD_LIBRARY_PATH=$LIMA/lib LIBGL_DRIVERS_PATH=$LIMA/lib:$LIMA/dri EGL_DRIVERS_PATH=$LIMA/dri \
-    nohup /tmp/v5n/voodoo_daemon_live --phys 0x5F000000 --drm --no-vsync --follow </dev/null >/tmp/v5n/daemon_5q1.log 2>&1 &
+  VOODOO_NO_UIO="${VOODOO_NO_UIO:-0}" MESA_SHADER_CACHE_DIR=/tmp/v5n/mesa_cache LD_LIBRARY_PATH=$LIMA/lib LIBGL_DRIVERS_PATH=$LIMA/lib:$LIMA/dri EGL_DRIVERS_PATH=$LIMA/dri \
+    nohup /tmp/v5n/voodoo_daemon_live --phys ${VOODOO_PHYS} --drm --no-vsync --follow </dev/null >/tmp/v5n/daemon_5q1.log 2>&1 &
   echo $! > daemon.pid
   sleep 3
-  grep -E "prewarm:|drm:|live:" /tmp/v5n/daemon_5q1.log | head -8
+  grep -E "prewarm:|drm:|shm:|live:" /tmp/v5n/daemon_5q1.log | head -8
   ENABLE_LIVE_VGA="$ENABLE_LIVE_VGA" CLOCK_HZ="$CLOCK_HZ" /tmp/v5n/enable_dp_live_vga_and_audio.sh
   sleep 0.2
   LD_PRELOAD=/tmp/v5n/fstat_blk.so nohup /tmp/v5n/z86-run.6 \
@@ -192,11 +225,12 @@ $SSH "$KV" "PL0_REG='${PL0_REG}' CLOCK_HZ='${CLOCK_HZ}' LABEL='${LABEL}' AUDIO_W
     while [ $NOW -lt $AT ]; do
       sleep 2
       NOW=$(( $(date +%s) - T0 ))
-      if [ $((NOW % 6)) -lt 2 ]; then echo "--- g+$NOW s head=$(devmem 0x5F000040 32) | $(tail -n 1 /tmp/v5n/daemon_5q1.log | cut -c1-260) ---"; fi
+      if [ $((NOW % 6)) -lt 2 ]; then echo "--- g+$NOW s head=$(devmem $(printf 0x%X $((VOODOO_PHYS + 0x40))) 32) | $(tail -n 1 /tmp/v5n/daemon_5q1.log | cut -c1-260) ---"; fi
     done
     echo "=== g+$NOW s SEND: $REST ==="
     printf "%s\n" "$REST" > /tmp/v5n/kbd.fifo
   done < /tmp/v5n/timeline.txt
+  if [ "${POST_TIMELINE_WAIT:-0}" -gt 0 ]; then sleep "${POST_TIMELINE_WAIT}"; fi
   if [ "$DUMP_SCR_AT_END" = "1" ]; then
     echo "=== DUMPING DOS B800:0000 VIA ASSIGN (scr_dump.com -> C:\\SCR.BIN) ==="
     printf "type ASSIGN\n" > /tmp/v5n/kbd.fifo
@@ -206,7 +240,10 @@ $SSH "$KV" "PL0_REG='${PL0_REG}' CLOCK_HZ='${CLOCK_HZ}' LABEL='${LABEL}' AUDIO_W
   fi
   echo "=== DOS VGA / VIDEO DIAGNOSTICS ==="
   /tmp/v5n/dump_vga 2>&1 | head -n 40 || true
-  kill -INT $(cat /tmp/v5n/daemon.pid) 2>/dev/null
+  # Stop z86-run BEFORE voodoo_daemon_live so ring-full backpressure never causes false dret=0 lines during teardown
+  kill -INT $(cat /tmp/v5n/z86.pid) 2>/dev/null || true
+  sleep 1
+  kill -INT $(cat /tmp/v5n/daemon.pid) 2>/dev/null || true
   sleep 2
   echo "=== DAEMON SUMMARY ==="
   grep -E "prewarm:|pace:|prof|summary:|warn|unhandled|unknown|unsupported|error|live:" /tmp/v5n/daemon_5q1.log | tail -n 30 | cut -c1-300

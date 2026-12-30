@@ -213,7 +213,7 @@ module segment_unit
         (cmd_imm[8:4] inside {SEGBUILD_DATA, SEGBUILD_STACK,
                               SEGBUILD_JMP_FAR, SEGBUILD_CALL_FAR, SEGBUILD_RETF,
                               SEGBUILD_JMP_GATE_CS, SEGBUILD_CALL_GATE_CS});
-    assign real_build_raw    = launch && request.op == SEG_BUILD &&
+    assign real_build_raw    = (phase == IDLE) && request.op == SEG_BUILD &&
         (!pe_mode || vm86_mode) && (cmd_imm[8:4] == SEGBUILD_RAW) && (cmd_lseg != cmd_imm[3:0]);
     assign exec_active       = (launch && !real_build_raw) || (phase == EXECUTE_RAW && !uop_killed);
     // 33/41: execute directly on registered `request` (`memory_payload`) at `launch`
@@ -289,7 +289,10 @@ module segment_unit
         query_next_valid = 1'b0;
         query_next_result = 32'd0;
 
-        if (exec_active) begin
+        // 33/93: decode command, destination, built_desc and readback payload purely from
+        // registered `phase`/`request`/`file_source_seg`, gating only write-enables with
+        // `exec_active` so late `checkpoint_publish -> launch` never traverses `dest_next -> lseg_ram/I`.
+        begin
             case ((phase == EXECUTE_RAW) ? command_op_q : request.op)
                 SEG_WRITE_SELECTOR: begin
                     file_destination = cmd_lseg;
@@ -750,6 +753,8 @@ module segment_unit
             if (exec_fault != FAULT_NONE && !(exec_fault inside {FAULT_UNSUPPORTED, FAULT_ASSIST, FAULT_DESC_ASSIST}))
                 exec_data = {48'd0, exec_fault_error};
         end
+        file_command_valid = file_command_valid && exec_active;
+        query_next_we      = query_next_we && exec_active;
 
         result = '0;
         result.tag = active_tag_q;

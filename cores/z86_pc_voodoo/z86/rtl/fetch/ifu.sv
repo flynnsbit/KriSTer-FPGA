@@ -110,6 +110,7 @@ module ifu
     logic [31:0] stage13_target;
     fetch_select_t selected;
     logic [31:0] selected_linear, selected_physical;
+    logic selected_is_device;
     int selected_resident;
     logic candidate_valid, linear_a20_enable, effective_advance_valid;
     logic [31:0] candidate_ip;
@@ -180,7 +181,9 @@ module ifu
         .redirect_linear
     );
     // Fig. 4 next-IP 450: stage-11 source generation and priority select.
-    nextip nextip (
+    nextip #(
+        .ENABLE_DEVICE_MMIO(ENABLE_DEVICE_MMIO)
+    ) nextip (
         .clk,
         .reset_n,
         .init_valid,
@@ -188,6 +191,9 @@ module ifu
         .cs_base_changed(cs_base_ild_changed),
         .code32,
         .a20_enable(linear_a20_enable),
+        .device_mmio_enable,
+        .device_mmio_base,
+        .device_mmio_mask,
         .state(isb_state),
         .target_line,
         .target_next_line,
@@ -220,13 +226,15 @@ module ifu
         .selected,
         .linear(selected_linear),
         .physical(selected_physical),
+        .selected_is_device,
         .resident(selected_resident)
     );
     // Fig. 4 ISB 410 with ITLB 445.
     isb #(
         .ENABLE_DEVICE_MMIO(ENABLE_DEVICE_MMIO),
         .EPOCH_LIMIT(FETCH_EPOCH_LIMIT),
-        .HAS_PREDECODE(HAS_PREDECODE)
+        .HAS_PREDECODE(HAS_PREDECODE),
+        .HAS_SELECTED_IS_DEVICE(1'b1)
     ) instruction_fetch (
         .clk,
         .reset_n,
@@ -291,6 +299,7 @@ module ifu
         .selected,
         .selected_linear,
         .selected_physical,
+        .selected_is_device,
         .selected_resident,
         .candidate_valid,
         .candidate_ip,

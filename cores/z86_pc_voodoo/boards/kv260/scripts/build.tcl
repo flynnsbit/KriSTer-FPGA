@@ -104,9 +104,7 @@ set_property -dict $ps_cfg $ps
 set core [create_bd_cell -type module -reference z86_platform_core core]
 set control [create_bd_cell -type module -reference z86_control control]
 set control_bus [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 control_bus]
-set_property -dict [list CONFIG.NUM_MI {6} CONFIG.NUM_SI {1}] $control_bus
-set memory_bus [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 memory_bus]
-set_property -dict [list CONFIG.NUM_MI {1} CONFIG.NUM_SI {1}] $memory_bus
+set_property -dict [list CONFIG.NUM_MI {5} CONFIG.NUM_SI {1}] $control_bus
 set avpg [create_bd_cell -type ip -vlnv xilinx.com:ip:av_pat_gen:2.0 avpg]
 set_property -dict [list CONFIG.BPC {8} CONFIG.PPC {1}] $avpg
 set clk_wiz [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz:6.0 clk_wiz]
@@ -125,7 +123,8 @@ set_property -dict [list \
     CONFIG.CLKOUT1_USED {true} \
     CONFIG.PRIM_IN_FREQ $z86_bd_mhz \
     CONFIG.PRIM_SOURCE {No_buffer} \
-    CONFIG.USE_DYN_RECONFIG {true} \
+    CONFIG.USE_DYN_RECONFIG {false} \
+    CONFIG.USE_RESET {false} \
     CONFIG.USE_LOCKED {true}] $audio_clk_wiz
 set gpio [create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 clk_enable_gpio]
 set_property -dict [list CONFIG.C_ALL_OUTPUTS {1} \
@@ -152,20 +151,13 @@ connect_bd_intf_net [get_bd_intf_pins control_bus/M01_AXI] [get_bd_intf_pins vtc
 connect_bd_intf_net [get_bd_intf_pins control_bus/M02_AXI] [get_bd_intf_pins clk_enable_gpio/S_AXI]
 connect_bd_intf_net [get_bd_intf_pins control_bus/M03_AXI] [get_bd_intf_pins clk_wiz/s_axi_lite]
 connect_bd_intf_net [get_bd_intf_pins control_bus/M04_AXI] [get_bd_intf_pins control/s_axi]
-connect_bd_intf_net [get_bd_intf_pins control_bus/M05_AXI] [get_bd_intf_pins audio_clk_wiz/s_axi_lite]
 connect_bd_intf_net [get_bd_intf_pins core/m_axi] \
-    [get_bd_intf_pins memory_bus/S00_AXI]
-connect_bd_intf_net [get_bd_intf_pins memory_bus/M00_AXI] \
     [get_bd_intf_pins ps/S_AXI_HP0_FPD]
 connect_bd_intf_net [get_bd_intf_pins core/scanout_axi] \
     [get_bd_intf_pins ps/S_AXI_HP3_FPD]
 # Voodoo1 FIFO capture -> S_AXI_HP2_FPD (SAXIGP4). Hardware clamp inside
-# voodoo_fifo_capture limits addresses to 0x5F000000-0x5FFFFFFF.
-set voodoo_bus [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 voodoo_bus]
-set_property -dict [list CONFIG.NUM_SI {1} CONFIG.NUM_MI {1}] $voodoo_bus
+# voodoo_fifo_capture limits addresses to 0x4E000000-0x4EFFFFFF.
 connect_bd_intf_net [get_bd_intf_pins core/voodoo_axi] \
-    [get_bd_intf_pins voodoo_bus/S00_AXI]
-connect_bd_intf_net [get_bd_intf_pins voodoo_bus/M00_AXI] \
     [get_bd_intf_pins ps/S_AXI_HP2_FPD]
 connect_bd_intf_net [get_bd_intf_pins core/audio_axis] \
     [get_bd_intf_pins avpg/aud_in_axi4s]
@@ -185,15 +177,13 @@ connect_bd_net [get_bd_pins ps/pl_clk0] \
     [get_bd_pins ps/saxihp0_fpd_aclk] \
     [get_bd_pins ps/saxihp3_fpd_aclk] \
     [get_bd_pins ps/saxihp2_fpd_aclk] \
-    [get_bd_pins voodoo_bus/aclk] \
     [get_bd_pins control_bus/aclk] \
-    [get_bd_pins memory_bus/aclk] \
     [get_bd_pins control/aclk] \
     [get_bd_pins core/aclk] \
     [get_bd_pins avpg/av_axi_aclk] \
     [get_bd_pins vtc/s_axi_aclk] [get_bd_pins clk_enable_gpio/s_axi_aclk] \
     [get_bd_pins clk_wiz/s_axi_aclk] [get_bd_pins clk_wiz/clk_in1] \
-    [get_bd_pins audio_clk_wiz/s_axi_aclk] [get_bd_pins audio_clk_wiz/clk_in1] \
+    [get_bd_pins audio_clk_wiz/clk_in1] \
     [get_bd_pins reset/slowest_sync_clk]
 connect_bd_net [get_bd_pins ps/pl_resetn0] [get_bd_pins reset/ext_reset_in] \
     [get_bd_pins video_reset/ext_reset_in] [get_bd_pins vtc_reset/ext_reset_in] \
@@ -203,12 +193,12 @@ connect_bd_net [get_bd_pins clk_wiz/locked] [get_bd_pins video_reset/dcm_locked]
     [get_bd_pins vtc_reset/dcm_locked]
 connect_bd_net [get_bd_pins audio_clk_wiz/locked] [get_bd_pins audio_reset/dcm_locked]
 connect_bd_net [get_bd_pins reset/interconnect_aresetn] \
-    [get_bd_pins control_bus/aresetn] [get_bd_pins memory_bus/aresetn]
+    [get_bd_pins control_bus/aresetn]
 connect_bd_net [get_bd_pins reset/peripheral_aresetn] \
     [get_bd_pins control/aresetn] [get_bd_pins core/aresetn] \
     [get_bd_pins avpg/av_axi_aresetn] \
     [get_bd_pins vtc/s_axi_aresetn] [get_bd_pins clk_enable_gpio/s_axi_aresetn] \
-    [get_bd_pins clk_wiz/s_axi_aresetn] [get_bd_pins audio_clk_wiz/s_axi_aresetn]
+    [get_bd_pins clk_wiz/s_axi_aresetn]
 
 connect_bd_net [get_bd_pins clk_enable_gpio/gpio_io_o] \
     [get_bd_pins ce_video/Din] [get_bd_pins ce_vtc/Din]
@@ -305,9 +295,6 @@ assign_bd_address -offset 0xA0030000 -range 0x00010000 \
 assign_bd_address -offset 0xA0040000 -range 0x00010000 \
     -target_address_space [get_bd_addr_spaces ps/Data] \
     [get_bd_addr_segs control/s_axi/reg0] -force
-assign_bd_address -offset 0xA0050000 -range 0x00010000 \
-    -target_address_space [get_bd_addr_spaces ps/Data] \
-    [get_bd_addr_segs audio_clk_wiz/s_axi_lite/Reg] -force
 assign_bd_address
 # Voodoo slice: restrict the HP2 master view to the reserved PL DDR window slice.
 set voodoo_space [get_bd_addr_spaces -quiet core/voodoo_axi]
@@ -319,7 +306,11 @@ set voodoo_segs [get_bd_addr_segs -quiet -of_objects $voodoo_space]
 puts "Voodoo: segments visible from core/voodoo_axi: $voodoo_segs"
 set voodoo_ddr [list]
 foreach seg $voodoo_segs {
-    if {[string match -nocase "*HP2*DDR_LOW*" $seg]} { lappend voodoo_ddr $seg }
+    if {[string match -nocase "*HP2*DDR_LOW*" $seg]} {
+        lappend voodoo_ddr $seg
+    } elseif {[string match -nocase "*HP2*DDR_HIGH*" $seg]} {
+        exclude_bd_addr_seg $seg
+    }
 }
 if {[llength $voodoo_ddr] == 0} {
     foreach seg $voodoo_segs {
@@ -330,17 +321,17 @@ if {[llength $voodoo_ddr] != 1} {
     error "Voodoo: could not uniquely identify the HP2 DDR_LOW segment, candidates: $voodoo_ddr (visible: $voodoo_segs)"
 }
 set voodoo_ddr [lindex $voodoo_ddr 0]
-puts "Voodoo: mapping $voodoo_ddr at 0x5F000000 range 16M"
-assign_bd_address -offset 0x5F000000 -range 0x01000000     -target_address_space $voodoo_space     $voodoo_ddr -force
-# Verify the mapped window equals the hardware clamp 0x5F000000-0x5FFFFFFF.
+puts "Voodoo: mapping $voodoo_ddr at 0x4E000000 range 16M"
+assign_bd_address -offset 0x4E000000 -range 0x01000000     -target_address_space $voodoo_space     $voodoo_ddr -force
+# Verify the mapped window equals the hardware clamp 0x4E000000-0x4EFFFFFF.
 set voodoo_mapped 0
 foreach m [get_bd_addr_segs -quiet -of_objects $voodoo_space] {
     set off [get_property OFFSET $m]
     set rng [get_property RANGE $m]
     puts "Voodoo: addr seg $m offset=$off range=$rng"
     if {[string match -nocase "*HP2*DDR*" $m]} {
-        if {$off != 0x5F000000 || $rng != 0x01000000} {
-            error "Voodoo: HP2 segment $m mapped at $off range $rng, expected 0x5F000000 / 0x01000000"
+        if {$off != 0x4E000000 || $rng != 0x01000000} {
+            error "Voodoo: HP2 segment $m mapped at $off range $rng, expected 0x4E000000 / 0x01000000"
         }
         incr voodoo_mapped
     }
@@ -362,12 +353,22 @@ if {$stop_after_validate} {
     exit
 }
 
+create_ip_run [get_files -of_objects [get_filesets sources_1] z86_platform.bd]
 if {$z86_synth_strategy ne "Vivado Synthesis Defaults"} {
-    create_ip_run [get_files -of_objects [get_filesets sources_1] z86_platform.bd]
     foreach r [get_runs *_synth_1] {
         set_property strategy $z86_synth_strategy $r
     }
     set_property strategy $z86_synth_strategy [get_runs synth_1]
+} else {
+    # Keep z86_platform_core and top synth_1 on 100% pure shallow Vivado Synthesis Defaults
+    # (no BLOCK_SYNTH on core, which triggers deep 33-level cones in Vivado 2024.1),
+    # while area-optimizing only the strictly non-critical BD peripheral IP OOC runs.
+    foreach r [get_runs *_synth_1] {
+        set rn [get_property NAME $r]
+        if {[string match "*avpg*" $rn] || [string match "*control_bus*" $rn] || [string match "*vtc*" $rn]} {
+            set_property strategy Flow_AreaOptimized_high $r
+        }
+    }
 }
 launch_runs synth_1 -jobs 8
 wait_on_run synth_1

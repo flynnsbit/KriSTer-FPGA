@@ -1,0 +1,23 @@
+25 key esc
+35 key enter
+45 key esc
+55 key enter
+65 key enter
+75 key enter
+85 key enter
+95 key enter
+105 key enter
+115 key enter
+125 key esc
+132 key esc
+140 key space
+148 key esc
+156 hold a 1500
+162 key space
+168 hold right 600
+174 hold a 1500
+180 key space
+188 hold left 600
+194 hold a 1500
+200 key space
+210 hold a 1500

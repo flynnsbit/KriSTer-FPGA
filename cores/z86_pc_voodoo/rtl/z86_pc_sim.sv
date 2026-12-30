@@ -846,7 +846,7 @@ assign dbg_uart_we = dbg_uart_we_w;
 assign debug_bios_loaded_o = debug_bios_loaded;
 assign debug_first_instruction_o = debug_first_instruction;
 
-// Phase 3B sim only: 16 MB DDR4 slice model (0x5F000000-0x5FFFFFFF) behind the Voodoo1 capture
+// Phase 3B sim only: 16 MB DDR4 slice model (0x4E000000-0x4EFFFFFF) behind the Voodoo1 capture
 // AXI master, standing in for PS S_AXI_HP2_FPD. Single-beat INCR bursts only.
 wire [31:0] vsim_awaddr, vsim_araddr;
 wire [7:0]  vsim_awlen, vsim_arlen, vsim_wstrb;
@@ -875,10 +875,10 @@ always @(posedge clk_sys) begin
         vsim_aw_seen <= 1'b0; vsim_w_seen <= 1'b0;
         vsim_bvalid <= 1'b1;
         vsim_writes <= vsim_writes + 1;
-        if (vsim_wr_addr >= 32'h5F000000 && vsim_wr_addr < 32'h60000000) begin
+        if (vsim_wr_addr >= 32'h4E000000 && vsim_wr_addr < 32'h4F000000) begin
             for (vsim_i = 0; vsim_i < 8; vsim_i = vsim_i + 1)
                 if (vsim_w_seen ? vsim_w_strb_q[vsim_i] : vsim_wstrb[vsim_i])
-                    vsim_mem[(vsim_wr_addr - 32'h5F000000) >> 3][vsim_i*8 +: 8] <= vsim_w_seen ? vsim_w_data_q[vsim_i*8 +: 8] : vsim_wdata[vsim_i*8 +: 8];
+                    vsim_mem[(vsim_wr_addr - 32'h4E000000) >> 3][vsim_i*8 +: 8] <= vsim_w_seen ? vsim_w_data_q[vsim_i*8 +: 8] : vsim_wdata[vsim_i*8 +: 8];
         end else begin
             vsim_escapes <= vsim_escapes + 1;
             $display("VOODOO_AXI_ESCAPE write %08x", vsim_wr_addr);
@@ -888,8 +888,8 @@ always @(posedge clk_sys) begin
     if (vsim_arvalid && vsim_arready) begin
         vsim_rvalid <= 1'b1;
         vsim_reads <= vsim_reads + 1;
-        if (vsim_araddr >= 32'h5F000000 && vsim_araddr < 32'h60000000)
-            vsim_rdata <= vsim_mem[(vsim_araddr - 32'h5F000000) >> 3];
+        if (vsim_araddr >= 32'h4E000000 && vsim_araddr < 32'h4F000000)
+            vsim_rdata <= vsim_mem[(vsim_araddr - 32'h4E000000) >> 3];
         else begin
             vsim_rdata <= 64'd0;
             vsim_escapes <= vsim_escapes + 1;
