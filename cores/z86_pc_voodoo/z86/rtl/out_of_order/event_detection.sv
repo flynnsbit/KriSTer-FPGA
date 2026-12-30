@@ -162,6 +162,7 @@ module event_detection
 
     logic [31:0] dr_arr[4];
     logic [3:0]  enabled_wp_mask, fetch_inst_bp_hits_q;
+    logic        fetch_inst_bp_any_q;
     logic [3:0]  next_bp_enabled, next_bp_hits_c;
     logic [3:0]  wp_hits_q[NR];
     logic        sta_fault_valid_q;
@@ -196,10 +197,13 @@ module event_detection
         end
     end
     always_ff @(posedge clk) begin : latch_inst_bp_hits
-        if (!reset_n)
+        if (!reset_n) begin
             fetch_inst_bp_hits_q <= 4'd0;
-        else
+            fetch_inst_bp_any_q  <= 1'b0;
+        end else begin
             fetch_inst_bp_hits_q <= next_bp_hits_c;
+            fetch_inst_bp_any_q  <= |next_bp_hits_c;
+        end
     end
 `ifndef SYNTHESIS
     // Simulation check: registered `fetch_inst_bp_hits_q` agrees with combinational `cs_base + committed_ip == DRx`.
@@ -348,7 +352,7 @@ module event_detection
     assign retirement_enabled = !init_valid && !faulted && !event_hold;
     assign inst_bp_ready = !halted && commit_left == 0 && !rep_in_progress &&
         !architectural_flags[16] && !debug_shadow && !event_running &&
-        fetch_inst_bp_hits_q != 4'd0 &&
+        fetch_inst_bp_any_q &&
         queued_valid && oldest_tag != 0 && queued_macro.valid &&
         queued_tag == oldest_tag &&
         (queued_macro.streaming ? queued_count >= 5'd1 :

@@ -326,6 +326,17 @@ module l1_dcache
     logic            vipt_read_other_clean_q;
     set_t            vipt_read_set_q;
     logic [WAYS-1:0] vipt_read_ways_q;
+    // 2-entry posted BAR0 skid buffer: enables sustained 1.0 BAR0 write/cycle (3x vs 1/3 cyc)
+    // with zero combinational dependency on mem_ready and zero overflow risk under backpressure.
+    logic        uc_skid_valid_q, uc_skid_bypass_q;
+    (* extract_reset = "no" *) logic [31:0] uc_skid_addr_q, uc_skid_data_q;
+    (* extract_reset = "no" *) logic [3:0]  uc_skid_be_q;
+    logic        uc_skid2_valid_q, uc_skid2_bypass_q;
+    (* extract_reset = "no" *) logic [31:0] uc_skid2_addr_q, uc_skid2_data_q;
+    (* extract_reset = "no" *) logic [3:0]  uc_skid2_be_q;
+    // 1-cycle pipelined signed dirty-line delta (severs 32-lvl store_queue -> dirty_line_count_q).
+    logic signed [4:0] dirty_delta_q;
+    wire [9:0] dirty_line_count_eff = dirty_line_count_q + {{5{dirty_delta_q[4]}}, dirty_delta_q};
 
     // Snoop / targeted clean / dirty-flush combinational probes via duplicate LUTRAM tags.
     set_t inv_set, clean_set;
@@ -368,7 +379,7 @@ module l1_dcache
         clean_uc_busy   = clean_req_valid && uc_valid_q && uc_write_q && !uc_io_q && !uc_bypass_q &&
                           line_of(uc_addr_q) == line_of(clean_req_addr);
         q_wb_pending    = (q_wb_count_q != 5'd0);
-        any_array_dirty = (dirty_line_count_q != 10'd0);
+        any_array_dirty = (dirty_line_count_eff != 10'd0);
     end
     assign clean_busy  = clean_req_valid &&
                          (clean_pipe_busy || clean_uc_busy || clean_fb_busy || (|clean_way_need) || clean_evict_req_q || evict_reading || q_wb_pending);
@@ -540,6 +551,22 @@ module l1_dcache
     // installation forever.
     wire clean_install_want = !evict_reading && install_found &&
                               (!victim_is_dirty || fb_poisoned[install_fb] || install_snooped);
+    // Posted Voodoo BAR0 MMIO writes (0xE0xxxxxx, non-IO) are disjoint from cacheable RAM:
+    // they can issue to EBL without waiting on q_count==0 (while keeping q_can_issue priority)
+    // and never block subsequent cacheable L1D loads/stores. Any BAR0 read or non-BAR0 uncached
+    // op still strictly drains pending BAR0 writes first via uc_block_uncached.
+    wire uc_is_bar0_wr      = uc_valid_q && uc_write_q && !uc_io_q && (uc_addr_q[31:24] == 8'hE0);
+    wire b_is_bar0_wr       = b_valid && b_write && !b_io && (b_addr[31:24] == 8'hE0);
+    wire req_is_bar0_wr     = req_write && !req_io && (req_addr[31:24] == 8'hE0);
+    wire uc_block_uncached  = uc_valid_q || uc_skid_valid_q || uc_skid2_valid_q || (b_valid && (b_uncached || b_cd));
+    wire uc_block_cacheable = (uc_valid_q && !uc_is_bar0_wr) ||
+                              (b_valid && (b_uncached || b_cd) && !b_is_bar0_wr);
+    // BAR0 posted writes stream back-to-back at 1.0/cycle as long as no non-BAR0 uncached op
+    // is active and both skid slots are free (pure registered state, zero dep on mem_ready).
+    wire uc_block_bar0_wr   = uc_block_cacheable || uc_skid_valid_q || uc_skid2_valid_q;
+    wire req_is_cacheable   = !req_bypass && !req_io && !cr0_cd &&
+                              l2_cacheable(req_addr, CACHEABLE_LIMIT);
+
     // Stage 42: scan consumer records and arbitrate replay vs new request admission.
     always_comb begin : stage42_admit
         logic retry_clean_conflict;
@@ -568,11 +595,11 @@ module l1_dcache
         end
         retry_clean_conflict = clean_req_valid && record_write[retry_record] &&
                                (line_of(record_addr[retry_record]) == line_of(clean_req_addr));
-        evict_read_go = reset_n && (cpu_reset_n || L2) && !evict_reading && evict_want && !b_store && q_has_evict_room;
+        evict_read_go = reset_n && (cpu_reset_n || L2) && !evict_reading && evict_want && !b_store && (b_valid ? q_has_room : q_has_evict_room);
         replay_go     = reset_n && cpu_reset_n && !evict_reading && !evict_read_go && retry_found &&
                         !(clean_install_want && record_write[retry_record]) && !retry_clean_conflict &&
                         fb_any_free && !invalidate_all && !flush_req && q_has_room &&
-                        !(uc_valid_q || (b_valid && (b_uncached || b_cd)));
+                        !uc_block_cacheable;
     end
     // Stage 42: compute request admission separately from retry scan so `replay_go`
     // and `retry_record` have zero block-level sensitivity to `req_valid`/`req_write`.
@@ -581,7 +608,9 @@ module l1_dcache
                         !flush_req && !replay_go && !store_retry_pending && !store_retry &&
                         !(clean_install_want && (QUALIFIED_WRITE ? req_write : 1'b1)) &&
                         free_found && ((b_valid && !b_uncached) ? fb_ge2_free : fb_any_free) && q_has_room &&
-                        !(uc_valid_q || (b_valid && (b_uncached || b_cd)));
+                        !(QUALIFIED_WRITE ? (req_is_cacheable ? uc_block_cacheable :
+                                             req_is_bar0_wr   ? uc_block_bar0_wr   : uc_block_uncached)
+                                          : uc_block_uncached);
         accept        = req_valid && req_ready;
     end
 
@@ -614,7 +643,7 @@ module l1_dcache
                        !clean_req_valid && !flush_req && !invalidate_all &&
                        !(invalidate_valid && line_of(invalidate_addr) == line_of(st_req_addr)) &&
                        !b_store && !store_retry_pending && !store_retry &&
-                       !uc_valid_q && !(b_valid && (b_uncached || b_cd)) &&
+                       !uc_block_cacheable &&
                        !st_bank_conflict_probe && !st_bank_conflict_wake &&
                        !st_bank_conflict_held && !st_bank_conflict_retry;
     wire st_fast_hit = st_req_valid && st_fast_ready_raw;
@@ -936,11 +965,11 @@ module l1_dcache
     // Outbound presentation to EBL: cacheable queue (Q_FILL / Q_WB) always has priority
     // over the 1-entry uncached slot so stalled SVGA/MMIO/IO operations never block
     // BBL coherence writebacks or fills (breaking the 4-way SVGA+DMA deadlock cycle).
-    assign outbound_empty  = (q_count == 5'd0) && !uc_valid_q && !evict_reading;
+    assign outbound_empty  = (q_count == 5'd0) && !uc_valid_q && !uc_skid_valid_q && !uc_skid2_valid_q && !evict_reading;
     assign store_pipe_busy = b_valid && b_write;
     assign dcu_store_valid = (b_valid && b_write && !b_io) || st_fast_hit;
     assign dcu_store_set   = st_fast_hit ? st_req_addr[31:4] : b_addr[31:4];
-    assign debug_state     = {(q_count != 5'd0) || uc_valid_q, evict_reading, any_array_dirty, any_fb_active};
+    assign debug_state     = {(q_count != 5'd0) || uc_valid_q || uc_skid_valid_q || uc_skid2_valid_q, evict_reading, any_array_dirty, any_fb_active};
 
     wire         issue_pending = (q_unissued != 5'd0);
     wire [31:0]  issue_addr    = q_issue[0] ? q_addr_odd[q_issue[Q_BITS-1:1]] : q_addr_even[q_issue[Q_BITS-1:1]];
@@ -951,7 +980,8 @@ module l1_dcache
                         !q_sent[q_issue] && !q_done[q_issue] &&
                         (L2 || !uc_sent_q);
     wire uc_can_issue = cpu_reset_n && !warm_cpu_drop && uc_valid_q && !uc_sent_q &&
-                        (q_count == 5'd0) && !evict_reading && !clean_evict_req_q;
+                        !q_can_issue &&
+                        (uc_is_bar0_wr ? 1'b1 : ((q_count == 5'd0) && !evict_reading && !clean_evict_req_q));
     wire q_fire       = q_can_issue  && mem_ready;
     wire uc_fire      = uc_can_issue && mem_ready;
     assign mem_valid  = q_can_issue || uc_can_issue;
@@ -1004,7 +1034,7 @@ module l1_dcache
     // idle BRAM port and no Stage-43 op/install/snoop conflicts, compare tags directly
     // against `way_tag` and bypass Stage 43 to return hit data 1 cycle earlier.
     wire vipt_probe_go = L1D_VIPT_FAST_HIT_EN && !evict_reading && !evict_read_go && !a_valid && vipt_probe_valid && cpu_reset_n &&
-                         !uc_valid_q && !(b_valid && (b_uncached || b_cd)) &&
+                         !uc_block_cacheable &&
                          !invalidate_all && !(invalidate_valid && inv_set == vipt_probe_set) &&
                          !(clean_req_valid && clean_req_inv && clean_set == vipt_probe_set) &&
                          !(do_install && do_install_set == vipt_probe_set) &&
@@ -1424,6 +1454,9 @@ module l1_dcache
             q_head <= '0; q_tail <= '0; q_issue <= '0; q_count <= 5'd0; q_unissued <= 5'd0;
             q_sent <= '0; q_done <= '0;
             uc_valid_q <= 1'b0; uc_sent_q <= 1'b0; uc_write_q <= 1'b0;
+            uc_skid_valid_q <= 1'b0; uc_skid_bypass_q <= 1'b0;
+            uc_skid2_valid_q <= 1'b0; uc_skid2_bypass_q <= 1'b0;
+            dirty_delta_q <= 5'sd0;
             uc_io_q <= 1'b0; uc_bypass_q <= 1'b0; uc_rec_q <= '0;
             b_valid <= 1'b0; b_write <= 1'b0; b_uncached <= 1'b0; b_bypass <= 1'b0; b_cd <= 1'b0;
             b_io <= 1'b0; b_wide <= 1'b0; b_alloc <= 1'b0;
@@ -1707,33 +1740,85 @@ module l1_dcache
                 unissued_next = unissued_next + 5'(enq_count);
             end
 
-            // Dedicated 1-entry uncached slot lifecycle (disjoint from cacheable q_*).
+            // Dedicated uncached slot + 2-entry posted BAR0 skid FIFO (disjoint from cacheable q_*).
             if (!cpu_reset_n || warm_cpu_drop) begin
-                uc_valid_q <= 1'b0;
-                uc_sent_q  <= 1'b0;
+                uc_valid_q       <= 1'b0;
+                uc_sent_q        <= 1'b0;
+                uc_skid_valid_q  <= 1'b0;
+                uc_skid2_valid_q <= 1'b0;
             end else begin
-                if (uncached_enqueue) begin
-                    uc_valid_q  <= 1'b1;
-                    uc_sent_q   <= 1'b0;
-                    uc_write_q  <= b_write;
-                    uc_io_q     <= b_io;
-                    uc_bypass_q <= b_bypass;
-                    uc_rec_q    <= b_record;
-                    uc_addr_q   <= b_addr;
-                    uc_data_q   <= b_data[31:0];
-                    uc_be_q     <= b_be[3:0];
-                end
-                if (uc_fire) begin
-                    if (mem_write && mem_posted) begin
-                        uc_valid_q <= 1'b0;
-                        uc_sent_q  <= 1'b0;
-                    end else begin
-                        uc_sent_q  <= 1'b1;
-                    end
+                logic uc_pop_posted;
+                uc_pop_posted = uc_fire && mem_write && mem_posted;
+                if (uc_fire && !uc_pop_posted) begin
+                    uc_sent_q <= 1'b1;
                 end
                 if (uc_return) begin
                     uc_valid_q <= 1'b0;
                     uc_sent_q  <= 1'b0;
+                end else if (uc_pop_posted) begin
+                    if (uc_skid_valid_q) begin
+                        uc_valid_q  <= 1'b1;
+                        uc_sent_q   <= 1'b0;
+                        uc_write_q  <= 1'b1;
+                        uc_io_q     <= 1'b0;
+                        uc_bypass_q <= uc_skid_bypass_q;
+                        uc_addr_q   <= uc_skid_addr_q;
+                        uc_data_q   <= uc_skid_data_q;
+                        uc_be_q     <= uc_skid_be_q;
+                        if (uc_skid2_valid_q) begin
+                            uc_skid_valid_q  <= 1'b1;
+                            uc_skid_bypass_q <= uc_skid2_bypass_q;
+                            uc_skid_addr_q   <= uc_skid2_addr_q;
+                            uc_skid_data_q   <= uc_skid2_data_q;
+                            uc_skid_be_q     <= uc_skid2_be_q;
+                            uc_skid2_valid_q <= 1'b0;
+                        end else if (uncached_enqueue) begin
+                            uc_skid_valid_q  <= 1'b1;
+                            uc_skid_bypass_q <= b_bypass;
+                            uc_skid_addr_q   <= b_addr;
+                            uc_skid_data_q   <= b_data[31:0];
+                            uc_skid_be_q     <= b_be[3:0];
+                        end else begin
+                            uc_skid_valid_q  <= 1'b0;
+                        end
+                    end else if (uncached_enqueue) begin
+                        uc_valid_q  <= 1'b1;
+                        uc_sent_q   <= 1'b0;
+                        uc_write_q  <= b_write;
+                        uc_io_q     <= b_io;
+                        uc_bypass_q <= b_bypass;
+                        uc_rec_q    <= b_record;
+                        uc_addr_q   <= b_addr;
+                        uc_data_q   <= b_data[31:0];
+                        uc_be_q     <= b_be[3:0];
+                    end else begin
+                        uc_valid_q <= 1'b0;
+                        uc_sent_q  <= 1'b0;
+                    end
+                end else if (uncached_enqueue) begin
+                    if (!uc_valid_q) begin
+                        uc_valid_q  <= 1'b1;
+                        uc_sent_q   <= 1'b0;
+                        uc_write_q  <= b_write;
+                        uc_io_q     <= b_io;
+                        uc_bypass_q <= b_bypass;
+                        uc_rec_q    <= b_record;
+                        uc_addr_q   <= b_addr;
+                        uc_data_q   <= b_data[31:0];
+                        uc_be_q     <= b_be[3:0];
+                    end else if (!uc_skid_valid_q) begin
+                        uc_skid_valid_q  <= 1'b1;
+                        uc_skid_bypass_q <= b_bypass;
+                        uc_skid_addr_q   <= b_addr;
+                        uc_skid_data_q   <= b_data[31:0];
+                        uc_skid_be_q     <= b_be[3:0];
+                    end else begin
+                        uc_skid2_valid_q  <= 1'b1;
+                        uc_skid2_bypass_q <= b_bypass;
+                        uc_skid2_addr_q   <= b_addr;
+                        uc_skid2_data_q   <= b_data[31:0];
+                        uc_skid2_be_q     <= b_be[3:0];
+                    end
                 end
             end
 
@@ -1823,11 +1908,13 @@ module l1_dcache
                 ((!L2 && q_resp_valid && q_kind[q_resp_slot] == Q_WB) ? 5'd1 : 5'd0);
 
             // Track total dirty resident cache lines in a 10-bit counter (up to 512 lines).
+            // Pipeline the per-cycle delta by 1 clock to sever the 32-lvl store_queue -> dirty_line_count_q wall.
             if (invalidate_all) begin
                 dirty_line_count_q <= 10'd0;
+                dirty_delta_q      <= 5'sd0;
             end else begin
-                logic [9:0] dirty_next;
-                dirty_next = dirty_line_count_q;
+                logic signed [4:0] d_delta;
+                d_delta = 5'sd0;
                 for (int w = 0; w < WAYS; w++) begin
                     logic old_d, new_v, new_d;
                     old_d = valid[vd_set][w] && dirty_vd_rd[w];
@@ -1835,12 +1922,13 @@ module l1_dcache
                             (vd_valid_we[w] ? vd_valid_val[w] : valid[vd_set][w]);
                     new_d = (invalidate_valid && inv_set == vd_set && inv_way_match[w]) ? 1'b0 :
                             (vd_dirty_we[w] ? vd_dirty_val[w] : dirty_vd_rd[w]);
-                    dirty_next = dirty_next + 10'(new_v && new_d) - 10'(old_d);
+                    d_delta = d_delta + 5'(new_v && new_d) - 5'(old_d);
                     if (invalidate_valid && inv_set != vd_set && inv_way_match[w] &&
                         valid[inv_set][w] && dirty_inv_rd[w])
-                        dirty_next = dirty_next - 10'd1;
+                        d_delta = d_delta - 5'sd1;
                 end
-                dirty_line_count_q <= dirty_next;
+                dirty_delta_q      <= d_delta;
+                dirty_line_count_q <= dirty_line_count_eff;
             end
 
             // Snoop invalidation: poison matching fill buffers and clear only
@@ -1879,20 +1967,22 @@ module l1_dcache
                 logic [31:0] ready_rec_id;
                 ready_rec_id = unpack_rec_id(record_id[ready_select]);
                 resp_valid_q <= ready_drain_ok || bypass_to_resp || vipt_fast_hit || fill_bypass_to_resp;
+                // vipt_fast_hit requires vipt_read_valid_q==1 and fill_bypass_to_resp requires ==0:
+                // key 116-bit payload muxes off registered vipt_read_valid_q (cuts 6 lvls / ~1.8 ns).
                 resp_id_q        <= ready_drain_ok ? ready_rec_id :
                                     bypass_to_resp ? b_id :
-                                    vipt_fast_hit  ? req_id : fb_first_id_q[fill_fb];
+                                    vipt_read_valid_q ? req_id : fb_first_id_q[fill_fb];
                 resp_slot_fast_q <= ready_drain_ok ? ready_rec_id[19:16] :
                                     bypass_to_resp ? b_id[19:16] :
-                                    vipt_fast_hit  ? req_id[19:16] : fb_first_id_q[fill_fb][19:16];
+                                    vipt_read_valid_q ? req_id[19:16] : fb_first_id_q[fill_fb][19:16];
                 for (int c = 0; c < 4; c++) begin
                     resp_slot_rep_q[c] <= ready_drain_ok ? ready_rec_id[19:16] :
                                           bypass_to_resp ? b_id[19:16] :
-                                          vipt_fast_hit  ? req_id[19:16] : fb_first_id_q[fill_fb][19:16];
+                                          vipt_read_valid_q ? req_id[19:16] : fb_first_id_q[fill_fb][19:16];
                 end
                 resp_data_q  <= ready_drain_ok ? (record_write[ready_select] ? 64'd0 : ready_record_data) :
                                 bypass_to_resp ? stage43_fast_data :
-                                vipt_fast_hit  ? vipt_fast_data : fill_bypass_data;
+                                vipt_read_valid_q ? vipt_fast_data : fill_bypass_data;
                 if (ready_drain_ok) begin
                     record[ready_select] <= R_FREE;
                     rr_next[ready_select] = 1'b0;
@@ -1997,8 +2087,14 @@ module l1_dcache
             else $fatal(1, "D-cache multiple outbound enqueue sources");
         assert (!(q_can_issue && uc_can_issue))
             else $fatal(1, "D-cache q_can_issue and uc_can_issue simultaneously asserted");
-        assert (!(uncached_enqueue && uc_valid_q))
-            else $fatal(1, "D-cache uncached sideband slot overflow");
+        assert (!(uncached_enqueue && !b_is_bar0_wr && (uc_valid_q || uc_skid_valid_q || uc_skid2_valid_q)))
+            else $fatal(1, "D-cache non-BAR0 uncached sideband slot collision");
+        assert (!(uncached_enqueue && b_is_bar0_wr && uc_valid_q && uc_skid_valid_q && uc_skid2_valid_q && !(uc_fire && mem_write && mem_posted)))
+            else $fatal(1, "D-cache posted BAR0 skid FIFO overflow");
+        assert (!uc_skid_valid_q || uc_valid_q)
+            else $fatal(1, "D-cache uc_skid_valid_q set while uc_valid_q=0");
+        assert (!uc_skid2_valid_q || uc_skid_valid_q)
+            else $fatal(1, "D-cache uc_skid2_valid_q set while uc_skid_valid_q=0");
         assert (!(q_fire && q_sent[q_issue]))
             else $fatal(1, "D-cache re-issued already-sent slot id=%0d head=%0d tail=%0d count=%0d sent=%04x done=%04x kind=%0d",
                         q_issue, q_head, q_tail, q_count, q_sent, q_done, q_kind[q_issue]);
@@ -2044,8 +2140,9 @@ module l1_dcache
                     if (valid[s][w] && dirty_dbg[s][w]) ref_dirty_cnt = ref_dirty_cnt + 10'd1;
             assert (q_wb_count_q == ref_wb_cnt)
                 else $fatal(1, "D-cache q_wb_count_q=%0d diverged from ref=%0d", q_wb_count_q, ref_wb_cnt);
-            assert (dirty_line_count_q == ref_dirty_cnt)
-                else $fatal(1, "D-cache dirty_line_count_q=%0d diverged from ref=%0d", dirty_line_count_q, ref_dirty_cnt);
+            assert (dirty_line_count_eff == ref_dirty_cnt)
+                else $fatal(1, "D-cache dirty_line_count_eff=%0d (q=%0d delta=%0d) diverged from ref=%0d",
+                            dirty_line_count_eff, dirty_line_count_q, dirty_delta_q, ref_dirty_cnt);
         end
     end
 `endif

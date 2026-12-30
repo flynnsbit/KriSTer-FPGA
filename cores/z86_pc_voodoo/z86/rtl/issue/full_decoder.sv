@@ -433,7 +433,7 @@ module full_decoder
     // `!context_slot_live_q[i] && tail==i`, removing `advance_valid` from all 1,508 `/CE` pins, #64).
     localparam int CTX_FIFO_DEPTH = (DECODE_WIDTH == 1) ? 2 : 4;
     localparam int CTX_IDX_BITS   = $clog2(CTX_FIFO_DEPTH);
-    localparam int EXPAND_LANES   = (RENAME_LANES == 1 && DECODE_WIDTH == 1) ? 2 : 4;
+    localparam int EXPAND_LANES   = (DECODE_WIDTH == 1) ? 2 : 4;
     typedef struct packed {
         logic        bac_ready;
         logic        stack32;

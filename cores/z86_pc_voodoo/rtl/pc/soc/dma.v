@@ -555,20 +555,12 @@ always @(posedge clk) begin
 	end
 end
 
-reg [15:0] current_address;
-always @(posedge clk) begin
-	if(~rst_n)                current_address <= 0;
-	else if(write & sel_addr) begin
-		if (flip_flop) begin
-			current_address[15:8] <= writedata;
-		end else begin
-			current_address[7:0] <= writedata;
-		end
-	end
-	else if(tc && auto)       current_address <= base_address;     
-	else if(update && ~dec)   current_address <= current_address + 1'd1;
-	else if(update &&  dec)   current_address <= current_address - 1'd1;
-end
+wire        cur_addr_load_en  = (write & sel_addr) || (tc && auto);
+wire [15:0] cur_addr_load_val = (write & sel_addr) ?
+                                (flip_flop ? {writedata, current_address[7:0]} : {current_address[15:8], writedata}) :
+                                base_address;
+wire [15:0] current_address;
+// (u_dma_cur_addr placed after dec/update declarations below)
 
 reg [15:0] base_counter;
 always @(posedge clk) begin
@@ -582,19 +574,12 @@ always @(posedge clk) begin
 	end
 end
 
-reg [15:0] current_counter;
-always @(posedge clk) begin
-	if(~rst_n)                current_counter <= 0;
-	else if(write & sel_cnt)  begin
-		if (flip_flop) begin
-			current_counter[15:8] <= writedata;
-		end else begin
-			current_counter[7:0] <= writedata;
-		end
-	end
-	else if(tc && auto)       current_counter <= base_counter;
-	else if(update)           current_counter <= current_counter - 1'd1;    
-end
+wire        cur_cnt_load_en  = (write & sel_cnt) || (tc && auto);
+wire [15:0] cur_cnt_load_val = (write & sel_cnt) ?
+                               (flip_flop ? {writedata, current_counter[7:0]} : {current_counter[15:8], writedata}) :
+                               base_counter;
+wire [15:0] current_counter;
+// (u_dma_cur_cnt placed after dec/update declarations below)
 
 wire sel_mode = address == 11 && writedata[1:0] == num;
 
@@ -672,5 +657,20 @@ end
 always @(posedge clk) begin
 	if(state == 3 && dma_readdatavalid)      ack_data <= dma_readdata;
 end
+
+
+dsp_cnt48 #(.W(16)) u_dma_cur_addr (
+	.clk(clk), .rst_n(rst_n), .clr(1'b0),
+	.load_en(cur_addr_load_en), .load_val(cur_addr_load_val),
+	.en(update), .sub(dec), .step(16'd0), .cin(1'b1),
+	.q(current_address)
+);
+
+dsp_cnt48 #(.W(16)) u_dma_cur_cnt (
+	.clk(clk), .rst_n(rst_n), .clr(1'b0),
+	.load_en(cur_cnt_load_en), .load_val(cur_cnt_load_val),
+	.en(update), .sub(1'b1), .step(16'd0), .cin(1'b1),
+	.q(current_counter)
+);
 
 endmodule

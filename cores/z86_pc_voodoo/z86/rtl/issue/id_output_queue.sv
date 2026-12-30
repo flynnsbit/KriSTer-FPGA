@@ -355,8 +355,8 @@ module id_output_queue
         predicted_taken:  input_info2.predicted_taken,
         rsb_used:         input_info2.rsb_used
     };
-    localparam int IN_LANES       = (LANES == 1 && DECODE_WIDTH == 1) ? 2 : (3 + DECODE_WIDTH);
-    localparam bit RAT_HDR_IN_RAM = (LANES == 1);
+    localparam int IN_LANES       = (DECODE_WIDTH == 1) ? 2 : (3 + DECODE_WIDTH);
+    localparam bit RAT_HDR_IN_RAM = (LANES <= 2);
     localparam int PREDEC_BITS    = $bits(rat_predec_t);
     localparam int RAT_RAM_BITS   = STORE_PREDEC ? $bits(auop_rat_t) : ($bits(auop_rat_t) - PREDEC_BITS);
 

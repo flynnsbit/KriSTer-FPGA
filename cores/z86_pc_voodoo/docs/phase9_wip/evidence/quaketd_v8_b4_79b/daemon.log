@@ -1,0 +1,89 @@
+shm: /dev/mem phys=0x5f000000 mode=Normal-NC(WC)
+libEGL warning: failed to get driver name for fd -1
+
+libEGL warning: MESA-LOADER: failed to retrieve device information
+
+libEGL warning: failed to get driver name for fd -1
+
+backend=phys addr=0x5f000000 iomem=reserved-ok
+slice: ring_off=0x10000 entries=1302528 tmu0_off=0xa00000 lfb_off=0xe00000 head=0 tail=0 fb=640x480
+EGL 1.5 vendor=Mesa Project GL_RENDERER=Mali400 GL_VERSION=OpenGL ES 2.0 Mesa 25.2.8
+drm: opened /dev/dri/card0
+drm: plane 34 formats=25 ar24=0 alpha_prop=0 pattern_prop=0 fb=0 crtc=0
+drm: plane 37 formats=12 ar24=1 alpha_prop=40 pattern_prop=0 fb=45 crtc=41
+drm: crtc 41 mode 1920x1080 saved plane fb=45 crtc=41
+drm: plane 37 alpha prop=40
+drm: buf0 fb=47 pitch=7680 fbo=0x8cd5
+drm: buf1 fb=48 pitch=7680 fbo=0x8cd5
+drm: buf2 fb=49 pitch=7680 fbo=0x8cd5
+prewarm: compiled 3 Mali-400 shaders in 23.9 ms
+replay: entries=0 triangles=0 fastfills=0 swaps=0 texwrites=0 lfbwrites=0 texuploads=0 time=0.020 ms
+live: following ring head=0 tail=0 voodoo_active=0
+live: plane37 alpha=0 (voodoo_active=0 fbiInit0=0x00000000 presented=0)
+live: re-asserted DAEMON_ALIVE_FLAG (PL reset? head=0 tail=0)
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0
+lfb_sync #1 box=(0,0)-(640,480) px0=0x0000 fbz=0x00000600
+lfb_sync #2 box=(0,0)-(38,38) px0=0x0000 fbz=0x00000300
+lfb_sync #3 box=(0,0)-(38,38) px0=0x0000 fbz=0x00000300
+lfb_sync #4 box=(0,0)-(38,38) px0=0x0000 fbz=0x00000300
+lfb_sync #5 box=(0,0)-(38,38) px0=0x0000 fbz=0x00000300
+lfb_sync #6 box=(0,0)-(38,38) px0=0x0020 fbz=0x00000300
+lfb_sync #7 box=(0,0)-(38,38) px0=0x0020 fbz=0x00000300
+lfb_sync #8 box=(0,0)-(38,38) px0=0x0020 fbz=0x00000300
+live: t+5s head=5271 tail=5271 consumed=5271 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x6c403b50 dropped=0 gl_errors=0 shown=0
+live: t+5s head=136567 tail=136567 consumed=136567 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=0
+live: t+5s head=243758 tail=243758 consumed=243758 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=0
+live: t+5s head=243758 tail=243758 consumed=243758 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=0
+live: t+5s head=243758 tail=243758 consumed=243758 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=0
+live: t+5s head=623599 tail=623596 consumed=623596 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=0
+live: t+5s head=1167188 tail=1167188 consumed=1167188 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=0
+live: t+5s head=1285531 tail=1285531 consumed=1285531 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=0
+drm: present sync_finish=0 (async glFlush+dmabuf-poll=1)
+live: plane37 alpha=65535 (voodoo_active=1 fbiInit0=0x6c403b51 presented=1)
+scanout probe swap=1 buf=1 samples=57600 nonblack=4318 alpha0=0 alpha255=57600 alpha_avg=255 center=ff000000
+swap 1 fbzMode=0x000b43f1 origin_bottom=1 lfbMode=0x00000200 vsync=0
+drm: plane 37 format-reset for AR24 (vsync triple-buffer NBUF=3, 1088-aligned)
+swap 2 fbzMode=0x000b43f1 origin_bottom=1 lfbMode=0x00000200 vsync=0
+live: t+5s head=3005933 tail=3005929 consumed=3005929 swaps=58 (+58) tris=41083 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=5975277 tail=5975277 consumed=5975277 swaps=94 (+36) tris=123306 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=8669615 tail=8669613 consumed=8669613 swaps=125 (+31) tris=191604 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=11395266 tail=11395266 consumed=11395266 swaps=170 (+45) tris=257943 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=14161083 tail=14156260 consumed=14156260 swaps=216 (+46) tris=319521 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=16286424 tail=16286424 consumed=16286424 swaps=306 (+90) tris=374117 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=18798761 tail=18798761 consumed=18798761 swaps=389 (+83) tris=438206 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=21525797 tail=21525793 consumed=21525793 swaps=456 (+67) tris=519106 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=24286151 tail=24286144 consumed=24286144 swaps=497 (+41) tris=600221 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=26575739 tail=26575739 consumed=26575739 swaps=552 (+55) tris=653983 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=29031963 tail=29031963 consumed=29031963 swaps=596 (+44) tris=717579 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=31567580 tail=31567580 consumed=31567580 swaps=652 (+56) tris=782992 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=34232469 tail=34232468 consumed=34232468 swaps=694 (+42) tris=864487 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=36456921 tail=36456921 consumed=36456921 swaps=759 (+65) tris=912518 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=38715510 tail=38715510 consumed=38715510 swaps=817 (+58) tris=974972 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=41008116 tail=41008116 consumed=41008116 swaps=878 (+61) tris=1046539 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=43111705 tail=43111705 consumed=43111705 swaps=935 (+57) tris=1110831 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=46028608 tail=46028608 consumed=46028608 swaps=983 (+48) tris=1198607 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=50645212 tail=50645212 consumed=50645212 swaps=1038 (+55) tris=1347441 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=55260758 tail=55260755 consumed=55260755 swaps=1093 (+55) tris=1496240 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=59876068 tail=59876065 consumed=59876065 swaps=1148 (+55) tris=1645033 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+pace: n=1146 avg=89.69 p50=88.52 p95=167.20 p99=212.47 max=263.61 ms (eff_fps=11.15)
+prof: swaps=1148 n_lfb_sync=259 n_nop=512 blit_ms=357.3 (0.31/f) present_ms=185.8 (0.16/f) batches=29035 draws=0 texuploads=1301 hits=27358 misses=135 shaders=10
+prof_detail: ring_rd=8089.4ms (7.05/f) parse=8601.4ms (7.49/f) gl_flush=2493.4ms (2.17/f) idle=180534.7ms (157.26/f) max_lag=30347 swaps_with_lag=251
+live: stopped head=59918596 tail=59909377 consumed=59909377 swaps=1148 tris=1646107 fastfills=3 lfbwrites=6 texwrites=8550421 alt_remap=0 gl_errors=0 active=1
+hist: lfb=0 tex=0 other=0
+drm_prof: n=1148 glFinish=85.2ms (0.07/f max=5.54 first1k=0.07/f post1k=0.07/f) wait=83.2ms (0.07/f)
+drm: restored plane 37 fb=45
+passthrough_tris=0 vp_bad=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 mgl_flushes=0
+summary: gl_errors=0 frames=1148 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0

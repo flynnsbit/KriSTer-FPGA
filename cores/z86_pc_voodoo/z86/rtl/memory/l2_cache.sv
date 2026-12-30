@@ -135,7 +135,8 @@ module l2_cache
 
     generate
         for (genvar w = 0; w < WAYS; w++) begin : way
-            sdp_ram #(.WIDTH(TAG_BITS + 2), .ADDR_BITS(SET_BITS), .STYLE("block")) tag_ram (
+            // Offload 4x L2 tag RAMs from RAMB36 -> URAM288 (frees 4 RAMB36 tiles; 40 URAMs free on XCK26).
+            sdp_ram #(.WIDTH(TAG_BITS + 2), .ADDR_BITS(SET_BITS), .STYLE("ultra")) tag_ram (
                 .clk, .write_enable(tag_we[w]), .write_address(tag_wa), .write_data(tag_wd),
                 .read_enable(tag_re), .read_address(tag_ra), .read_data(tag_q[w]));
             sdp_ram #(.WIDTH(128), .ADDR_BITS(SET_BITS + 2), .STYLE("ultra")) data_ram (
@@ -358,19 +359,20 @@ module l2_cache
             wire [3:0] next_install_idx = install_active ? {install_m, install_word + 2'd1} :
                                                            {install_pick, 2'd0};
             wire       drain_bram_re    = reset_n && drain_take;
-            sdp_ram #(.WIDTH(128), .ADDR_BITS(4), .STYLE("block")) fill_inst_bram (
+            // Offload 4x 128-bit L2 install/drain RAMs from RAMB36 -> URAM288 (frees 8 RAMB36 tiles).
+            sdp_ram #(.WIDTH(128), .ADDR_BITS(4), .STYLE("ultra")) fill_inst_bram (
                 .clk, .write_enable(beat_valid), .write_address({beat_owner, beat_index}),
                 .write_data(beat_data), .read_enable(next_install_re),
                 .read_address(next_install_idx), .read_data(fill_inst_word));
-            sdp_ram_be #(.BYTES(16), .ADDR_BITS(4), .STYLE("block")) write_inst_bram (
+            sdp_ram_be #(.BYTES(16), .ADDR_BITS(4), .STYLE("ultra")) write_inst_bram (
                 .clk, .write_enable(mshr_wr_mask), .write_address(mshr_wr_addr),
                 .write_data(b_req.data), .read_enable(next_install_re),
                 .read_address(next_install_idx), .read_data(write_inst_word));
-            sdp_ram #(.WIDTH(128), .ADDR_BITS(4), .STYLE("block")) fill_drain_bram (
+            sdp_ram #(.WIDTH(128), .ADDR_BITS(4), .STYLE("ultra")) fill_drain_bram (
                 .clk, .write_enable(beat_valid), .write_address({beat_owner, beat_index}),
                 .write_data(beat_data), .read_enable(drain_bram_re),
                 .read_address(drain_index), .read_data(fill_drain_word));
-            sdp_ram_be #(.BYTES(16), .ADDR_BITS(4), .STYLE("block")) write_drain_bram (
+            sdp_ram_be #(.BYTES(16), .ADDR_BITS(4), .STYLE("ultra")) write_drain_bram (
                 .clk, .write_enable(mshr_wr_mask), .write_address(mshr_wr_addr),
                 .write_data(b_req.data), .read_enable(drain_bram_re),
                 .read_address(drain_index), .read_data(write_drain_word));
@@ -830,12 +832,12 @@ module l2_cache
                                             output int unsigned word);
                 tag_entry_t t2, t3;
                 word = 32'd0;
-                t2 = way[2].tag_ram.block.storage[s];
+                t2 = way[2].tag_ram.ultra.storage[s];
                 if (t2.valid && t2.tag == tg) begin
                     word = way[2].data_ram.ultra.storage[da][wsel*32+:32];
                     return 1'b1;
                 end
-                t3 = way[3].tag_ram.block.storage[s];
+                t3 = way[3].tag_ram.ultra.storage[s];
                 if (t3.valid && t3.tag == tg) begin
                     word = way[3].data_ram.ultra.storage[da][wsel*32+:32];
                     return 1'b1;
@@ -864,13 +866,13 @@ module l2_cache
         s  = probe_address[SET_BITS+5:6];
         da = probe_address[SET_BITS+5:4];
         tg = probe_address[31:SET_BITS+6];
-        t0 = way[0].tag_ram.block.storage[s];
+        t0 = way[0].tag_ram.ultra.storage[s];
         if (t0.valid && t0.tag == tg) begin
             word = way[0].data_ram.ultra.storage[da][probe_address[3:2]*32+:32];
             return 1'b1;
         end
         if (WAYS >= 2) begin
-            t1 = way[1].tag_ram.block.storage[s];
+            t1 = way[1].tag_ram.ultra.storage[s];
             if (t1.valid && t1.tag == tg) begin
                 word = way[1].data_ram.ultra.storage[da][probe_address[3:2]*32+:32];
                 return 1'b1;

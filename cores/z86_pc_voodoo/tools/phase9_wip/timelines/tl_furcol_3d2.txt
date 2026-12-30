@@ -1,0 +1,14 @@
+25 key enter
+42 key enter
+58 key space
+74 key enter
+90 key enter
+106 key enter
+122 key enter
+138 key enter
+150 key up
+152 key up
+154 key space
+158 key right
+160 key up
+162 key space

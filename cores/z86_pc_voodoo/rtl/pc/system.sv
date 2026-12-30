@@ -287,7 +287,7 @@ module system (
     output     [31:0] dbg_fetch_pc,
 
     // Voodoo1 capture AXI4 master (64-bit) -> PS S_AXI_HP2_FPD. Addresses clamped
-    // inside voodoo_fifo_capture to 0x5F000000-0x5FFFFFFF.
+    // inside voodoo_fifo_capture to 0x4E000000-0x4EFFFFFF.
     output [31:0] voodoo_axi_awaddr,
     output [7:0]  voodoo_axi_awlen,
     output [2:0]  voodoo_axi_awsize,

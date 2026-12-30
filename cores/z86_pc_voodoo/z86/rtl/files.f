@@ -1,4 +1,5 @@
 rtl/lint.vlt
+rtl/common/dsp_alu.sv
 rtl/z86_pkg.sv
 rtl/fetch/fetch_pkg.sv
 rtl/memory/memory_pkg.sv

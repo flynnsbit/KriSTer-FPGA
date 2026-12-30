@@ -589,7 +589,9 @@ module rob
 
     // 93: MS feedback identifies the accepted checkpoint, without its RRF data.
     assign ms_checkpoint = checkpoint && !fl3_checkpoint;
-    assign checkpoint_tag = fl3_checkpoint ? fl3_tag : commit_payload0.tag;
+    // Drive checkpoint_tag from ungated `sb_commit_checkpoint_raw` (off accept0/inst_bp_fault)
+    // so store_queue's `sb_commit_bound` evaluates in parallel with retirement acceptance.
+    assign checkpoint_tag = sb_commit_checkpoint_raw ? fl3_tag : commit_payload0.tag;
     assign checkpoint_macro = commit_payload0.macrotag;
     // 93: when retirement_data is idle at a fault boundary, reuse commit_tag0 to
     // read the faulting uop's uip from result_buffer without an extra LUTRAM port.

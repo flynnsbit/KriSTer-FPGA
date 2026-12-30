@@ -5,6 +5,7 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <poll.h>
 #include <errno.h>
 #include <pthread.h>
 #include <time.h>
@@ -80,6 +81,7 @@ static void *presenter_thread(void *arg) {
         inflight_idx = idx;
         pthread_mutex_unlock(&pres_mtx);
 
+        { struct pollfd pfd = { .fd = bufs[idx].prime, .events = POLLOUT }; poll(&pfd, 1, 200); }
         if (!plane_format_switched) {
             drmModeSetPlane(card, plane_id, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
             usleep(50000);
@@ -382,9 +384,16 @@ void drm_scanout_probe(unsigned swap_no) {
     ioctl(bufs[idx].prime, DMA_BUF_IOCTL_SYNC, &sync_end);
 }
 
+static int sync_finish_mode = -1;
 void drm_scanout_present(int vsync) {
+    if (sync_finish_mode < 0) {
+        const char *e = getenv("VOODOO_SYNC_FINISH");
+        sync_finish_mode = (e && e[0] == '1') ? 1 : 0;
+        printf("drm: present sync_finish=%d (async glFlush+dmabuf-poll=%d)\n", sync_finish_mode, !sync_finish_mode);
+        fflush(stdout);
+    }
     double t0 = drm_now_ms();
-    glFinish();
+    if (sync_finish_mode || prof_pres_n == 0u) glFinish(); else glFlush();
     double t1 = drm_now_ms();
     double glf_dt = t1 - t0;
     prof_glf_ms += glf_dt;

@@ -19,7 +19,8 @@ proc z86_check_rom_images {runs} {
                 xlat_pre_0.mem xlat_pre_1.mem xlat_pre_2.mem xlat_pre_3.mem
                 msrom_predecode.mem xlat_predecode.mem crom.mem fprom.mem}
     if {![info exists ::z86_defines] ||
-        [lsearch -exact $::z86_defines Z86_PROFILE_LITE] < 0} {
+        ([lsearch -exact $::z86_defines Z86_PROFILE_LITE] < 0 &&
+         [lsearch -exact $::z86_defines Z86_PROFILE_2W] < 0)} {
         lappend images simple_xlat.mem simple_xlat_predecode.mem
     }
     foreach image $images {

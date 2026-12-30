@@ -1,0 +1,15 @@
+24 key enter
+46 key enter
+68 key enter
+84 key enter
+94 key enter
+108 hold up 600
+114 hold ctrl 500
+118 hold right 400
+122 hold ctrl 500
+126 hold up 700
+132 hold ctrl 500
+138 hold left 400
+142 hold up 700
+148 hold ctrl 500
+154 hold up 600

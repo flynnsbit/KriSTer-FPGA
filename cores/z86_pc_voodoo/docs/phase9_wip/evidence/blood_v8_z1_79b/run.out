@@ -1,0 +1,174 @@
+LOCK_ACQUIRED 2026-12-28 22:25:56 CST
+=== PREFLIGHT ===
+40000000-5fffffff : reserved
+crw-------    1 root     root       10, 130 Jan  2 05:22 /dev/watchdog
+193 /sbin/watchdog -t 5 -T 30 /dev/watchdog
+9471 sh -c echo "=== PREFLIGHT ==="; grep -E "^40000000-5fffffff : reserved" /proc/iomem; ls -l /dev/watchdog; pgrep -af /sbin/watchdog; echo "PL0=$(devmem 0xFF5E00C0 32)"
+PL0=0x01010F00
+6e399d8ae01776dbbf0f2ca9c2d70f1211da550d4e12f0370b9405fcdf2961a2  /data/misterplex/z486-vhd/Quake_3dfx_z86.vhd
+898f02040e52e3df246528273b259842a270b49ffccb8fe1058f88f16730931f  /tmp/voodoo-phase5/stage/z86_pc.bit.bin
+92d4b47b432bfd18a10c011243d240fbdde3b1651d809e1c4bf5af675ef69a2a  /home/flynnsbit/voodoo-stage/phase8_games/voodoo7_bundle/z86_pc.bit.bin
+9a5fdea47f39a7a05a1d35caef7ed8fd0efb376cb769f83e41121a3b5899708f  /home/flynnsbit/voodoo-stage/phase8_games/voodoo7_bundle/z86_pc.dtbo
+0515b928c5551aa0a4d9e6e80457f9a3834a053a3501ca74e814623260d53244  /home/flynnsbit/voodoo-stage/phase8_games/batch3_bundle/voodoo_daemon_live
+a46947d137809046212bf66b38ccc1edba537a012df2c8b567332589dcdc4c97  /home/flynnsbit/voodoo-stage/phase8_games/batch1_stage/z86-run
+d57e96595cb2822324a75692fdcb386073e5ddeb7f62b29ae478b1fcb502e0dc  /home/flynnsbit/voodoo-stage/phase8_games/fixed/boot1.rom
+68200b2a06f3d2a7dc81a7efcc964d56c5e261600172369a17bdfa748390b5cd  /home/flynnsbit/voodoo-stage/phase8_games/fixed/dump_vga
+92d4b47b432bfd18a10c011243d240fbdde3b1651d809e1c4bf5af675ef69a2a  /tmp/v5n/z86_pc.bit.bin
+9a5fdea47f39a7a05a1d35caef7ed8fd0efb376cb769f83e41121a3b5899708f  /tmp/v5n/z86_pc.dtbo
+d57e96595cb2822324a75692fdcb386073e5ddeb7f62b29ae478b1fcb502e0dc  /tmp/v5n/boot1.rom
+0515b928c5551aa0a4d9e6e80457f9a3834a053a3501ca74e814623260d53244  /tmp/v5n/voodoo_daemon_live
+a46947d137809046212bf66b38ccc1edba537a012df2c8b567332589dcdc4c97  /tmp/v5n/z86-run.6
+68200b2a06f3d2a7dc81a7efcc964d56c5e261600172369a17bdfa748390b5cd  /tmp/v5n/dump_vga
+DP_LIVE_VGA_AUDIO_OK: LIVE_VGA=0 GPIO=0x00000000 VWIZ_ST=0x00000001 VFRAMES=0x00000000 VNATIVE=0x00000000 AV_OUT=0x00000004 CLK=0x00000005 BW=0x00000014 MAUD=0x00000800 NAUD=0x0000AFC8
+PL0_REF_CTRL=0x01011300 want=0x01011300
+wiz program 0x00fa0f01 0x00000031
+wiz status=0x00000001 cfg0=0x04FA0F01 out0=0x00000031
+drm: opened /dev/dri/card0
+drm: plane 34 formats=25 ar24=0 alpha_prop=0 pattern_prop=0 fb=0 crtc=0
+drm: plane 37 formats=12 ar24=1 alpha_prop=40 pattern_prop=0 fb=45 crtc=41
+drm: crtc 41 mode 1920x1080 saved plane fb=45 crtc=41
+drm: plane 37 alpha prop=40
+drm: buf0 fb=47 pitch=7680 fbo=0x8cd5
+drm: buf1 fb=48 pitch=7680 fbo=0x8cd5
+drm: buf2 fb=49 pitch=7680 fbo=0x8cd5
+DP_LIVE_VGA_AUDIO_OK: LIVE_VGA=0 GPIO=0x00000000 VWIZ_ST=0x00000001 VFRAMES=0x00000000 VNATIVE=0x00000000 AV_OUT=0x00000004 CLK=0x00000005 BW=0x00000014 MAUD=0x00000800 NAUD=0x0000AFC8
+=== LAUNCH GAME: BLOOD3D at 06:06:46 ===
+--- g+6 s head=0x00000000 | live: t+5s head=0 tail=0 consumed=0 swaps=0 (+0) tris=0 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00000000 dropped=0 gl_errors=0 shown=0 ---
+--- g+12 s head=0x00001456 | live: t+5s head=5206 tail=5206 consumed=5206 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00001c10 dropped=0 gl_errors=0 shown=0 ---
+--- g+18 s head=0x00001456 | live: t+5s head=5206 tail=5206 consumed=5206 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00001c10 dropped=0 gl_errors=0 shown=0 ---
+=== g+20 s SEND: key enter ===
+--- g+24 s head=0x000072EC | live: t+5s head=5206 tail=5206 consumed=5206 swaps=0 (+0) tris=257 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=0 fbiInit0=0x00001c10 dropped=0 gl_errors=0 shown=0 ---
+--- g+30 s head=0x0037E382 | live: t+5s head=1637383 tail=603312 consumed=603312 swaps=12 (+12) tris=34016 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+36 s head=0x00442245 | live: t+5s head=4368771 tail=4368694 consumed=4368694 swaps=80 (+26) tris=231372 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+42 s head=0x00674465 | live: t+5s head=6164665 tail=6164665 consumed=6164665 swaps=94 (+14) tris=294659 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+=== g+46 s SEND: key enter ===
+--- g+48 s head=0x009013C8 | live: t+5s head=8389641 tail=8389641 consumed=8389641 swaps=110 (+16) tris=376928 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+54 s head=0x00B90AA7 | live: t+5s head=10422090 tail=10422071 consumed=10422071 swaps=123 (+13) tris=452831 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+60 s head=0x00E97188 | live: t+5s head=12963688 tail=12963634 consumed=12963634 swaps=138 (+15) tris=541059 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+66 s head=0x010D670D | live: t+5s head=17498205 tail=17498205 consumed=17498205 swaps=164 (+8) tris=691402 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+=== g+70 s SEND: key space ===
+--- g+72 s head=0x0129347F | live: t+5s head=19046244 tail=19046244 consumed=19046244 swaps=173 (+9) tris=743086 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+78 s head=0x0143B6B2 | live: t+5s head=20515558 tail=20515558 consumed=20515558 swaps=179 (+6) tris=790778 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+84 s head=0x01590130 | live: t+5s head=21763828 tail=21763828 consumed=21763828 swaps=184 (+5) tris=828100 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+90 s head=0x01690786 | live: t+5s head=22919397 tail=22919397 consumed=22919397 swaps=190 (+6) tris=865499 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+96 s head=0x01847E62 | live: t+5s head=25271033 tail=25271031 consumed=25271031 swaps=198 (+5) tris=934573 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+=== g+96 s SEND: key enter ===
+--- g+102 s head=0x01A4E7A0 | live: t+5s head=27161232 tail=27161139 consumed=27161139 swaps=209 (+11) tris=998468 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+108 s head=0x01C0E192 | live: t+5s head=28621806 tail=28621806 consumed=28621806 swaps=217 (+8) tris=1052758 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+114 s head=0x01E0B7A1 | live: t+5s head=30086905 tail=30086802 consumed=30086802 swaps=226 (+9) tris=1108048 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+120 s head=0x01F49503 | live: t+5s head=31999417 tail=31999417 consumed=31999417 swaps=239 (+13) tris=1176385 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+=== g+122 s SEND: key enter ===
+--- g+127 s head=0x01FB4D80 | live: t+5s head=33246592 tail=33246592 consumed=33246592 swaps=247 (+4) tris=1217185 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+--- g+133 s head=0x021FABFD | live: t+5s head=34867530 tail=34867530 consumed=34867530 swaps=260 (+13) tris=1284982 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+=== g+133 s SEND: key up ===
+=== g+135 s SEND: key up ===
+=== g+137 s SEND: key up ===
+--- g+139 s head=0x024E96E6 | live: t+5s head=37187151 tail=37187071 consumed=37187071 swaps=280 (+20) tris=1380079 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+=== g+139 s SEND: key up ===
+=== g+141 s SEND: key up ===
+=== g+143 s SEND: key up ===
+--- g+145 s head=0x0280FDC0 | live: t+5s head=39897052 tail=39897024 consumed=39897024 swaps=306 (+26) tris=1489529 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+=== g+145 s SEND: key ctrl ===
+=== g+147 s SEND: key up ===
+=== g+149 s SEND: key up ===
+--- g+151 s head=0x02B1DF60 | live: t+5s head=42583734 tail=42583734 consumed=42583734 swaps=333 (+27) tris=1599808 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+=== g+151 s SEND: key right ===
+=== g+153 s SEND: key ctrl ===
+=== g+155 s SEND: key up ===
+--- g+157 s head=0x02E3E8EB | live: t+5s head=47946023 tail=47945914 consumed=47945914 swaps=389 (+28) tris=1821343 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1 ---
+=== g+157 s SEND: key ctrl ===
+=== DOS VGA / VIDEO DIAGNOSTICS ===
+dump_vga: DDR 0x400b8000 is all zeros (expected on z86_pc: legacy VGA B800:0000 lives in FPGA UltraRAM vga_plane_ram, not DDR CMA).
+dump_vga: To capture exact DOS text, overlay fixed/scr_dump.com at VHD 0xb05c00 (/DOS/ASSIGN.COM), type 'ASSIGN' in DOS, and send SIGUSR1 to fixed/nbd_server_cow_multi.py.
+dump_vga: z86_control@0xa0040000 cpu=0160:0028bed5 video=640x480 src=VGA(URAM) vctrl=0x1 frames=0 lines=0/0 native_frames=13918 clk_enable_gpio=0x0
+dump_vga: NOTE clk_enable_gpio@0xa0020000==0 -> video_clk is gated OFF (frames=0, HDMI VID1 black); run enable_dp_live_vga_and_audio.sh.
+=== DAEMON SUMMARY ===
+live: t+5s head=6164665 tail=6164665 consumed=6164665 swaps=94 (+14) tris=294659 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=8389641 tail=8389641 consumed=8389641 swaps=110 (+16) tris=376928 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=10422090 tail=10422071 consumed=10422071 swaps=123 (+13) tris=452831 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=12963688 tail=12963634 consumed=12963634 swaps=138 (+15) tris=541059 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=15571540 tail=15571540 consumed=15571540 swaps=156 (+18) tris=634763 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=17498205 tail=17498205 consumed=17498205 swaps=164 (+8) tris=691402 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=19046244 tail=19046244 consumed=19046244 swaps=173 (+9) tris=743086 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=20515558 tail=20515558 consumed=20515558 swaps=179 (+6) tris=790778 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=21763828 tail=21763828 consumed=21763828 swaps=184 (+5) tris=828100 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=22919397 tail=22919397 consumed=22919397 swaps=190 (+6) tris=865499 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=23753848 tail=23753848 consumed=23753848 swaps=193 (+3) tris=888360 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=25271033 tail=25271031 consumed=25271031 swaps=198 (+5) tris=934573 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=27161232 tail=27161139 consumed=27161139 swaps=209 (+11) tris=998468 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=28621806 tail=28621806 consumed=28621806 swaps=217 (+8) tris=1052758 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=30086905 tail=30086802 consumed=30086802 swaps=226 (+9) tris=1108048 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=31999417 tail=31999417 consumed=31999417 swaps=239 (+13) tris=1176385 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=32806147 tail=32806147 consumed=32806147 swaps=243 (+4) tris=1201273 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=33246592 tail=33246592 consumed=33246592 swaps=247 (+4) tris=1217185 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=34867530 tail=34867530 consumed=34867530 swaps=260 (+13) tris=1284982 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=37187151 tail=37187071 consumed=37187071 swaps=280 (+20) tris=1380079 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=39897052 tail=39897024 consumed=39897024 swaps=306 (+26) tris=1489529 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=42583734 tail=42583734 consumed=42583734 swaps=333 (+27) tris=1599808 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=45254291 tail=45254223 consumed=45254223 swaps=361 (+28) tris=1711446 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+live: t+5s head=47946023 tail=47945914 consumed=47945914 swaps=389 (+28) tris=1821343 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0 active=1 fbiInit0=0x6c403b51 dropped=0 gl_errors=0 shown=1
+pace: n=392 avg=337.07 p50=223.96 p95=949.12 p99=1748.55 max=4081.13 ms (eff_fps=2.97)
+prof: swaps=394 n_lfb_sync=260 n_nop=420 blit_ms=1822.4 (4.63/f) present_ms=85.5 (0.22/f) batches=186544 draws=0 texuploads=7473 hits=178741 misses=6260 shaders=15
+prof_detail: ring_rd=4275.0ms (10.85/f) parse=7134.4ms (18.11/f) gl_flush=12606.0ms (32.00/f) idle=189877.4ms (481.92/f) max_lag=1292152 swaps_with_lag=367
+live: stopped head=48510182 tail=48503118 consumed=48503118 swaps=394 tris=1844089 fastfills=81 lfbwrites=6 texwrites=2651560 alt_remap=16479624 gl_errors=0 active=1
+drm_prof: n=394 glFinish=47.0ms (0.12/f max=5.72 first1k=0.12/f post1k=0.00/f) wait=27.2ms (0.07/f)
+summary: gl_errors=0 frames=394 mgl_draws=0 mgl_verts=0 mgl_swaps=0 mgl_bad=0
+PL0_REF_CTRL=0x01011300
+EXEC_DONE 2026-12-28 22:29:56
+=== TEARDOWN ===
+DP_LIVE_VGA_AUDIO_RESTORED
+pl0_ref_ctrl_restored=0x01010F00
+rmmod: can't unload module 'z86_uio': Resource temporarily unavailable
+overlays= watchdog=193
+=== COW C:\SCR.BIN / TEXT EXCERPT ===
+=== C:\SCR.BIN not found in FAT32 root directory ===
+dirty_pages=22 stats={'r': 939, 'w': 19, 'rb': 21979136, 'wb': 98304}
+
+=== PAGE 256 (off 0x100000) ===
+_EXODOS3DFX FAT32   
+---
+'
+Invalid system disk
+---
+
+Disk I/O error
+---
+
+Replace the disk, and then press any key
+
+---
+IO      SYSMSDOS   SYS~
+---
+_EXODOS3DFX FAT32   
+---
+'
+Invalid system disk
+---
+
+Disk I/O error
+---
+
+Replace the disk, and then press any key
+
+---
+IO      SYSMSDOS   SYS~
+
+=== PAGE 2433 (off 0x981000) ===
+MSDOS   SYS'
+---
+HIMEM   SYS 
+---
+CONFIG  SYS 
+---
+AUTOEXECBAT 
+---
+1_ABOUT TXT 
+---
+EDIT_AUTBAT 
+---
+6e399d8ae01776dbbf0f2ca9c2d70f1211da550d4e12f0370b9405fcdf2961a2  /data/misterplex/z486-vhd/Quake_3dfx_z86.vhd
+VHD_SHA256_UNCHANGED_OK
+898f02040e52e3df246528273b259842a270b49ffccb8fe1058f88f16730931f  /tmp/voodoo-phase5/stage/z86_pc.bit.bin
+RUN_EXIT=0 2026-12-28 22:30:13 CST
+PL0_FINAL=0x01010F00 overlays=
+LOCK_RELEASED 2026-12-28 22:30:13 CST

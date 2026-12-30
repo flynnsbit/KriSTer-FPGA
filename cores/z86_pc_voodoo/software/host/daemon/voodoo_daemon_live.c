@@ -21,6 +21,11 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
+#include <dirent.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include "voodoo_shm.h"
 #include "drm_scanout.h"
 #include <signal.h>
@@ -30,11 +35,12 @@
 #endif
 
 static int W = 640, H = 480;
+static float cached_inv_w2 = 2.0f / 640.0f, cached_inv_h2 = 2.0f / 480.0f;
 static int verbose = 0;
 
 /* ---------------- SST-1 state ---------------- */
 static uint32_t fbi[256], tmu[256];
-static double fbi_flt[256], tmu_flt[256];
+static float fbi_flt[256], tmu_flt[256];
 static uint8_t fbi_is_flt[256], tmu_is_flt[256];
 static uint8_t *tmu_mem, *lfb_mem;
 static uint8_t *tmu_phys = NULL;   /* Phase 5G: TMU0 RAM as the chip stores it (download offset + texBaseAddr*8) */
@@ -70,15 +76,24 @@ static int32_t float_to_fx(uint32_t data, int frac) {
 #define VF 13
 static void decode_texture(void);
 
-static int clz64(uint64_t v) { return v ? __builtin_clzll(v) : 64; }
-static int compute_wfloat(int64_t iterw) {
+static inline int clz64(uint64_t v) { return v ? __builtin_clzll(v) : 64; }
+static inline int compute_wfloat(int64_t iterw) {
     if (iterw <= 0) return 0xffff;
     int exp = clz64((uint64_t)iterw) - 16;
     if (exp < 0) return 0;
     if (exp >= 16) return 0xffff;
     return ((exp << 12) | (int)(((iterw >> (35 - exp)) ^ 0x1fff))) + 1;
 }
-static float fog_table_factor(int32_t wreg) {
+static inline int32_t fast_lrintf_i32(float x) {
+#if defined(__aarch64__)
+    int64_t r;
+    __asm__("fcvtns %x0, %s1" : "=r"(r) : "w"(x));
+    return (int32_t)r;
+#else
+    return (int32_t)lrintf(x);
+#endif
+}
+static inline float fog_table_factor(int32_t wreg) {
     int64_t iterw = (int64_t)wreg << 16;
     int fog_depth = compute_wfloat(iterw);
     if (fog_depth < 0) fog_depth = 0;
@@ -93,7 +108,7 @@ static float fog_table_factor(int32_t wreg) {
     int fogblend = blend + deltaval + 1;
     if (fogblend > 255) fogblend = 255;
     if (fogblend < 0) fogblend = 0;
-    return fogblend / 255.0f;
+    return (float)fogblend * (1.0f / 255.0f);
 }
 
 static void apply_triangle_state(void);
@@ -102,6 +117,14 @@ static void tex_cache_init(void);
 /* ---------------- GL ---------------- */
 static GLuint prog, fbo, color_rb, depth_rb, tex_obj, vbo;
 static int opt_batch = 1, opt_cache = 1, opt_spec = 1, opt_finish = 0;
+#define VBO_RING_BYTES (2u * 1024u * 1024u)
+static PFNGLMAPBUFFERRANGEEXTPROC pfn_map_buffer_range = NULL;
+static PFNGLUNMAPBUFFEROESPROC pfn_unmap_buffer = NULL;
+static int use_vbo_ring = 0;
+static int vbo_ring_inited = 0;
+static uint32_t vbo_vtx_off = 0;
+static int vbo_attribs_bound = 0;
+static int ring_is_wc = 0;
 static uint32_t active_pal_key(uint32_t fmt, int which);
 static int tmu_direct = 0, lfb_direct = 0;
 static int use_drm = 0, drm_vsync = 0;
@@ -289,6 +312,8 @@ static void gl_init(void) {
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "FBO incomplete 0x%x\n", glCheckFramebufferStatus(GL_FRAMEBUFFER)); exit(2); }
     }
     glViewport(0, 0, W, H);
+    cached_inv_w2 = 2.0f / (float)W;
+    cached_inv_h2 = 2.0f / (float)H;
     prog = glCreateProgram();
     glAttachShader(prog, compile(GL_VERTEX_SHADER, vs_src));
     glAttachShader(prog, compile(GL_FRAGMENT_SHADER, fs_src));
@@ -313,6 +338,22 @@ static void gl_init(void) {
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glDisable(GL_DITHER);
     glGenBuffers(1, &vbo); glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    {
+        const char *exts = (const char *)glGetString(GL_EXTENSIONS);
+        const char *no_ring = getenv("VOODOO_NO_VBO_RING");
+        if ((!no_ring || no_ring[0] != '1') && exts &&
+            strstr(exts, "GL_EXT_map_buffer_range") && strstr(exts, "GL_OES_mapbuffer")) {
+            pfn_map_buffer_range = (PFNGLMAPBUFFERRANGEEXTPROC)eglGetProcAddress("glMapBufferRangeEXT");
+            pfn_unmap_buffer = (PFNGLUNMAPBUFFEROESPROC)eglGetProcAddress("glUnmapBufferOES");
+            if (pfn_map_buffer_range && pfn_unmap_buffer) {
+                glBufferData(GL_ARRAY_BUFFER, VBO_RING_BYTES, NULL, GL_STREAM_DRAW);
+                use_vbo_ring = 1;
+                vbo_ring_inited = 1;
+                vbo_vtx_off = 0;
+                vbo_attribs_bound = 0;
+            }
+        }
+    }
     tex_cache_init();
     glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2); glEnableVertexAttribArray(3); glEnableVertexAttribArray(4);
     glClearColor(0, 0, 0, 0); glClearDepthf(1.0f); glDepthMask(GL_TRUE);
@@ -330,13 +371,17 @@ static void gl_init(void) {
 typedef struct {
     GLuint prog;
     GLint tex, texsize, color0, color1, chromakey, fogcolor, alpharef, sendcfg;
+    int u_valid;
+    int u_tw, u_th;
+    uint32_t u_c0, u_c1, u_ck, u_fg, u_ar, u_sc;
 } prog_info;
 #define MAX_PROGS 256
 static prog_info pcache[MAX_PROGS];
 static uint64_t pkeys[MAX_PROGS];
 static int n_progs = 0, prog_compiles = 0;
 static prog_info *cur_pi = NULL;
-static int use_uber = 0;
+static prog_info *last_prog_pi = NULL;
+static uint32_t last_pk_cp, last_pk_fbz, last_pk_am, last_pk_fog, last_pk_tm;
 
 typedef struct {
     int texen, persp, chroma, fog, fogadd, fogmult, fogconst, atest /* -1 none */;
@@ -356,10 +401,13 @@ static void make_key(shader_key *k) {
     uint32_t fog = fbi[SST_fogMode >> 2], tm = tmu[SST_textureMode >> 2];
     memset(k, 0, sizeof *k);
     k->texen = (cp >> 27) & 1;
-    k->persp = tm & 1;
+    k->persp = 0; /* perspective correction is performed per-vertex via gl_Position.w */
     k->chroma = (fbz >> 1) & 1;
     k->fog = fog & 1; k->fogadd = (fog >> 1) & 1; k->fogmult = (fog >> 2) & 1; k->fogconst = (fog >> 5) & 1;
-    k->atest = (am & 1) ? (int)((am >> 1) & 7) : -1;
+    {
+        int af = (am & 1) ? (int)((am >> 1) & 7) : -1;
+        k->atest = (af == 7) ? -1 : af; /* GR_CMP_ALWAYS == disabled */
+    }
     k->cp_rgb = cp & 3; k->cp_a = (cp >> 2) & 3; k->cp_loc = (cp >> 4) & 1; k->cp_loc_ovr = (cp >> 7) & 1; k->cpa_loc = (cp >> 5) & 3;
     k->cp_zero = (cp >> 8) & 1; k->cp_sub = (cp >> 9) & 1; k->cp_m = (cp >> 10) & 7; k->cp_rev = (cp >> 13) & 1;
     k->cp_add = (cp >> 14) & 3; k->cp_inv = (cp >> 16) & 1;
@@ -493,11 +541,35 @@ static GLuint build_specialized(const shader_key *k) {
     return p;
 }
 static prog_info *get_program(void) {
+    uint32_t fbz = fbi[SST_fbzMode >> 2] & 2u;
+    uint32_t cp  = fbi[SST_fbzColorPath >> 2] & 0x0bffffffu;
+    uint32_t am  = fbi[SST_alphaMode >> 2] & 0xfu;
+    if ((am & 1u) == 0u || ((am >> 1) & 7u) == 7u) am = 0u;
+    uint32_t fog = (fbi[SST_fogMode >> 2] & 1u) ? (fbi[SST_fogMode >> 2] & 0x27u) : 0u;
+    uint32_t tm  = (cp & (1u << 27)) ? (tmu[SST_textureMode >> 2] & 0x3ffff000u) : 0u;
+    if (last_prog_pi && cp == last_pk_cp && fbz == last_pk_fbz && am == last_pk_am &&
+        fog == last_pk_fog && tm == last_pk_tm) {
+        return last_prog_pi;
+    }
     shader_key k; make_key(&k);
     uint64_t h = shader_key_hash(&k);
-    for (int i = 0; i < n_progs; i++) if (pkeys[i] == h) return &pcache[i];
-    if (n_progs == MAX_PROGS) { glDeleteProgram(pcache[0].prog); memmove(pcache, pcache + 1, sizeof(prog_info) * (MAX_PROGS - 1)); memmove(pkeys, pkeys + 1, sizeof(uint64_t) * (MAX_PROGS - 1)); n_progs--; }
+    for (int i = 0; i < n_progs; i++) {
+        if (pkeys[i] == h) {
+            last_prog_pi = &pcache[i];
+            last_pk_cp = cp; last_pk_fbz = fbz; last_pk_am = am; last_pk_fog = fog; last_pk_tm = tm;
+            return last_prog_pi;
+        }
+    }
+    if (n_progs == MAX_PROGS) {
+        glDeleteProgram(pcache[0].prog);
+        memmove(pcache, pcache + 1, sizeof(prog_info) * (MAX_PROGS - 1));
+        memmove(pkeys, pkeys + 1, sizeof(uint64_t) * (MAX_PROGS - 1));
+        n_progs--;
+        cur_pi = NULL;
+        last_prog_pi = NULL;
+    }
     prog_info *pi = &pcache[n_progs];
+    memset(pi, 0, sizeof *pi);
     pi->prog = build_specialized(&k);
     pi->tex = glGetUniformLocation(pi->prog, "u_tex");
     pi->texsize = glGetUniformLocation(pi->prog, "u_texsize");
@@ -508,14 +580,16 @@ static prog_info *get_program(void) {
     pi->alpharef = glGetUniformLocation(pi->prog, "u_alpharef");
     pi->sendcfg = glGetUniformLocation(pi->prog, "u_sendcfg");
     pkeys[n_progs++] = h;
+    last_prog_pi = pi;
+    last_pk_cp = cp; last_pk_fbz = fbz; last_pk_am = am; last_pk_fog = fog; last_pk_tm = tm;
     return pi;
 }
 
 
 
 /* ---------------- dirty-tracked TMU0 texture cache ---------------- */
-/* Phase 5Q: SST-1 packed physical TMU layout + 4KB page-exact dirty tracking + 512-slot hash LRU cache */
-#define TMU_PAGE_SHIFT 12
+/* Phase 9 v5: SST-1 packed physical TMU layout + 256B page-exact dirty tracking + 2048-slot hash LRU cache */
+#define TMU_PAGE_SHIFT 8
 #define TMU_PAGE_COUNT (VSHM_TMU0_SIZE >> TMU_PAGE_SHIFT)
 static uint32_t tmu_page_epoch[TMU_PAGE_COUNT];
 
@@ -573,7 +647,9 @@ static int sst_active_lod(uint32_t tl) {
     return lod;
 }
 
-static int tmu_range_dirty(uint32_t base, uint32_t len, uint32_t seen_epoch) {
+static uint32_t tmu_epoch = 1;
+static inline int tmu_range_dirty(uint32_t base, uint32_t len, uint32_t seen_epoch) {
+    if (seen_epoch == tmu_epoch) return 0;
     uint32_t pages = ((base & ((1u << TMU_PAGE_SHIFT) - 1)) + len + (1u << TMU_PAGE_SHIFT) - 1) >> TMU_PAGE_SHIFT;
     uint32_t p0 = base >> TMU_PAGE_SHIFT;
     for (uint32_t i = 0; i < pages; i++) {
@@ -582,35 +658,57 @@ static int tmu_range_dirty(uint32_t base, uint32_t len, uint32_t seen_epoch) {
     return 0;
 }
 
-#define TEX_CACHE_N 512
-#define TEX_HASH_SZ 1024
+#define TEX_CACHE_N 2048
+#define TEX_HASH_SZ 4096
 typedef struct {
     int valid;
     uint32_t key[4];       /* fmt/ncc, (w<<16)|h, phys_base, pal_gen(if pal) */
-    uint32_t seen_epoch;   /* global tmu_epoch at decode */
+    uint64_t chash0, chash1; /* 128-bit content hash of raw texels at active LOD */
+    uint32_t phys_bytes;   /* active LOD byte length in TMU RAM */
+    uint32_t seen_epoch;   /* global tmu_epoch at decode / last clean check */
     uint64_t last_used;    /* monotonic LRU clock */
     uint32_t last_swap;    /* n_swap when last bound */
     uint32_t sampler_bits; /* cached filter/wrap bits */
     GLuint tex;
     int tw, th;            /* S/T coordinate span (tex_w, tex_h) */
     int alloc_w, alloc_h;
+    GLenum alloc_glfmt;
+    int16_t lru_prev, lru_next;
+    uint8_t in_thash;
+    uint8_t in_chash;
 } texcache_entry;
 
 static texcache_entry tcache[TEX_CACHE_N];
 static int16_t thash[TEX_HASH_SZ];
+static int16_t chash_tab[TEX_HASH_SZ];
 static int thash_inited = 0;
+static int tcache_used = 0;
+static int lru_head = -1, lru_tail = -1;
 static uint64_t tex_lru_clock = 0;
 static int cur_tex_slot = -1;
 static uint32_t tex_cache_hits = 0, tex_cache_misses = 0, tex_revalidations = 0;
-static uint32_t tmu_epoch = 1;
+static uint32_t tex_content_rekeys = 0, tex_false_dirty_skips = 0, tex_subimage_reuses = 0;
+static int last_bind_slot = -1;
+static uint32_t last_bind_tm, last_bind_tl, last_bind_tb0, last_bind_tb1, last_bind_tb2, last_bind_tb3;
+static uint32_t last_bind_pal, last_bind_epoch;
+
 static void thash_ensure_init(void);
 static void tex_cache_init(void) {
     for (int i = 0; i < TEX_CACHE_N; i++) {
-        glGenTextures(1, &tcache[i].tex);
+        tcache[i].tex = 0;
         tcache[i].valid = 0;
         tcache[i].alloc_w = 0;
         tcache[i].alloc_h = 0;
+        tcache[i].alloc_glfmt = 0;
+        tcache[i].lru_prev = -1;
+        tcache[i].lru_next = -1;
+        tcache[i].in_thash = 0;
+        tcache[i].in_chash = 0;
     }
+    tcache_used = 0;
+    lru_head = lru_tail = -1;
+    last_bind_slot = -1;
+    thash_inited = 0;
     thash_ensure_init();
 }
 
@@ -620,10 +718,18 @@ static inline uint32_t tex_key_hash(uint32_t k0, uint32_t k1, uint32_t k2, uint3
     uint32_t h = k2 * 2654435761u ^ (k1 * 2246822519u) ^ (k0 * 3266489917u) ^ k3;
     return (h ^ (h >> 16)) & (TEX_HASH_SZ - 1);
 }
-static void thash_ensure_init(void) {
-    if (!thash_inited) { for (int i = 0; i < TEX_HASH_SZ; i++) thash[i] = -1; thash_inited = 1; }
+static inline uint32_t tex_ckey_hash(uint32_t k0, uint32_t k1, uint64_t h0, uint64_t h1, uint32_t k3) {
+    uint64_t h = h0 ^ (h1 * 0x9e3779b97f4a7c15ULL) ^ ((uint64_t)k0 << 32) ^ ((uint64_t)k1 * 2246822519ULL) ^ (uint64_t)k3;
+    h ^= h >> 33;
+    return (uint32_t)(h ^ (h >> 16)) & (TEX_HASH_SZ - 1);
 }
-static int thash_lookup(uint32_t k0, uint32_t k1, uint32_t k2, uint32_t k3) {
+static void thash_ensure_init(void) {
+    if (!thash_inited) {
+        for (int i = 0; i < TEX_HASH_SZ; i++) { thash[i] = -1; chash_tab[i] = -1; }
+        thash_inited = 1;
+    }
+}
+static inline int thash_lookup(uint32_t k0, uint32_t k1, uint32_t k2, uint32_t k3) {
     uint32_t h = tex_key_hash(k0, k1, k2, k3);
     for (uint32_t i = 0; i < TEX_HASH_SZ; i++) {
         int s = thash[(h + i) & (TEX_HASH_SZ - 1)];
@@ -633,27 +739,183 @@ static int thash_lookup(uint32_t k0, uint32_t k1, uint32_t k2, uint32_t k3) {
     }
     return -1;
 }
-static void thash_rebuild(void) {
-    for (int i = 0; i < TEX_HASH_SZ; i++) thash[i] = -1;
-    for (int s = 0; s < TEX_CACHE_N; s++) {
-        if (!tcache[s].valid) continue;
-        uint32_t h = tex_key_hash(tcache[s].key[0], tcache[s].key[1], tcache[s].key[2], tcache[s].key[3]);
-        while (thash[h] >= 0) h = (h + 1) & (TEX_HASH_SZ - 1);
-        thash[h] = (int16_t)s;
-    }
-}
-static void thash_insert(int s) {
+static inline void thash_insert(int s) {
     uint32_t h = tex_key_hash(tcache[s].key[0], tcache[s].key[1], tcache[s].key[2], tcache[s].key[3]);
-    while (thash[h] >= 0) h = (h + 1) & (TEX_HASH_SZ - 1);
+    while (thash[h] >= 0) h = (h + 1u) & (TEX_HASH_SZ - 1);
     thash[h] = (int16_t)s;
+    tcache[s].in_thash = 1;
 }
-static int tex_pick_victim_lru(void) {
-    int lru = 0;
-    for (int i = 0; i < TEX_CACHE_N; i++) {
-        if (!tcache[i].valid) return i;
-        if (tcache[i].last_used < tcache[lru].last_used) lru = i;
+static void thash_remove_slot(int target) {
+    if (!tcache[target].in_thash) return;
+    const uint32_t mask = TEX_HASH_SZ - 1;
+    uint32_t hole = tex_key_hash(tcache[target].key[0], tcache[target].key[1],
+                                 tcache[target].key[2], tcache[target].key[3]);
+    for (uint32_t i = 0; i < TEX_HASH_SZ; i++) {
+        int s = thash[hole];
+        if (s < 0) { tcache[target].in_thash = 0; return; }
+        if (s == target) break;
+        hole = (hole + 1u) & mask;
     }
-    return lru;
+    if (thash[hole] != target) { tcache[target].in_thash = 0; return; }
+    uint32_t j = hole;
+    for (;;) {
+        j = (j + 1u) & mask;
+        int ns = thash[j];
+        if (ns < 0) { thash[hole] = -1; tcache[target].in_thash = 0; return; }
+        uint32_t ideal = tex_key_hash(tcache[ns].key[0], tcache[ns].key[1],
+                                      tcache[ns].key[2], tcache[ns].key[3]);
+        if (((j - ideal) & mask) >= ((j - hole) & mask)) {
+            thash[hole] = (int16_t)ns;
+            hole = j;
+        }
+    }
+}
+static inline void chash_insert(int s) {
+    uint32_t h = tex_ckey_hash(tcache[s].key[0], tcache[s].key[1],
+                               tcache[s].chash0, tcache[s].chash1, tcache[s].key[3]);
+    while (chash_tab[h] >= 0) h = (h + 1u) & (TEX_HASH_SZ - 1);
+    chash_tab[h] = (int16_t)s;
+    tcache[s].in_chash = 1;
+}
+static void chash_remove_slot(int target) {
+    if (!tcache[target].in_chash) return;
+    const uint32_t mask = TEX_HASH_SZ - 1;
+    uint32_t hole = tex_ckey_hash(tcache[target].key[0], tcache[target].key[1],
+                                  tcache[target].chash0, tcache[target].chash1, tcache[target].key[3]);
+    for (uint32_t i = 0; i < TEX_HASH_SZ; i++) {
+        int s = chash_tab[hole];
+        if (s < 0) { tcache[target].in_chash = 0; return; }
+        if (s == target) break;
+        hole = (hole + 1u) & mask;
+    }
+    if (chash_tab[hole] != target) { tcache[target].in_chash = 0; return; }
+    uint32_t j = hole;
+    for (;;) {
+        j = (j + 1u) & mask;
+        int ns = chash_tab[j];
+        if (ns < 0) { chash_tab[hole] = -1; tcache[target].in_chash = 0; return; }
+        uint32_t ideal = tex_ckey_hash(tcache[ns].key[0], tcache[ns].key[1],
+                                       tcache[ns].chash0, tcache[ns].chash1, tcache[ns].key[3]);
+        if (((j - ideal) & mask) >= ((j - hole) & mask)) {
+            chash_tab[hole] = (int16_t)ns;
+            hole = j;
+        }
+    }
+}
+/* Find a valid cache entry with identical (k0, k1, chash0, chash1, k3) that is either
+ * detached (in_thash == 0) or whose old TMU address has since been overwritten (dirty).
+ * Re-keying such an entry avoids decode + GL upload when circular TMU allocators (Blood 3dfx)
+ * evict a tile from 2 MB TMU RAM and re-download it later (at the same or a new phys_base). */
+static int chash_lookup_reusable(uint32_t k0, uint32_t k1, uint64_t h0, uint64_t h1, uint32_t k3, int exclude_slot) {
+    uint32_t h = tex_ckey_hash(k0, k1, h0, h1, k3);
+    for (uint32_t i = 0; i < TEX_HASH_SZ; i++) {
+        int s = chash_tab[(h + i) & (TEX_HASH_SZ - 1)];
+        if (s < 0) return -1;
+        if (s == exclude_slot || !tcache[s].valid) continue;
+        if (tcache[s].key[0] == k0 && tcache[s].key[1] == k1 &&
+            tcache[s].key[3] == k3 && tcache[s].chash0 == h0 && tcache[s].chash1 == h1) {
+            if (!tcache[s].in_thash ||
+                tmu_range_dirty(tcache[s].key[2], tcache[s].phys_bytes, tcache[s].seen_epoch))
+                return s;
+        }
+    }
+    return -1;
+}
+static void tex_content_hash128(const sst_tex_layout_t *L, int lod, uint64_t *out0, uint64_t *out1) {
+    int w = L->lod_w[lod], h = L->lod_h[lod];
+    uint32_t base = L->lod_off[lod];
+    uint32_t row_bytes = (uint32_t)L->lod_mem_w[lod] << L->bpp_shift;
+    uint32_t valid_bytes = (uint32_t)w << L->bpp_shift;
+    int contig = ((uint64_t)base + (uint64_t)h * row_bytes <= (uint64_t)VSHM_TMU0_SIZE);
+    uint64_t h0 = 0xcbf29ce484222325ULL ^ ((uint64_t)w << 32) ^ (uint64_t)h;
+    uint64_t h1 = 0x9e3779b97f4a7c15ULL ^ ((uint64_t)L->bpp_shift << 16);
+    if (__builtin_expect(contig && row_bytes == valid_bytes, 1)) {
+        const uint8_t *p = tmu_phys + base;
+        size_t len = (size_t)h * valid_bytes;
+        size_t i = 0;
+        for (; i + 16 <= len; i += 16) {
+            uint64_t w0, w1;
+            memcpy(&w0, p + i, 8);
+            memcpy(&w1, p + i + 8, 8);
+            h0 = (h0 ^ w0) * 0x100000001b3ULL;
+            h1 = (h1 ^ w1) * 0xbf58476d1ce4e5b9ULL;
+        }
+        for (; i + 8 <= len; i += 8) {
+            uint64_t w0;
+            memcpy(&w0, p + i, 8);
+            h0 = (h0 ^ w0) * 0x100000001b3ULL;
+        }
+        for (; i < len; i++) {
+            h1 = (h1 ^ p[i]) * 0x100000001b3ULL;
+        }
+    } else {
+        for (int t = 0; t < h; t++) {
+            uint32_t row_off = base + (uint32_t)t * row_bytes;
+            for (uint32_t s = 0; s < valid_bytes; s++) {
+                uint8_t b = tmu_phys[(row_off + s) & (VSHM_TMU0_SIZE - 1)];
+                h0 = (h0 ^ b) * 0x100000001b3ULL;
+                h1 = (h1 ^ (uint64_t)b) * 0xbf58476d1ce4e5b9ULL;
+            }
+        }
+    }
+    h0 ^= h0 >> 33; h0 *= 0xff51afd7ed558ccdULL; h0 ^= h0 >> 33;
+    h1 ^= h1 >> 30; h1 *= 0xbf58476d1ce4e5b9ULL; h1 ^= h1 >> 27;
+    *out0 = h0 ^ (h1 >> 17);
+    *out1 = h1 ^ (h0 << 13);
+}
+static inline void lru_unlink(int s) {
+    int p = tcache[s].lru_prev, nx = tcache[s].lru_next;
+    if (p >= 0) tcache[p].lru_next = (int16_t)nx;
+    else if (lru_head == s) lru_head = nx;
+    if (nx >= 0) tcache[nx].lru_prev = (int16_t)p;
+    else if (lru_tail == s) lru_tail = p;
+    tcache[s].lru_prev = -1;
+    tcache[s].lru_next = -1;
+}
+static inline void lru_push_front(int s) {
+    tcache[s].lru_prev = -1;
+    tcache[s].lru_next = (int16_t)lru_head;
+    if (lru_head >= 0) tcache[lru_head].lru_prev = (int16_t)s;
+    else lru_tail = s;
+    lru_head = s;
+}
+static inline void lru_push_back(int s) {
+    tcache[s].lru_next = -1;
+    tcache[s].lru_prev = (int16_t)lru_tail;
+    if (lru_tail >= 0) tcache[lru_tail].lru_next = (int16_t)s;
+    else lru_head = s;
+    lru_tail = s;
+}
+static inline void lru_touch(int s) {
+    if (s == lru_head) return;
+    if (tcache[s].lru_prev >= 0 || tcache[s].lru_next >= 0 || lru_tail == s)
+        lru_unlink(s);
+    lru_push_front(s);
+}
+static int tex_pick_victim_lru(int want_w, int want_h, GLenum want_glfmt) {
+    if (tcache_used < TEX_CACHE_N) {
+        int s = tcache_used++;
+        tcache[s].lru_prev = -1;
+        tcache[s].lru_next = -1;
+        return s;
+    }
+    int lru_match = -1;
+    int lru_diff_swap = -1;
+    int cur = lru_tail;
+    for (int steps = 0; cur >= 0 && steps < 64; steps++, cur = tcache[cur].lru_prev) {
+        if (!tcache[cur].valid) return cur;
+        if (tcache[cur].last_swap != n_swap) {
+            if (lru_diff_swap < 0) lru_diff_swap = cur;
+            if (tcache[cur].alloc_w == want_w && tcache[cur].alloc_h == want_h &&
+                tcache[cur].alloc_glfmt == want_glfmt) {
+                lru_match = cur;
+                break;
+            }
+        }
+    }
+    if (lru_match >= 0) return lru_match;
+    if (lru_diff_swap >= 0) return lru_diff_swap;
+    return (lru_tail >= 0) ? lru_tail : 0;
 }
 
 static int texture_bind_cached(void) {
@@ -661,41 +923,97 @@ static int texture_bind_cached(void) {
     uint32_t tm = tmu[SST_textureMode >> 2], tl = tmu[SST_tLOD >> 2];
     uint32_t fmt = (tm >> 8) & 0xfu;
     int uses_pal = (fmt == 1 || fmt == 5 || fmt == 6 || fmt == 9 || fmt == 14);
-    sst_tex_layout_t L;
-    sst_compute_tex_layout(&L);
-    int lod = sst_active_lod(tl);
-    uint32_t phys_base = L.lod_off[lod];
-    uint32_t phys_bytes = (uint32_t)(L.lod_mem_w[lod] * L.lod_mem_h[lod]) << L.bpp_shift;
-    uint32_t k0 = (tm & ((0xfu << 8) | 0x20u)) | ((uint32_t)L.aspect << 16) | ((uint32_t)L.swider << 18);
-    uint32_t k1 = ((uint32_t)L.lod_w[lod] << 16) | (uint32_t)L.lod_h[lod];
-    uint32_t k2 = phys_base;
     uint32_t k3 = uses_pal ? active_pal_key(fmt, (int)((tm >> 5) & 1u)) : 0u;
+    uint32_t tb0 = tmu[SST_texBaseAddr >> 2];
+    uint32_t tb1 = tmu[SST_texBaseAddr_1 >> 2];
+    uint32_t tb2 = tmu[SST_texBaseAddr_2 >> 2];
+    uint32_t tb3 = tmu[SST_texBaseAddr_3_8 >> 2];
+
+    if (__builtin_expect(cur_tex_slot >= 0 && cur_tex_slot == last_bind_slot &&
+                         tcache[cur_tex_slot].valid &&
+                         tm == last_bind_tm && tl == last_bind_tl &&
+                         tb0 == last_bind_tb0 && k3 == last_bind_pal &&
+                         last_bind_epoch == tmu_epoch &&
+                         (!(tl & (1u << 24)) || (tb1 == last_bind_tb1 && tb2 == last_bind_tb2 && tb3 == last_bind_tb3)), 1)) {
+        tex_cache_hits++;
+        tcache[cur_tex_slot].last_used = ++tex_lru_clock;
+        tcache[cur_tex_slot].last_swap = n_swap;
+        lru_touch(cur_tex_slot);
+        tex_w = tcache[cur_tex_slot].tw;
+        tex_h = tcache[cur_tex_slot].th;
+        return cur_tex_slot;
+    }
+
+    if (tex_layout_dirty) {
+        sst_compute_tex_layout(&cached_tex_layout);
+        tex_layout_dirty = 0;
+    }
+    const sst_tex_layout_t *L = &cached_tex_layout;
+    int lod = sst_active_lod(tl);
+    uint32_t phys_base = L->lod_off[lod];
+    uint32_t phys_bytes = (uint32_t)(L->lod_mem_w[lod] * L->lod_mem_h[lod]) << L->bpp_shift;
+    uint32_t k0 = (tm & ((0xfu << 8) | 0x20u)) | ((uint32_t)L->aspect << 16) | ((uint32_t)L->swider << 18);
+    uint32_t k1 = ((uint32_t)L->lod_w[lod] << 16) | (uint32_t)L->lod_h[lod];
+    uint32_t k2 = phys_base;
     uint32_t samp = tm & (0x6u | 0xc0u);
 
     int slot = thash_lookup(k0, k1, k2, k3);
     if (slot >= 0 && !tmu_range_dirty(phys_base, phys_bytes, tcache[slot].seen_epoch)) {
+        tcache[slot].seen_epoch = tmu_epoch;
         tex_cache_hits++;
     } else {
-        int reuse_sub = 0;
-        int evicted = 0;
-        if (slot < 0) {
-            slot = tex_pick_victim_lru();
-            if (tcache[slot].valid) evicted = 1;
-            tex_cache_misses++;
+        uint64_t h0, h1;
+        tex_content_hash128(L, lod, &h0, &h1);
+        if (slot >= 0 && tcache[slot].chash0 == h0 && tcache[slot].chash1 == h1) {
+            /* False-dirty page (adjacent texture in same 256B page or identical re-upload) */
+            tcache[slot].seen_epoch = tmu_epoch;
+            tex_cache_hits++;
+            tex_false_dirty_skips++;
         } else {
-            tex_revalidations++;
-            reuse_sub = (tcache[slot].last_swap != n_swap);
+            /* If an old texture occupied phys_base in thash, detach it from thash rather than
+             * destroying its decoded GL texture so it remains reusable via chash_tab if the
+             * guest's 2 MB circular TMU allocator re-downloads it later! */
+            int prev_at_addr = slot;
+            if (prev_at_addr >= 0) {
+                thash_remove_slot(prev_at_addr);
+            }
+            int cs = chash_lookup_reusable(k0, k1, h0, h1, k3, prev_at_addr);
+            if (cs >= 0) {
+                /* Circular TMU re-key: exact same (fmt, dims, content, pal) back in TMU RAM */
+                if (tcache[cs].in_thash) thash_remove_slot(cs);
+                tcache[cs].key[2] = k2;
+                tcache[cs].phys_bytes = phys_bytes;
+                tcache[cs].seen_epoch = tmu_epoch;
+                thash_insert(cs);
+                slot = cs;
+                tex_cache_hits++;
+                tex_content_rekeys++;
+            } else {
+                int reuse_sub = 0;
+                GLenum want_glfmt = (fmt == 10u) ? GL_RGB : GL_RGBA;
+                slot = tex_pick_victim_lru(L->lod_w[lod], L->lod_h[lod], want_glfmt);
+                if (tcache[slot].valid) {
+                    if (tcache[slot].in_thash) thash_remove_slot(slot);
+                    if (tcache[slot].in_chash) chash_remove_slot(slot);
+                    reuse_sub = (tcache[slot].last_swap != n_swap);
+                }
+                if (prev_at_addr >= 0) tex_revalidations++;
+                else tex_cache_misses++;
+                if (!tcache[slot].tex) glGenTextures(1, &tcache[slot].tex);
+                glBindTexture(GL_TEXTURE_2D, tcache[slot].tex);
+                cur_tex_slot = slot;
+                decode_texture_into(&tcache[slot], reuse_sub, L, lod);
+                tcache[slot].valid = 1;
+                tcache[slot].key[0] = k0; tcache[slot].key[1] = k1;
+                tcache[slot].key[2] = k2; tcache[slot].key[3] = k3;
+                tcache[slot].chash0 = h0; tcache[slot].chash1 = h1;
+                tcache[slot].phys_bytes = phys_bytes;
+                tcache[slot].seen_epoch = tmu_epoch;
+                tcache[slot].sampler_bits = ~samp;
+                thash_insert(slot);
+                chash_insert(slot);
+            }
         }
-        glBindTexture(GL_TEXTURE_2D, tcache[slot].tex);
-        cur_tex_slot = slot;
-        decode_texture_into(&tcache[slot], reuse_sub, &L, lod);
-        tcache[slot].valid = 1;
-        tcache[slot].key[0] = k0; tcache[slot].key[1] = k1;
-        tcache[slot].key[2] = k2; tcache[slot].key[3] = k3;
-        tcache[slot].seen_epoch = tmu_epoch;
-        tcache[slot].sampler_bits = ~samp;
-        if (evicted) thash_rebuild();
-        else if (!reuse_sub && thash_lookup(k0, k1, k2, k3) < 0) thash_insert(slot);
     }
     if (cur_tex_slot != slot) { glBindTexture(GL_TEXTURE_2D, tcache[slot].tex); cur_tex_slot = slot; }
     if (tcache[slot].sampler_bits != samp) {
@@ -707,7 +1025,12 @@ static int texture_bind_cached(void) {
     }
     tcache[slot].last_used = ++tex_lru_clock;
     tcache[slot].last_swap = n_swap;
+    lru_touch(slot);
     tex_w = tcache[slot].tw; tex_h = tcache[slot].th;
+    last_bind_slot = slot;
+    last_bind_tm = tm; last_bind_tl = tl;
+    last_bind_tb0 = tb0; last_bind_tb1 = tb1; last_bind_tb2 = tb2; last_bind_tb3 = tb3;
+    last_bind_pal = k3; last_bind_epoch = tmu_epoch;
     return slot;
 }
 /* ---------------- triangle batching ---------------- */
@@ -729,14 +1052,48 @@ static void flush_pending(void) {
 
 static void flush_batch(void) {
     if (!batch_tris) return;
+    uint32_t nv = (uint32_t)batch_tris * 3u;
+    size_t bytes = (size_t)nv * VF * sizeof(float);
+    if (use_vbo_ring) {
+        size_t off_bytes = (size_t)vbo_vtx_off * VF * sizeof(float);
+        if (!vbo_ring_inited || off_bytes + bytes > VBO_RING_BYTES) {
+            glBindBuffer(GL_ARRAY_BUFFER, vbo);
+            glBufferData(GL_ARRAY_BUFFER, VBO_RING_BYTES, NULL, GL_STREAM_DRAW);
+            vbo_vtx_off = 0;
+            off_bytes = 0;
+            vbo_ring_inited = 1;
+            vbo_attribs_bound = 0;
+        }
+        if (!vbo_attribs_bound) {
+            glBindBuffer(GL_ARRAY_BUFFER, vbo);
+            glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, VF * 4, (void *)0);
+            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, VF * 4, (void *)(4 * 4));
+            glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, VF * 4, (void *)(8 * 4));
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, VF * 4, (void *)(10 * 4));
+            glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, VF * 4, (void *)(12 * 4));
+            vbo_attribs_bound = 1;
+        }
+        void *ptr = pfn_map_buffer_range(GL_ARRAY_BUFFER, (GLintptr)off_bytes, (GLsizeiptr)bytes,
+                                         GL_MAP_WRITE_BIT_EXT | GL_MAP_UNSYNCHRONIZED_BIT_EXT);
+        if (ptr) {
+            memcpy(ptr, batch, bytes);
+            pfn_unmap_buffer(GL_ARRAY_BUFFER);
+            glDrawArrays(GL_TRIANGLES, (GLint)vbo_vtx_off, (GLsizei)nv);
+            vbo_vtx_off += nv;
+            n_batches++;
+            batch_tris = 0;
+            return;
+        }
+    }
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, (size_t)batch_tris * 3 * VF * sizeof(float), batch, GL_STREAM_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, bytes, batch, GL_STREAM_DRAW);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, VF * 4, (void *)0);
     glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, VF * 4, (void *)(4 * 4));
     glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, VF * 4, (void *)(8 * 4));
     glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, VF * 4, (void *)(10 * 4));
     glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, VF * 4, (void *)(12 * 4));
-    glDrawArrays(GL_TRIANGLES, 0, batch_tris * 3);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)nv);
+    vbo_attribs_bound = 0;
     n_batches++;
     batch_tris = 0;
 }
@@ -748,14 +1105,41 @@ static uint8_t pal_argb[256][4];
 static uint8_t ncc_lut[2][256][4];
 static uint32_t ncc_regs[24];
 static int ncc_dirty[2] = {1, 1};
-static int pal_hash_dirty = 1, pal_argb_hash_dirty = 1, ncc_hash_dirty[2] = {1, 1};
+static int pal_hash_dirty = 1, pal_argb_hash_dirty = 1, pal_argb_decode_dirty = 1, ncc_hash_dirty[2] = {1, 1};
 static uint32_t pal_hash_val = 0, pal_argb_hash_val = 0, ncc_hash_val[2] = {0, 0};
+
+static void ensure_pal_argb(void) {
+    if (!pal_argb_decode_dirty && !pal_argb_hash_dirty) return;
+    static const uint8_t u6[64] = {
+        0,4,8,12,16,20,24,28,32,36,40,44,48,52,56,60,
+        64,68,72,76,80,85,89,93,97,101,105,109,113,117,121,125,
+        129,133,137,141,145,149,153,157,161,165,170,174,178,182,186,190,
+        194,198,202,206,210,214,218,222,226,230,234,238,242,246,250,255
+    };
+    for (int i = 0; i < 256; i++) {
+        uint32_t d = ((uint32_t)pal[i][0] << 16) | ((uint32_t)pal[i][1] << 8) | (uint32_t)pal[i][2];
+        pal_argb[i][3] = u6[(d >> 18) & 0x3fu];
+        pal_argb[i][0] = u6[(d >> 12) & 0x3fu];
+        pal_argb[i][1] = u6[(d >> 6)  & 0x3fu];
+        pal_argb[i][2] = u6[d & 0x3fu];
+    }
+    pal_argb_decode_dirty = 0;
+}
 
 static uint32_t fnv1a32(const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < len; i++) { h ^= p[i]; h *= 16777619u; }
-    return h;
+    uint64_t h1 = 1469598103934665603ULL, h2 = 0x9e3779b97f4a7c15ULL;
+    size_t i = 0;
+    for (; i + 16 <= len; i += 16) {
+        uint64_t w0, w1;
+        memcpy(&w0, p + i, 8);
+        memcpy(&w1, p + i + 8, 8);
+        h1 = (h1 ^ w0) * 1099511628211ULL;
+        h2 = (h2 ^ w1) * 0xbf58476d1ce4e5b9ULL;
+    }
+    uint64_t h = h1 ^ (h2 >> 17) ^ (h2 << 13);
+    for (; i < len; i++) { h ^= p[i]; h *= 1099511628211ULL; }
+    return (uint32_t)(h ^ (h >> 32));
 }
 static uint32_t active_pal_key(uint32_t fmt, int which) {
     if (fmt == 1 || fmt == 9) {
@@ -767,7 +1151,8 @@ static uint32_t active_pal_key(uint32_t fmt, int which) {
         return ncc_hash_val[w];
     }
     if (fmt == 6) {
-        if (pal_argb_hash_dirty) {
+        if (pal_argb_hash_dirty || pal_argb_decode_dirty) {
+            ensure_pal_argb();
             pal_argb_hash_val = fnv1a32(pal_argb, sizeof pal_argb);
             pal_argb_hash_dirty = 0;
         }
@@ -781,8 +1166,27 @@ static uint32_t active_pal_key(uint32_t fmt, int which) {
 }
 static int lfb_dirty = 0;
 static int lfb_x0 = 640, lfb_y0 = 480, lfb_x1 = 0, lfb_y1 = 0;
+static uint8_t lfb_gen[1024 * 1024];
+static uint8_t lfb_row_gen[1024];
+static uint16_t lfb_row_x0[1024], lfb_row_x1[1024];
+static uint32_t lfb_rgb565_lut[65536];
+static int lfb_rgb565_lut_ready = 0;
+static uint8_t cur_lfb_gen = 1;
+static uint32_t lfb_written_px = 0;
+static uint32_t lfb_fast565_hits = 0, lfb_sparse_hits = 0;
 static void lfb_mark_dirty(uint32_t off, uint32_t o);
 static void lfb_composite(void);
+static inline void lfb_reset_dirty(void) {
+    lfb_dirty = 0;
+    lfb_x0 = W; lfb_y0 = H; lfb_x1 = 0; lfb_y1 = 0;
+    lfb_written_px = 0;
+    cur_lfb_gen++;
+    if (cur_lfb_gen == 0) {
+        memset(lfb_gen, 0, sizeof lfb_gen);
+        memset(lfb_row_gen, 0, sizeof lfb_row_gen);
+        cur_lfb_gen = 1;
+    }
+}
 
 static int sext9(int v) { v &= 0x1ff; return (v & 0x100) ? v - 0x200 : v; }
 static void compute_ncc(int which) {
@@ -795,9 +1199,12 @@ static void compute_ncc(int which) {
         int r = y + sext9((int)(ii >> 18)) + sext9((int)(q >> 18));
         int g = y + sext9((int)(ii >> 9)) + sext9((int)(q >> 9));
         int b = y + sext9((int)ii) + sext9((int)q);
-        if (r < 0) r = 0; if (r > 255) r = 255;
-        if (g < 0) g = 0; if (g > 255) g = 255;
-        if (b < 0) b = 0; if (b > 255) b = 255;
+        if (r < 0) r = 0;
+        if (r > 255) r = 255;
+        if (g < 0) g = 0;
+        if (g > 255) g = 255;
+        if (b < 0) b = 0;
+        if (b > 255) b = 255;
         ncc_lut[which][index][0] = (uint8_t)r;
         ncc_lut[which][index][1] = (uint8_t)g;
         ncc_lut[which][index][2] = (uint8_t)b;
@@ -805,36 +1212,35 @@ static void compute_ncc(int which) {
     }
     ncc_dirty[which] = 0;
 }
+static inline uint32_t pal_pack_word(uint32_t data) {
+    /* data[23:0] = R8:G8:B8 -> little-endian RGBA8888 = R | (G<<8) | (B<<16) | 0xff000000 */
+    return ((data >> 16) & 0xffu) | (data & 0x0000ff00u) | ((data & 0xffu) << 16) | 0xff000000u;
+}
 static void ncc_write(uint32_t byteoff, uint32_t data) {
     uint32_t regindex = (byteoff - 0x324) >> 2;
     if (regindex >= 24) return;
     if ((data & 0x80000000u) && regindex >= 4 && regindex < 12) {
-        int index = (int)(((data >> 24) & 0x7f) << 1) | (int)(regindex & 1);
-        uint8_t r = (uint8_t)(data >> 16);
-        uint8_t g = (uint8_t)(data >> 8);
-        uint8_t b = (uint8_t)data;
-        uint8_t aa = (uint8_t)(((data >> 18) & 0x3f) * 255 / 63);
-        uint8_t ar = (uint8_t)(((data >> 12) & 0x3f) * 255 / 63);
-        uint8_t ag = (uint8_t)(((data >> 6) & 0x3f) * 255 / 63);
-        uint8_t ab = (uint8_t)((data & 0x3f) * 255 / 63);
-        int pal_chg = (pal[index][0] != r || pal[index][1] != g || pal[index][2] != b || pal[index][3] != 255);
-        int argb_chg = (pal_argb[index][3] != aa || pal_argb[index][0] != ar || pal_argb[index][1] != ag || pal_argb[index][2] != ab);
-        if (!pal_chg && !argb_chg) return;
-        if (batch_tris) flush_pending();
-        if (pal_chg) {
-            pal[index][0] = r; pal[index][1] = g; pal[index][2] = b; pal[index][3] = 255;
-            pal_hash_dirty = 1;
-            tex_dirty = 1;
+        int index = (int)(((data >> 24) & 0x7fu) << 1) | (int)(regindex & 1u);
+        uint32_t want = pal_pack_word(data);
+        uint32_t cur;
+        memcpy(&cur, pal[index], 4);
+        if (cur == want) return;
+        if (batch_tris && ((fbi[SST_fbzColorPath >> 2] >> 27) & 1u)) {
+            uint32_t fmt = (tmu[SST_textureMode >> 2] >> 8) & 0xfu;
+            if (fmt == 5u || fmt == 6u || fmt == 14u) flush_pending();
         }
-        if (argb_chg) {
-            pal_argb[index][3] = aa; pal_argb[index][0] = ar; pal_argb[index][1] = ag; pal_argb[index][2] = ab;
-            pal_argb_hash_dirty = 1;
-            tex_dirty = 1;
-        }
+        memcpy(pal[index], &want, 4);
+        pal_hash_dirty = 1;
+        pal_argb_hash_dirty = 1;
+        pal_argb_decode_dirty = 1;
+        tex_dirty = 1;
         return;
     }
     if (ncc_regs[regindex] != data) {
-        if (batch_tris) flush_pending();
+        if (batch_tris && ((fbi[SST_fbzColorPath >> 2] >> 27) & 1u)) {
+            uint32_t fmt = (tmu[SST_textureMode >> 2] >> 8) & 0xfu;
+            if (fmt == 1u || fmt == 9u) flush_pending();
+        }
         ncc_regs[regindex] = data;
         ncc_dirty[regindex / 12] = 1;
         ncc_hash_dirty[regindex / 12] = 1;
@@ -850,81 +1256,176 @@ static void decode_texture_into(texcache_entry *ent, int reuse_subimage, const s
     uint32_t base = L->lod_off[lod];
     uint32_t row_bytes = (uint32_t)L->lod_mem_w[lod] << L->bpp_shift;
     static uint8_t rgba[256 * 256 * 4];
+    int contig = ((uint64_t)base + (uint64_t)h * row_bytes <= (uint64_t)VSHM_TMU0_SIZE);
+
+    if (fmt == 10u) {
+        const void *src_ptr;
+        if (contig && row_bytes == (uint32_t)w * 2u) {
+            src_ptr = tmu_phys + base;
+        } else {
+            uint16_t *dst16 = (uint16_t *)rgba;
+            for (int t = 0; t < h; t++) {
+                uint32_t row_off = base + (uint32_t)t * row_bytes;
+                for (int s = 0; s < w; s++) {
+                    uint32_t p = (row_off + (uint32_t)s * 2u) & (VSHM_TMU0_SIZE - 1);
+                    dst16[t * w + s] = (uint16_t)(tmu_phys[p] | (tmu_phys[(p + 1) & (VSHM_TMU0_SIZE - 1)] << 8));
+                }
+            }
+            src_ptr = dst16;
+        }
+        if (ent && reuse_subimage && ent->alloc_w == w && ent->alloc_h == h && ent->alloc_glfmt == GL_RGB) {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, src_ptr);
+            tex_subimage_reuses++;
+        } else {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, src_ptr);
+            if (ent) { ent->alloc_w = w; ent->alloc_h = h; ent->alloc_glfmt = GL_RGB; }
+        }
+        tex_w = L->swider ? 256 : (256 >> L->aspect);
+        tex_h = L->swider ? (256 >> L->aspect) : 256;
+        if (ent) { ent->tw = tex_w; ent->th = tex_h; }
+        tex_dirty = 0; tex_uploads++;
+        return;
+    }
 
     if (L->bpp_shift == 0) {
         int which = (tm >> 5) & 1;
         if (fmt == 1 && ncc_dirty[which]) compute_ncc(which);
-        for (int t = 0; t < h; t++) {
-            uint32_t row_off = base + (uint32_t)t * row_bytes;
-            uint8_t *o = &rgba[t * w * 4];
-            for (int s = 0; s < w; s++, o += 4) {
-                uint8_t v = tmu_phys[(row_off + (uint32_t)s) & (VSHM_TMU0_SIZE - 1)];
-                if (fmt == 1)      { memcpy(o, ncc_lut[which][v], 4); }
-                else if (fmt == 5) { memcpy(o, pal[v], 4); }
-                else if (fmt == 6) { memcpy(o, pal_argb[v], 4); }
-                else if (fmt == 2 || fmt == 3) { o[0] = o[1] = o[2] = o[3] = v; }
-                else if (fmt == 4) { uint8_t i = (uint8_t)((v & 0xf) * 17); o[0] = o[1] = o[2] = i; o[3] = (uint8_t)((v >> 4) * 17); }
-                else if (fmt == 0) { uint8_t r3 = (v >> 5) & 7, g3 = (v >> 2) & 7, b2 = v & 3; o[0] = (r3 << 5) | (r3 << 2) | (r3 >> 1); o[1] = (g3 << 5) | (g3 << 2) | (g3 >> 1); o[2] = (b2 << 6) | (b2 << 4) | (b2 << 2) | b2; o[3] = 255; }
-                else               { o[0] = o[1] = o[2] = v; o[3] = 255; }
+        if (fmt == 6) ensure_pal_argb();
+        if (contig && (fmt == 1 || fmt == 5 || fmt == 6)) {
+            uint32_t lut32[256];
+            const void *src_lut = (fmt == 5) ? (const void *)pal : (fmt == 6) ? (const void *)pal_argb : (const void *)ncc_lut[which];
+            memcpy(lut32, src_lut, sizeof lut32);
+            for (int t = 0; t < h; t++) {
+                const uint8_t *src = tmu_phys + base + (uint32_t)t * row_bytes;
+                uint32_t *dst = (uint32_t *)&rgba[t * w * 4];
+                int s = 0;
+                for (; s + 4 <= w; s += 4) {
+                    dst[s]     = lut32[src[s]];
+                    dst[s + 1] = lut32[src[s + 1]];
+                    dst[s + 2] = lut32[src[s + 2]];
+                    dst[s + 3] = lut32[src[s + 3]];
+                }
+                for (; s < w; s++) dst[s] = lut32[src[s]];
+            }
+        } else {
+            for (int t = 0; t < h; t++) {
+                uint32_t row_off = base + (uint32_t)t * row_bytes;
+                uint8_t *o = &rgba[t * w * 4];
+                for (int s = 0; s < w; s++, o += 4) {
+                    uint8_t v = tmu_phys[(row_off + (uint32_t)s) & (VSHM_TMU0_SIZE - 1)];
+                    if (fmt == 1)      { memcpy(o, ncc_lut[which][v], 4); }
+                    else if (fmt == 5) { memcpy(o, pal[v], 4); }
+                    else if (fmt == 6) { memcpy(o, pal_argb[v], 4); }
+                    else if (fmt == 2 || fmt == 3) { o[0] = o[1] = o[2] = o[3] = v; }
+                    else if (fmt == 4) { uint8_t i = (uint8_t)((v & 0xf) * 17); o[0] = o[1] = o[2] = i; o[3] = (uint8_t)((v >> 4) * 17); }
+                    else if (fmt == 0) { uint8_t r3 = (v >> 5) & 7, g3 = (v >> 2) & 7, b2 = v & 3; o[0] = (r3 << 5) | (r3 << 2) | (r3 >> 1); o[1] = (g3 << 5) | (g3 << 2) | (g3 >> 1); o[2] = (b2 << 6) | (b2 << 4) | (b2 << 2) | b2; o[3] = 255; }
+                    else               { o[0] = o[1] = o[2] = v; o[3] = 255; }
+                }
             }
         }
     } else {
         int which = (tm >> 5) & 1;
         if (fmt == 9 && ncc_dirty[which]) compute_ncc(which);
-        for (int t = 0; t < h; t++) {
-            uint32_t row_off = base + (uint32_t)t * row_bytes;
-            uint8_t *o = &rgba[t * w * 4];
-            for (int s = 0; s < w; s++, o += 4) {
-                uint32_t p = (row_off + (uint32_t)s * 2u) & (VSHM_TMU0_SIZE - 1);
-                uint16_t v = (uint16_t)(tmu_phys[p] | (tmu_phys[(p + 1) & (VSHM_TMU0_SIZE - 1)] << 8));
-                if (fmt == 10) {
-                    uint32_t r5 = (v >> 11) & 31, g6 = (v >> 5) & 63, b5 = v & 31;
-                    o[0] = (uint8_t)((r5 << 3) | (r5 >> 2));
-                    o[1] = (uint8_t)((g6 << 2) | (g6 >> 4));
-                    o[2] = (uint8_t)((b5 << 3) | (b5 >> 2));
-                    o[3] = 255;
-                } else if (fmt == 11) {
-                    uint32_t r5 = (v >> 10) & 31, g5 = (v >> 5) & 31, b5 = v & 31;
-                    o[0] = (uint8_t)((r5 << 3) | (r5 >> 2));
-                    o[1] = (uint8_t)((g5 << 3) | (g5 >> 2));
-                    o[2] = (uint8_t)((b5 << 3) | (b5 >> 2));
-                    o[3] = (v & 0x8000) ? 255 : 0;
-                } else if (fmt == 12) {
-                    o[0] = (uint8_t)(((v >> 8) & 15) * 17);
-                    o[1] = (uint8_t)(((v >> 4) & 15) * 17);
-                    o[2] = (uint8_t)((v & 15) * 17);
-                    o[3] = (uint8_t)(((v >> 12) & 15) * 17);
-                } else if (fmt == 8) {
-                    uint8_t c = (uint8_t)(v & 0xff), r3 = (c >> 5) & 7, g3 = (c >> 2) & 7, b2 = c & 3;
-                    o[0] = (r3 << 5) | (r3 << 2) | (r3 >> 1);
-                    o[1] = (g3 << 5) | (g3 << 2) | (g3 >> 1);
-                    o[2] = (b2 << 6) | (b2 << 4) | (b2 << 2) | b2;
-                    o[3] = (uint8_t)(v >> 8);
-                } else if (fmt == 9) {
-                    uint8_t idx = (uint8_t)(v & 0xff);
-                    o[0] = ncc_lut[which][idx][0]; o[1] = ncc_lut[which][idx][1]; o[2] = ncc_lut[which][idx][2];
-                    o[3] = (uint8_t)(v >> 8);
-                } else if (fmt == 13) {
-                    uint8_t i = (uint8_t)(v & 0xff);
-                    o[0] = o[1] = o[2] = i; o[3] = (uint8_t)(v >> 8);
-                } else if (fmt == 14) {
-                    uint8_t i = (uint8_t)(v & 0xff);
-                    o[0] = pal[i][0]; o[1] = pal[i][1]; o[2] = pal[i][2]; o[3] = (uint8_t)(v >> 8);
-                } else {
-                    uint32_t r5 = (v >> 11) & 31, g6 = (v >> 5) & 63, b5 = v & 31;
-                    o[0] = (uint8_t)((r5 << 3) | (r5 >> 2));
-                    o[1] = (uint8_t)((g6 << 2) | (g6 >> 4));
-                    o[2] = (uint8_t)((b5 << 3) | (b5 >> 2));
-                    o[3] = 255;
+        if (contig && fmt == 14u) {
+            uint32_t lut_rgb[256];
+            for (int i = 0; i < 256; i++) {
+                uint32_t p32;
+                memcpy(&p32, pal[i], 4);
+                lut_rgb[i] = p32 & 0x00ffffffu;
+            }
+            for (int t = 0; t < h; t++) {
+                const uint8_t *src = tmu_phys + base + (uint32_t)t * row_bytes;
+                uint32_t *dst = (uint32_t *)&rgba[t * w * 4];
+                int s = 0;
+                for (; s + 4 <= w; s += 4) {
+                    uint32_t p01, p23;
+                    memcpy(&p01, src + s * 2, 4);
+                    memcpy(&p23, src + s * 2 + 4, 4);
+                    dst[s]     = lut_rgb[p01 & 0xffu]         | ((p01 & 0xff00u) << 16);
+                    dst[s + 1] = lut_rgb[(p01 >> 16) & 0xffu] | (p01 & 0xff000000u);
+                    dst[s + 2] = lut_rgb[p23 & 0xffu]         | ((p23 & 0xff00u) << 16);
+                    dst[s + 3] = lut_rgb[(p23 >> 16) & 0xffu] | (p23 & 0xff000000u);
+                }
+                for (; s < w; s++) {
+                    uint16_t v; memcpy(&v, src + s * 2, 2);
+                    dst[s] = lut_rgb[v & 0xffu] | ((uint32_t)(v >> 8) << 24);
+                }
+            }
+        } else if (contig && fmt == 11u) {
+            for (int t = 0; t < h; t++) {
+                const uint8_t *src = tmu_phys + base + (uint32_t)t * row_bytes;
+                uint32_t *dst = (uint32_t *)&rgba[t * w * 4];
+                for (int s = 0; s < w; s++) {
+                    uint16_t v; memcpy(&v, src + s * 2, 2);
+                    uint32_t r5 = (v >> 10) & 31u, g5 = (v >> 5) & 31u, b5 = v & 31u;
+                    dst[s] = ((r5 << 3) | (r5 >> 2)) | (((g5 << 3) | (g5 >> 2)) << 8) |
+                             (((b5 << 3) | (b5 >> 2)) << 16) | ((v & 0x8000u) ? 0xff000000u : 0u);
+                }
+            }
+        } else if (contig && fmt == 12u) {
+            for (int t = 0; t < h; t++) {
+                const uint8_t *src = tmu_phys + base + (uint32_t)t * row_bytes;
+                uint32_t *dst = (uint32_t *)&rgba[t * w * 4];
+                for (int s = 0; s < w; s++) {
+                    uint16_t v; memcpy(&v, src + s * 2, 2);
+                    uint32_t r = ((v >> 8) & 15u) * 17u;
+                    uint32_t g = ((v >> 4) & 15u) * 17u;
+                    uint32_t b = (v & 15u) * 17u;
+                    uint32_t a = ((v >> 12) & 15u) * 17u;
+                    dst[s] = r | (g << 8) | (b << 16) | (a << 24);
+                }
+            }
+        } else {
+            for (int t = 0; t < h; t++) {
+                uint32_t row_off = base + (uint32_t)t * row_bytes;
+                uint8_t *o = &rgba[t * w * 4];
+                for (int s = 0; s < w; s++, o += 4) {
+                    uint32_t p = (row_off + (uint32_t)s * 2u) & (VSHM_TMU0_SIZE - 1);
+                    uint16_t v = (uint16_t)(tmu_phys[p] | (tmu_phys[(p + 1) & (VSHM_TMU0_SIZE - 1)] << 8));
+                    if (fmt == 11) {
+                        uint32_t r5 = (v >> 10) & 31, g5 = (v >> 5) & 31, b5 = v & 31;
+                        o[0] = (uint8_t)((r5 << 3) | (r5 >> 2));
+                        o[1] = (uint8_t)((g5 << 3) | (g5 >> 2));
+                        o[2] = (uint8_t)((b5 << 3) | (b5 >> 2));
+                        o[3] = (v & 0x8000) ? 255 : 0;
+                    } else if (fmt == 12) {
+                        o[0] = (uint8_t)(((v >> 8) & 15) * 17);
+                        o[1] = (uint8_t)(((v >> 4) & 15) * 17);
+                        o[2] = (uint8_t)((v & 15) * 17);
+                        o[3] = (uint8_t)(((v >> 12) & 15) * 17);
+                    } else if (fmt == 8) {
+                        uint8_t c = (uint8_t)(v & 0xff), r3 = (c >> 5) & 7, g3 = (c >> 2) & 7, b2 = c & 3;
+                        o[0] = (r3 << 5) | (r3 << 2) | (r3 >> 1);
+                        o[1] = (g3 << 5) | (g3 << 2) | (g3 >> 1);
+                        o[2] = (b2 << 6) | (b2 << 4) | (b2 << 2) | b2;
+                        o[3] = (uint8_t)(v >> 8);
+                    } else if (fmt == 9) {
+                        uint8_t idx = (uint8_t)(v & 0xff);
+                        o[0] = ncc_lut[which][idx][0]; o[1] = ncc_lut[which][idx][1]; o[2] = ncc_lut[which][idx][2];
+                        o[3] = (uint8_t)(v >> 8);
+                    } else if (fmt == 13) {
+                        uint8_t i = (uint8_t)(v & 0xff);
+                        o[0] = o[1] = o[2] = i; o[3] = (uint8_t)(v >> 8);
+                    } else if (fmt == 14) {
+                        uint8_t i = (uint8_t)(v & 0xff);
+                        o[0] = pal[i][0]; o[1] = pal[i][1]; o[2] = pal[i][2]; o[3] = (uint8_t)(v >> 8);
+                    } else {
+                        uint32_t r5 = (v >> 11) & 31, g6 = (v >> 5) & 63, b5 = v & 31;
+                        o[0] = (uint8_t)((r5 << 3) | (r5 >> 2));
+                        o[1] = (uint8_t)((g6 << 2) | (g6 >> 4));
+                        o[2] = (uint8_t)((b5 << 3) | (b5 >> 2));
+                        o[3] = 255;
+                    }
                 }
             }
         }
     }
-    if (ent && reuse_subimage && ent->alloc_w == w && ent->alloc_h == h) {
+    if (ent && reuse_subimage && ent->alloc_w == w && ent->alloc_h == h && ent->alloc_glfmt == GL_RGBA) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        tex_subimage_reuses++;
     } else {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-        if (ent) { ent->alloc_w = w; ent->alloc_h = h; }
+        if (ent) { ent->alloc_w = w; ent->alloc_h = h; ent->alloc_glfmt = GL_RGBA; }
     }
     tex_w = L->swider ? 256 : (256 >> L->aspect);
     tex_h = L->swider ? (256 >> L->aspect) : 256;
@@ -990,7 +1491,9 @@ static void apply_triangle_state(void) {
     uint32_t fog = fbi[SST_fogMode >> 2], tm = tmu[SST_textureMode >> 2];
     uint32_t za = fbi[SST_zaColor >> 2];
     uint32_t clr = fbi[SST_clipLeftRight >> 2], cy = fbi[SST_clipLowYHighY >> 2];
-    if (!gl_state_valid || ((fbz ^ gl_last_fbz) & (1u | (1u << 17))) || clr != gl_last_clr || cy != gl_last_cy) {
+    uint32_t clip_bits = (fbz & 1u) ? (fbz & (1u | (1u << 17))) : 0u;
+    uint32_t last_clip_bits = (gl_last_fbz & 1u) ? (gl_last_fbz & (1u | (1u << 17))) : 0u;
+    if (!gl_state_valid || clip_bits != last_clip_bits || ((fbz & 1u) && (clr != gl_last_clr || cy != gl_last_cy))) {
         apply_clip();
         gl_last_clr = clr;
         gl_last_cy = cy;
@@ -1009,16 +1512,19 @@ static void apply_triangle_state(void) {
         GLboolean rgbw = ((fbz >> 9) & 1) ? GL_TRUE : GL_FALSE;
         GLboolean aw = ((fbz >> 18) & 1) ? GL_TRUE : GL_FALSE;
         glColorMask(rgbw, rgbw, rgbw, aw);
-        gl_last_fbz = fbz;
         gl_last_za = za;
     }
-    if (!gl_state_valid || ((am ^ gl_last_am) & 0x00ffff10u)) {
-        if (am & 0x10) {
+    gl_last_fbz = fbz;
+    uint32_t blend_eff = (am & 0x10u) ? (am & 0x00ffff10u) : 0u;
+    uint32_t last_blend_eff = (gl_last_am & 0x10u) ? (gl_last_am & 0x00ffff10u) : 0u;
+    if (!gl_state_valid || blend_eff != last_blend_eff) {
+        if (am & 0x10u) {
             glEnable(GL_BLEND);
             glBlendFuncSeparate(blend_src(am >> 8), blend_dst(am >> 12), blend_src(am >> 16), blend_dst(am >> 20));
         } else glDisable(GL_BLEND);
         gl_last_am = am;
     }
+    if (!gl_state_valid) vbo_attribs_bound = 0;
     gl_state_valid = 1;
     int texen = (cp >> 27) & 1;
     if (texen) {
@@ -1029,13 +1535,42 @@ static void apply_triangle_state(void) {
     if (opt_spec) {
         prog_info *pi = get_program();
         if (cur_pi != pi) { glUseProgram(pi->prog); cur_pi = pi; }
-        if (texen) glUniform2f(pi->texsize, (float)tex_w, (float)tex_h);
-        set_sendcfg(pi->sendcfg);
-        col4(fbi[SST_color0 >> 2], c); glUniform4fv(pi->color0, 1, c);
-        col4(fbi[SST_color1 >> 2], c); glUniform4fv(pi->color1, 1, c);
-        col4(fbi[SST_chromaKey >> 2], c); glUniform3f(pi->chromakey, c[0], c[1], c[2]);
-        col4(fbi[SST_fogColor >> 2], c); glUniform3f(pi->fogcolor, c[0], c[1], c[2]);
-        glUniform1f(pi->alpharef, (float)(am >> 24));
+        int uv = pi->u_valid;
+        if (texen && pi->texsize >= 0 && (!uv || pi->u_tw != tex_w || pi->u_th != tex_h)) {
+            glUniform2f(pi->texsize, (float)tex_w, (float)tex_h);
+            pi->u_tw = tex_w; pi->u_th = tex_h;
+        }
+        uint32_t sc = (tmu[SST_trexInit1 >> 2] >> 18) & 1u;
+        if (pi->sendcfg >= 0 && (!uv || pi->u_sc != sc)) {
+            set_sendcfg(pi->sendcfg);
+            pi->u_sc = sc;
+        }
+        uint32_t c0 = fbi[SST_color0 >> 2];
+        if (pi->color0 >= 0 && (!uv || pi->u_c0 != c0)) {
+            col4(c0, c); glUniform4fv(pi->color0, 1, c);
+            pi->u_c0 = c0;
+        }
+        uint32_t c1 = fbi[SST_color1 >> 2];
+        if (pi->color1 >= 0 && (!uv || pi->u_c1 != c1)) {
+            col4(c1, c); glUniform4fv(pi->color1, 1, c);
+            pi->u_c1 = c1;
+        }
+        uint32_t ck = fbi[SST_chromaKey >> 2];
+        if (pi->chromakey >= 0 && (!uv || pi->u_ck != ck)) {
+            col4(ck, c); glUniform3f(pi->chromakey, c[0], c[1], c[2]);
+            pi->u_ck = ck;
+        }
+        uint32_t fg = fbi[SST_fogColor >> 2];
+        if (pi->fogcolor >= 0 && (!uv || pi->u_fg != fg)) {
+            col4(fg, c); glUniform3f(pi->fogcolor, c[0], c[1], c[2]);
+            pi->u_fg = fg;
+        }
+        uint32_t ar = am >> 24;
+        if (pi->alpharef >= 0 && (!uv || pi->u_ar != ar)) {
+            glUniform1f(pi->alpharef, (float)ar);
+            pi->u_ar = ar;
+        }
+        pi->u_valid = 1;
         return;
     }
     /* Phase 5G: lfb_composite() leaves lfb_prog bound; the uber-shader path must rebind prog even if no specialized program was ever used */
@@ -1064,15 +1599,12 @@ static void apply_triangle_state(void) {
 }
 
 static inline float read_fbi_param(uint32_t byteoff, int bits, float inv_scale) {
-    uint32_t r = byteoff >> 2;
-    if (fbi_is_flt[r]) return (float)fbi_flt[r];
-    if (bits == 32) return (float)(int32_t)fbi[r] * inv_scale;
-    return (float)sext(fbi[r], bits) * inv_scale;
+    (void)bits; (void)inv_scale;
+    return fbi_flt[byteoff >> 2];
 }
 static inline float read_tmu_param(uint32_t byteoff, float inv_scale) {
-    uint32_t r = byteoff >> 2;
-    if (tmu_is_flt[r]) return (float)tmu_flt[r];
-    return (float)(int32_t)tmu[r] * inv_scale;
+    (void)inv_scale;
+    return tmu_flt[byteoff >> 2];
 }
 
 typedef struct {
@@ -1081,97 +1613,115 @@ typedef struct {
     float z, fbi_w, tmu_w, s, t;
 } tri_vtx_t;
 
-static float *alloc_gl_tri(void) {
-    if (opt_batch) {
-        if (batch_tris == BATCH_MAX_TRIS) { apply_triangle_state(); flush_batch(); }
+static inline float *alloc_gl_tri(void) {
+    if (__builtin_expect(opt_batch, 1)) {
+        if (__builtin_expect(batch_tris == BATCH_MAX_TRIS, 0)) flush_pending();
         if (batch_tris == 0) batch_state_pending = 1;
         return &batch[batch_tris * 3 * VF];
     }
     return NULL;
 }
 
-static void finish_gl_tri(const float v[3 * VF]) {
-    if (opt_batch) {
+static __attribute__((noinline)) void draw_single_tri_unbatched(const float v[3 * VF]) {
+    apply_triangle_state();
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, 3 * VF * sizeof(float), v, GL_STREAM_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, VF * 4, (void *)0);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, VF * 4, (void *)(4 * 4));
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, VF * 4, (void *)(8 * 4));
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, VF * 4, (void *)(10 * 4));
+    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, VF * 4, (void *)(12 * 4));
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    n_draws++;
+}
+
+static inline void finish_gl_tri(const float v[3 * VF]) {
+    if (__builtin_expect(opt_batch, 1)) {
         batch_tris++;
     } else {
-        apply_triangle_state();
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, 3 * VF * sizeof(float), v, GL_STREAM_DRAW);
-        glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, VF * 4, (void *)0);
-        glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, VF * 4, (void *)(4 * 4));
-        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, VF * 4, (void *)(8 * 4));
-        glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, VF * 4, (void *)(10 * 4));
-        glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, VF * 4, (void *)(12 * 4));
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        n_draws++;
+        draw_single_tri_unbatched(v);
     }
 }
 
-/* vertex attribute layout: pos4 col4 st2 zw2 fog1 = 13 floats */
-static void draw_triangle(int flt) {
-    (void)flt;
-    if (lfb_dirty) lfb_composite();
-    uint32_t cp = fbi[SST_fbzColorPath >> 2];
-    uint32_t fbz_tri = fbi[SST_fbzMode >> 2];
-    uint32_t tm = tmu[SST_textureMode >> 2];
-    uint32_t fm = fbi[SST_fogMode >> 2];
-    int texen = (cp >> 27) & 1;
-    int persp = texen && (tm & 1);
-    int wbuf = (fbz_tri >> 3) & 1;
-    int ob = origin_bottom();
-    const float inv_w2 = 2.0f / (float)W;
-    const float inv_h2 = 2.0f / (float)H;
+static inline __attribute__((always_inline)) void emit_gl_vtx(float *o,
+                               float x, float y, float r, float g, float b, float a,
+                               float z, float fbi_w, float tmu_w, float s, float t,
+                               float max_oow, float inv_w2, float inv_h2, float fh,
+                               int ob, int wbuf, int persp, int fog_en, int zalpha,
+                               int need_rgb, int need_a) {
     const float inv_255 = 1.0f / 255.0f;
     const float inv_65535 = 1.0f / 65535.0f;
-    const int fog_en = (fm & 1);
-    const int zalpha = (fm >> 3) & 3;
-
-    float vx[3], vy[3];
-    for (int i = 0; i < 3; i++) {
-        vx[i] = read_fbi_param(SST_vertexAx + 8u * (uint32_t)i, 16, 1.0f / 16.0f);
-        vy[i] = read_fbi_param(SST_vertexAy + 8u * (uint32_t)i, 16, 1.0f / 16.0f);
+    float yy = ob ? y : (fh - y);
+    float ndc_x = x * inv_w2 - 1.0f;
+    float ndc_y = yy * inv_h2 - 1.0f;
+    float z_norm, ndc_z;
+    if (wbuf) {
+        float w_clamped = fbi_w;
+        if (w_clamped < 0.0f) w_clamped = 0.0f;
+        if (w_clamped > 2.0f) w_clamped = 2.0f;
+        z_norm = 1.0f - 0.5f * w_clamped;
+        ndc_z = z_norm * 2.0f - 1.0f;
+    } else {
+        float zc = z;
+        if (zc < 0.0f) zc = 0.0f;
+        if (zc > 65535.0f) zc = 65535.0f;
+        z_norm = zc * inv_65535;
+        ndc_z = z_norm * 2.0f - 1.0f;
     }
-    float ax = vx[0], ay = vy[0];
+    if (persp) {
+        float inv_tmu_w = 1.0f / tmu_w;
+        float w_clip = max_oow * inv_tmu_w;
+        if (w_clip < 1.0f) w_clip = 1.0f;
+        if (w_clip > 65536.0f) w_clip = 65536.0f;
+        o[0] = ndc_x * w_clip;
+        o[1] = ndc_y * w_clip;
+        o[2] = ndc_z * w_clip;
+        o[3] = w_clip;
+        o[8] = s * inv_tmu_w;
+        o[9] = t * inv_tmu_w;
+    } else {
+        o[0] = ndc_x;
+        o[1] = ndc_y;
+        o[2] = ndc_z;
+        o[3] = 1.0f;
+        o[8] = s;
+        o[9] = t;
+    }
+    if (need_rgb) {
+        o[4] = r * inv_255;
+        o[5] = g * inv_255;
+        o[6] = b * inv_255;
+    } else {
+        o[4] = 0.0f; o[5] = 0.0f; o[6] = 0.0f;
+    }
+    float fa = need_a ? (a * inv_255) : 0.0f;
+    o[7] = fa;
+    o[10] = z_norm;
+    o[11] = fbi_w;
+    if (fog_en) {
+        if (zalpha == 0) {
+            int32_t wreg = fast_lrintf_i32(fbi_w * 1073741824.0f);
+            o[12] = fog_table_factor(wreg);
+        } else if (zalpha == 2) {
+            o[12] = z_norm;
+        } else {
+            o[12] = fa;
+        }
+    } else {
+        o[12] = fa;
+    }
+}
 
-    float sR = read_fbi_param(SST_startR, 24, 1.0f / 4096.0f);
-    float sG = read_fbi_param(SST_startG, 24, 1.0f / 4096.0f);
-    float sB = read_fbi_param(SST_startB, 24, 1.0f / 4096.0f);
-    float sA = read_fbi_param(SST_startA, 24, 1.0f / 4096.0f);
-    float dRdx = read_fbi_param(SST_dRdX, 24, 1.0f / 4096.0f), dRdy = read_fbi_param(SST_dRdY, 24, 1.0f / 4096.0f);
-    float dGdx = read_fbi_param(SST_dRdX + 4, 24, 1.0f / 4096.0f), dGdy = read_fbi_param(SST_dRdY + 4, 24, 1.0f / 4096.0f);
-    float dBdx = read_fbi_param(SST_dRdX + 8, 24, 1.0f / 4096.0f), dBdy = read_fbi_param(SST_dRdY + 8, 24, 1.0f / 4096.0f);
-    float dAdx = read_fbi_param(SST_dRdX + 16, 24, 1.0f / 4096.0f), dAdy = read_fbi_param(SST_dRdY + 16, 24, 1.0f / 4096.0f);
-    float sZ = read_fbi_param(SST_startZ, 32, 1.0f / 4096.0f);
-    float dZdx = read_fbi_param(SST_dZdX, 32, 1.0f / 4096.0f), dZdy = read_fbi_param(SST_dZdY, 32, 1.0f / 4096.0f);
-    float fbi_sW = read_fbi_param(SST_startW, 32, 1.0f / 1073741824.0f);
-    float fbi_dWdx = read_fbi_param(SST_dWdX, 32, 1.0f / 1073741824.0f), fbi_dWdy = read_fbi_param(SST_dWdY, 32, 1.0f / 1073741824.0f);
-    float tmu_sW = read_tmu_param(SST_startW, 1.0f / 1073741824.0f);
-    float tmu_dWdx = read_tmu_param(SST_dWdX, 1.0f / 1073741824.0f), tmu_dWdy = read_tmu_param(SST_dWdY, 1.0f / 1073741824.0f);
-    float sS = read_tmu_param(SST_startS, 1.0f / 262144.0f), sT = read_tmu_param(SST_startT, 1.0f / 262144.0f);
-    float dSdx = read_tmu_param(SST_dSdX, 1.0f / 262144.0f), dSdy = read_tmu_param(SST_dSdY, 1.0f / 262144.0f);
-    float dTdx = read_tmu_param(SST_dTdX, 1.0f / 262144.0f), dTdy = read_tmu_param(SST_dTdY, 1.0f / 262144.0f);
-
+static __attribute__((noinline)) void draw_triangle_slow(
+    const tri_vtx_t in_poly[3],
+    int ob, int wbuf, int persp, int fog_en, int zalpha, int need_rgb, int need_a,
+    float inv_w2, float inv_h2, float fh) {
     tri_vtx_t poly[6];
     int n_poly = 3;
-    poly[0] = (tri_vtx_t){ ax, ay, sR, sG, sB, sA, sZ, fbi_sW, tmu_sW, sS, sT };
-    for (int i = 1; i < 3; i++) {
-        float dx = vx[i] - ax, dy = vy[i] - ay;
-        poly[i].x = vx[i]; poly[i].y = vy[i];
-        poly[i].r = sR + dRdx * dx + dRdy * dy;
-        poly[i].g = sG + dGdx * dx + dGdy * dy;
-        poly[i].b = sB + dBdx * dx + dBdy * dy;
-        poly[i].a = sA + dAdx * dx + dAdy * dy;
-        poly[i].z = sZ + dZdx * dx + dZdy * dy;
-        poly[i].fbi_w = fbi_sW + fbi_dWdx * dx + fbi_dWdy * dy;
-        poly[i].tmu_w = tmu_sW + tmu_dWdx * dx + tmu_dWdy * dy;
-        poly[i].s = sS + dSdx * dx + dSdy * dy;
-        poly[i].t = sT + dTdx * dx + dTdy * dy;
-    }
-
+    poly[0] = in_poly[0]; poly[1] = in_poly[1]; poly[2] = in_poly[2];
     if (persp) {
         const float wmin = 1e-6f;
-        int need_clip = (poly[0].tmu_w < wmin) || (poly[1].tmu_w < wmin) || (poly[2].tmu_w < wmin);
-        if (need_clip) {
+        if ((poly[0].tmu_w < wmin) || (poly[1].tmu_w < wmin) || (poly[2].tmu_w < wmin)) {
             tri_vtx_t out[6];
             int n_out = 0;
             for (int i = 0; i < n_poly; i++) {
@@ -1202,14 +1752,12 @@ static void draw_triangle(int flt) {
             n_poly = n_out;
         }
     }
-
     float max_oow = 1.0f;
     if (persp) {
         max_oow = poly[0].tmu_w;
         for (int i = 1; i < n_poly; i++) if (poly[i].tmu_w > max_oow) max_oow = poly[i].tmu_w;
         if (max_oow < 1e-6f) max_oow = 1e-6f;
     }
-
     for (int t = 1; t < n_poly - 1; t++) {
         const tri_vtx_t *tv[3] = { &poly[0], &poly[t], &poly[t + 1] };
         float v_stack[3 * VF];
@@ -1217,63 +1765,126 @@ static void draw_triangle(int flt) {
         if (!dst_v) dst_v = v_stack;
         for (int i = 0; i < 3; i++) {
             const tri_vtx_t *p = tv[i];
-            float *o = &dst_v[i * VF];
-            float yy = ob ? p->y : ((float)H - p->y);
-            float ndc_x = p->x * inv_w2 - 1.0f;
-            float ndc_y = yy * inv_h2 - 1.0f;
-            float ndc_z;
-            float z_norm;
-            if (wbuf) {
-                float w_clamped = p->fbi_w;
-                if (w_clamped < 0.0f) w_clamped = 0.0f;
-                if (w_clamped > 2.0f) w_clamped = 2.0f;
-                z_norm = 1.0f - 0.5f * w_clamped;
-                ndc_z = z_norm * 2.0f - 1.0f;
-            } else {
-                float z = p->z;
-                if (z < 0.0f) z = 0.0f;
-                if (z > 65535.0f) z = 65535.0f;
-                z_norm = z * inv_65535;
-                ndc_z = z_norm * 2.0f - 1.0f;
-            }
-            float inv_tmu_w = 1.0f;
-            float w_clip = 1.0f;
-            if (persp) {
-                inv_tmu_w = 1.0f / p->tmu_w;
-                w_clip = max_oow * inv_tmu_w;
-                if (w_clip < 1.0f) w_clip = 1.0f;
-                if (w_clip > 65536.0f) w_clip = 65536.0f;
-            }
-            o[0] = ndc_x * w_clip;
-            o[1] = ndc_y * w_clip;
-            o[2] = ndc_z * w_clip;
-            o[3] = w_clip;
-            o[4] = p->r * inv_255;
-            o[5] = p->g * inv_255;
-            o[6] = p->b * inv_255;
-            o[7] = p->a * inv_255;
-            if (persp) {
-                o[8] = p->s * inv_tmu_w;
-                o[9] = p->t * inv_tmu_w;
-            } else {
-                o[8] = p->s;
-                o[9] = p->t;
-            }
-            o[10] = z_norm;
-            o[11] = p->fbi_w;
-            if (fog_en && zalpha == 0) {
-                int32_t wreg = (int32_t)lrintf(p->fbi_w * 1073741824.0f);
-                o[12] = fog_table_factor(wreg);
-            } else if (fog_en && zalpha == 2) {
-                o[12] = z_norm;
-            } else {
-                o[12] = o[7];
-            }
+            emit_gl_vtx(&dst_v[i * VF], p->x, p->y, p->r, p->g, p->b, p->a,
+                        p->z, p->fbi_w, p->tmu_w, p->s, p->t,
+                        max_oow, inv_w2, inv_h2, fh, ob, wbuf, persp, fog_en, zalpha, need_rgb, need_a);
         }
         finish_gl_tri(dst_v);
     }
     n_tri++;
-    if (verbose) printf("tri%s A(%.2f,%.2f) B(%.2f,%.2f) C(%.2f,%.2f)\n", flt ? "F" : "", vx[0]/16.0, vy[0]/16.0, vx[1]/16.0, vy[1]/16.0, vx[2]/16.0, vy[2]/16.0);
+}
+
+/* vertex attribute layout: pos4 col4 st2 zw2 fog1 = 13 floats */
+static void draw_triangle(int flt) {
+    (void)flt;
+    if (__builtin_expect(lfb_dirty, 0)) lfb_composite();
+    uint32_t cp = fbi[SST_fbzColorPath >> 2];
+    uint32_t fbz_tri = fbi[SST_fbzMode >> 2];
+    uint32_t tm = tmu[SST_textureMode >> 2];
+    uint32_t fm = fbi[SST_fogMode >> 2];
+    int texen = (cp >> 27) & 1;
+    int persp = texen && (tm & 1);
+    int wbuf = (fbz_tri >> 3) & 1;
+    int ob = (fbz_tri >> 17) & 1;
+    int cpa_loc = (cp >> 5) & 3;
+    const float inv_w2 = cached_inv_w2;
+    const float inv_h2 = cached_inv_h2;
+    const float fh = (float)H;
+    const int fog_en = (fm & 1);
+    const int zalpha = (fm >> 3) & 3;
+    const int need_z = !wbuf || cpa_loc == 2 || (fog_en && zalpha == 2);
+    const int need_fbi_w = wbuf || cpa_loc == 3 || (fog_en && zalpha == 0);
+    const int need_rgb = ((cp & 3u) == 0u) || (((cp >> 4) & 1u) == 0u) || (((cp >> 7) & 1u) != 0u);
+    const int need_a = (((cp >> 2) & 3u) == 0u) || (cpa_loc == 0) || (fog_en && zalpha != 0 && zalpha != 2);
+
+    float ax  = fbi_flt[SST_vertexAx >> 2];
+    float ay  = fbi_flt[SST_vertexAy >> 2];
+    float vx1 = fbi_flt[SST_vertexBx >> 2];
+    float vy1 = fbi_flt[SST_vertexBy >> 2];
+    float vx2 = fbi_flt[SST_vertexCx >> 2];
+    float vy2 = fbi_flt[SST_vertexCy >> 2];
+    float dx1 = vx1 - ax, dy1 = vy1 - ay;
+    float dx2 = vx2 - ax, dy2 = vy2 - ay;
+
+    float r0 = 0.0f, g0 = 0.0f, b0 = 0.0f, a0 = 0.0f;
+    float r1 = 0.0f, g1 = 0.0f, b1 = 0.0f, a1 = 0.0f;
+    float r2 = 0.0f, g2 = 0.0f, b2 = 0.0f, a2 = 0.0f;
+    if (need_rgb) {
+        r0 = fbi_flt[SST_startR >> 2];
+        g0 = fbi_flt[SST_startG >> 2];
+        b0 = fbi_flt[SST_startB >> 2];
+        float dRdx = fbi_flt[SST_dRdX >> 2],       dRdy = fbi_flt[SST_dRdY >> 2];
+        float dGdx = fbi_flt[(SST_dRdX + 4) >> 2], dGdy = fbi_flt[(SST_dRdY + 4) >> 2];
+        float dBdx = fbi_flt[(SST_dRdX + 8) >> 2], dBdy = fbi_flt[(SST_dRdY + 8) >> 2];
+        r1 = r0 + dRdx * dx1 + dRdy * dy1; r2 = r0 + dRdx * dx2 + dRdy * dy2;
+        g1 = g0 + dGdx * dx1 + dGdy * dy1; g2 = g0 + dGdx * dx2 + dGdy * dy2;
+        b1 = b0 + dBdx * dx1 + dBdy * dy1; b2 = b0 + dBdx * dx2 + dBdy * dy2;
+    }
+    if (need_a) {
+        a0 = fbi_flt[SST_startA >> 2];
+        float dAdx = fbi_flt[(SST_dRdX + 16) >> 2], dAdy = fbi_flt[(SST_dRdY + 16) >> 2];
+        a1 = a0 + dAdx * dx1 + dAdy * dy1;
+        a2 = a0 + dAdx * dx2 + dAdy * dy2;
+    }
+    float z0 = 0.0f, z1 = 0.0f, z2 = 0.0f;
+    if (need_z) {
+        z0 = fbi_flt[SST_startZ >> 2];
+        float dZdx = fbi_flt[SST_dZdX >> 2], dZdy = fbi_flt[SST_dZdY >> 2];
+        z1 = z0 + dZdx * dx1 + dZdy * dy1;
+        z2 = z0 + dZdx * dx2 + dZdy * dy2;
+    }
+    float fw0 = 0.0f, fw1 = 0.0f, fw2 = 0.0f;
+    if (need_fbi_w) {
+        fw0 = fbi_flt[SST_startW >> 2];
+        float dWdx = fbi_flt[SST_dWdX >> 2], dWdy = fbi_flt[SST_dWdY >> 2];
+        fw1 = fw0 + dWdx * dx1 + dWdy * dy1;
+        fw2 = fw0 + dWdx * dx2 + dWdy * dy2;
+    }
+    float s0 = 0.0f, t0 = 0.0f, s1 = 0.0f, t1 = 0.0f, s2 = 0.0f, t2 = 0.0f;
+    float tw0 = 1.0f, tw1 = 1.0f, tw2 = 1.0f;
+    if (texen) {
+        s0 = tmu_flt[SST_startS >> 2];
+        t0 = tmu_flt[SST_startT >> 2];
+        float dSdx = tmu_flt[SST_dSdX >> 2], dSdy = tmu_flt[SST_dSdY >> 2];
+        float dTdx = tmu_flt[SST_dTdX >> 2], dTdy = tmu_flt[SST_dTdY >> 2];
+        s1 = s0 + dSdx * dx1 + dSdy * dy1; s2 = s0 + dSdx * dx2 + dSdy * dy2;
+        t1 = t0 + dTdx * dx1 + dTdy * dy1; t2 = t0 + dTdx * dx2 + dTdy * dy2;
+        if (persp) {
+            tw0 = tmu_flt[SST_startW >> 2];
+            float tdWdx = tmu_flt[SST_dWdX >> 2], tdWdy = tmu_flt[SST_dWdY >> 2];
+            tw1 = tw0 + tdWdx * dx1 + tdWdy * dy1;
+            tw2 = tw0 + tdWdx * dx2 + tdWdy * dy2;
+        }
+    }
+
+    const float wmin = 1e-6f;
+    int need_clip = persp && ((tw0 < wmin) || (tw1 < wmin) || (tw2 < wmin));
+    if (__builtin_expect(!need_clip && opt_batch, 1)) {
+        float max_oow = 1.0f;
+        if (persp) {
+            max_oow = tw0;
+            if (tw1 > max_oow) max_oow = tw1;
+            if (tw2 > max_oow) max_oow = tw2;
+        }
+        float *dst_v = alloc_gl_tri();
+        emit_gl_vtx(&dst_v[0],      ax,  ay,  r0, g0, b0, a0, z0, fw0, tw0, s0, t0,
+                    max_oow, inv_w2, inv_h2, fh, ob, wbuf, persp, fog_en, zalpha, need_rgb, need_a);
+        emit_gl_vtx(&dst_v[VF],     vx1, vy1, r1, g1, b1, a1, z1, fw1, tw1, s1, t1,
+                    max_oow, inv_w2, inv_h2, fh, ob, wbuf, persp, fog_en, zalpha, need_rgb, need_a);
+        emit_gl_vtx(&dst_v[2 * VF], vx2, vy2, r2, g2, b2, a2, z2, fw2, tw2, s2, t2,
+                    max_oow, inv_w2, inv_h2, fh, ob, wbuf, persp, fog_en, zalpha, need_rgb, need_a);
+        batch_tris++;
+        n_tri++;
+    } else {
+        tri_vtx_t poly[3] = {
+            { ax,  ay,  r0, g0, b0, a0, z0, fw0, tw0, s0, t0 },
+            { vx1, vy1, r1, g1, b1, a1, z1, fw1, tw1, s1, t1 },
+            { vx2, vy2, r2, g2, b2, a2, z2, fw2, tw2, s2, t2 }
+        };
+        draw_triangle_slow(poly, ob, wbuf, persp, fog_en, zalpha, need_rgb, need_a, inv_w2, inv_h2, fh);
+    }
+    if (__builtin_expect(verbose, 0))
+        printf("tri%s A(%.2f,%.2f) B(%.2f,%.2f) C(%.2f,%.2f)\n", flt ? "F" : "", ax/16.0, ay/16.0, vx1/16.0, vy1/16.0, vx2/16.0, vy2/16.0);
 }
 
 static void lfb_sync_mark(int x0, int y0, int x1, int y1);
@@ -1353,7 +1964,7 @@ static void dev_zero32(void *dst, size_t n) {
     volatile uint32_t *d = (volatile uint32_t *)dst;
     for (size_t i = 0; i < n / 4; i++) d[i] = 0;
 }
-static void dev_copy_from(void *dst, const volatile void *src, size_t n) {
+static __attribute__((unused)) void dev_copy_from(void *dst, const volatile void *src, size_t n) {
     uint8_t *d = dst; const volatile uint8_t *s = src;
     uintptr_t a = (uintptr_t)s;
     while (n && (a & 3)) { *d++ = *s++; a++; n--; }
@@ -1367,10 +1978,10 @@ static void dev_copy_to(volatile void *dst, const void *src, size_t n) {
     while (n >= 4) { uint32_t w; memcpy(&w, s, 4); *(volatile uint32_t *)d = w; d += 4; s += 4; n -= 4; }
     while (n) { *d++ = *s++; n--; }
 }
-static uint32_t dev_rd32(const volatile void *src) {
+static __attribute__((unused)) uint32_t dev_rd32(const volatile void *src) {
     uintptr_t a = (uintptr_t)src;
     if ((a & 3) == 0) return *(const volatile uint32_t *)src;
-    const volatile uint8_t *s = src; uint32_t base = *(const volatile uint32_t *)(a & ~(uintptr_t)3);
+    uint32_t base = *(const volatile uint32_t *)(a & ~(uintptr_t)3);
     uint32_t next = *(const volatile uint32_t *)((a & ~(uintptr_t)3) + 4);
     unsigned sh = (a & 3) * 8;
     return (base >> sh) | (next << (32 - sh));
@@ -1520,9 +2131,12 @@ static void lfb_sync_mark_triangle(int flt) {
 }
 
 static uint16_t voodoo_rgb565(int r, int g, int b, int x, int y, uint32_t fbz) {
-    if (r < 0) r = 0; if (r > 255) r = 255;
-    if (g < 0) g = 0; if (g > 255) g = 255;
-    if (b < 0) b = 0; if (b > 255) b = 255;
+    if (r < 0) r = 0;
+    if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    if (g > 255) g = 255;
+    if (b < 0) b = 0;
+    if (b > 255) b = 255;
     int r5, g6, b5;
     if (fbz & 0x100) { /* SST_ENDITHER */
         int d = (fbz & 0x800) ? vd_dither2[(y & 3) * 4 + (x & 3)] : vd_dither4[(y & 3) * 4 + (x & 3)];
@@ -1574,6 +2188,8 @@ static void lfb_sync_to_shadow(void) {
     }
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glViewport(0, 0, W, H);
+    cached_inv_w2 = 2.0f / (float)W;
+    cached_inv_h2 = 2.0f / (float)H;
     flush_pending();
     /* CPU LFB writes not yet composited into GL must land first so they are not lost */
     if (lfb_dirty) lfb_composite();
@@ -1721,25 +2337,53 @@ static int vp_reg(uint32_t byteoff, uint32_t val) {
 
 #include "mgl_backend.inc"
 
-static void reg_write(uint32_t off, uint32_t val) {
-    uint32_t reg = (off >> 2) & 0xff;
-    uint32_t chips = (off >> 10) & 0xf;
-    if (chips == 0) chips = 0xf;
-    if ((off & 0x200000u) && (fbi[SST_fbiInit3 >> 2] & 1u)) {
-        /* SST-1 Alternate Register Map (fbiInit3[0] = SST_ALT_REGMAPPING, BAR0 + 0x200000):
-         * Glide 2.x interleaves (start, dX, dY) triplets per parameter (R,G,B,Z,A,S,T,W)
-         * for both integer (0x020..0x07c, reg 0x08..0x1f) and float (0x0a0..0x0fc, reg 0x28..0x3f).
-         * Standard SST-1 layout groups by derivative: 8 starts, 8 dX, 8 dY. */
-        if (reg >= 0x08u && reg <= 0x1fu) {
-            uint32_t k = reg - 0x08u;
-            reg = 0x08u + (k % 3u) * 8u + (k / 3u);
-            n_alt_remap++;
-        } else if (reg >= 0x28u && reg <= 0x3fu) {
-            uint32_t k = reg - 0x28u;
-            reg = 0x28u + (k % 3u) * 8u + (k / 3u);
-            n_alt_remap++;
+static const uint8_t sst_alt_lut[64] = {
+    0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,
+    0x08,0x10,0x18, 0x09,0x11,0x19, 0x0a,0x12,0x1a, 0x0b,0x13,0x1b,
+    0x0c,0x14,0x1c, 0x0d,0x15,0x1d, 0x0e,0x16,0x1e, 0x0f,0x17,0x1f,
+    0x20,0x21,0x22,0x23,0x24,0x25,0x26,0x27,
+    0x28,0x30,0x38, 0x29,0x31,0x39, 0x2a,0x32,0x3a, 0x2b,0x33,0x3b,
+    0x2c,0x34,0x3c, 0x2d,0x35,0x3d, 0x2e,0x36,0x3e, 0x2f,0x37,0x3f
+};
+/* bit0=vtx(0x02..0x07), bit1=tmu(0x0d..0x0f,0x15..0x17,0x1d..0x1f), bit2=fbi(all non-tmu + W) */
+static const uint8_t sst_flt_flags[32] = {
+    0,0, 5,5,5,5,5,5, 4,4,4,4,4, 2,2,6, 4,4,4,4,4, 2,2,6, 4,4,4,4,4, 2,2,6
+};
+
+static inline uint32_t eff_alpha_mode(uint32_t am) {
+    uint32_t e = am & 0x10u; /* blend enable */
+    if (am & 0x10u) e |= (am & 0x00ffff00u);
+    if (am & 0x01u) {
+        uint32_t fn = (am >> 1) & 7u;
+        if (fn != 7u) { /* GR_CMP_ALWAYS is a no-op just like atest disabled */
+            e |= 0x01u | (fn << 1);
+            if (fn != 0u) e |= (am & 0xff000000u);
         }
     }
+    return e;
+}
+static inline uint32_t eff_fbz_mode_gl(uint32_t fbz) {
+    uint32_t e = fbz & 0x00050613u; /* bits 0(clip),1(chroma),4(depth),9(rgbw),10(zw),16(bias),18(aw) */
+    if (fbz & 0x01u) e |= (fbz & (1u << 17)); /* origin_bottom affects scissor */
+    if (fbz & 0x10u) e |= (fbz & 0x000000e0u); /* depthFunc bits 7:5 */
+    return e;
+}
+static inline uint32_t eff_fog_mode_gl(uint32_t fm) {
+    if (!(fm & 1u)) return 0u;
+    if (fm & 0x20u) return 0x21u; /* fogconst ignores fogadd/fogmult */
+    return fm & 0x07u;
+}
+static inline uint32_t eff_tex_mode_gl(uint32_t tm) {
+    uint32_t fmt = (tm >> 8) & 0xfu;
+    uint32_t e = tm & 0x3fffffc6u; /* filter(2:1), wrap(7:6), fmt(11:8), TMU combiners(29:12) */
+    if (fmt == 1u || fmt == 9u) e |= (tm & 0x20u); /* nccTableSelect only used by NCC */
+    return e;
+}
+static inline uint32_t eff_tlod_gl(uint32_t tl) {
+    return (uint32_t)sst_active_lod(tl) | ((tl & 0x017c0000u) >> 14);
+}
+
+static __attribute__((noinline)) void reg_write_slow(uint32_t reg, uint32_t chips, uint32_t val) {
     uint32_t byteoff = reg << 2;
     if (vp_reg(byteoff, val)) return;
     if (mgl_reg(byteoff, val)) return;
@@ -1750,18 +2394,77 @@ static void reg_write(uint32_t off, uint32_t val) {
                 tmu[reg] = val;
                 return;
             }
-            if (tmu[reg] == val) return;
-            if (batch_tris && ((fbi[SST_fbzColorPath >> 2] >> 27) & 1)) flush_pending();
+            uint32_t prev = tmu[reg];
+            if (prev == val) return;
+            if (byteoff == SST_tDetail) { tmu[reg] = val; return; }
+            if (byteoff >= SST_texBaseAddr_1 && byteoff <= SST_texBaseAddr_3_8 &&
+                !((tmu[SST_tLOD >> 2] >> 24) & 1u)) {
+                tmu[reg] = val;
+                tex_layout_dirty = 1;
+                return;
+            }
+            int need_flush = 1;
+            int need_layout = (byteoff <= SST_texBaseAddr_3_8);
+            if (byteoff == SST_textureMode) {
+                if (eff_tex_mode_gl(prev) == eff_tex_mode_gl(val)) need_flush = 0;
+                if (((prev >> 8) & 0xfu) == ((val >> 8) & 0xfu)) need_layout = 0;
+            } else if (byteoff == SST_tLOD) {
+                if (eff_tlod_gl(prev) == eff_tlod_gl(val)) {
+                    need_flush = 0;
+                    need_layout = 0;
+                }
+            }
+            if (need_flush && batch_tris && ((fbi[SST_fbzColorPath >> 2] >> 27) & 1)) flush_pending();
             tmu[reg] = val;
             if (byteoff == SST_trexInit1 && (val & (1u << 18))) lfb_sync_force = 1;
-            if (byteoff <= SST_texBaseAddr_3_8) { tex_dirty = 1; tex_layout_dirty = 1; }
+            if (need_layout) { tex_dirty = 1; tex_layout_dirty = 1; }
+            else if (need_flush && byteoff <= SST_texBaseAddr_3_8) tex_dirty = 1;
         }
         return;
     }
     if (byteoff == SST_fbzColorPath || byteoff == SST_fogMode || byteoff == SST_alphaMode ||
         byteoff == SST_fbzMode || byteoff == SST_clipLeftRight || byteoff == SST_clipLowYHighY ||
-        byteoff == SST_fogColor || byteoff == SST_chromaKey || byteoff == SST_color0 || byteoff == SST_color1) {
+        byteoff == SST_fogColor || byteoff == SST_chromaKey || byteoff == SST_color0 || byteoff == SST_color1 ||
+        byteoff == SST_lfbMode || byteoff == SST_zaColor || byteoff == SST_stipple) {
+        if (!(chips & 1)) return;
+        uint32_t prev = fbi[reg];
+        if (prev == val) return;
+        if (batch_tris) {
+            int need_flush = 1;
+            if (byteoff == SST_lfbMode || byteoff == SST_stipple) need_flush = 0;
+            else if (byteoff == SST_alphaMode && eff_alpha_mode(prev) == eff_alpha_mode(val)) need_flush = 0;
+            else if (byteoff == SST_fbzMode && eff_fbz_mode_gl(prev) == eff_fbz_mode_gl(val)) need_flush = 0;
+            else if (byteoff == SST_fogMode && eff_fog_mode_gl(prev) == eff_fog_mode_gl(val)) need_flush = 0;
+            else if (byteoff == SST_fbzColorPath && ((prev ^ val) & 0x0bffffffu) == 0u) need_flush = 0;
+            else if ((byteoff == SST_clipLeftRight || byteoff == SST_clipLowYHighY) && !(fbi[SST_fbzMode >> 2] & 1u)) need_flush = 0;
+            else if (byteoff == SST_fogColor) {
+                uint32_t fm = fbi[SST_fogMode >> 2];
+                if (!(fm & 1u) || (!(fm & 0x20u) && (fm & 4u))) need_flush = 0;
+            }
+            else if (byteoff == SST_chromaKey && !(fbi[SST_fbzMode >> 2] & 2u)) need_flush = 0;
+            else if (byteoff == SST_zaColor && !((fbi[SST_fbzMode >> 2] >> 16) & 1u)) need_flush = 0;
+            else if (byteoff == SST_color0) {
+                uint32_t cp = fbi[SST_fbzColorPath >> 2];
+                if (!((cp >> 4) & 1u) && !((cp >> 7) & 1u) && (((cp >> 5) & 3u) != 1u)) need_flush = 0;
+            } else if (byteoff == SST_color1) {
+                uint32_t cp = fbi[SST_fbzColorPath >> 2];
+                if ((cp & 3u) != 2u && (((cp >> 2) & 3u) != 2u)) need_flush = 0;
+            }
+            if (need_flush) flush_pending();
+        }
+        if (lfb_dirty && (byteoff == SST_lfbMode || byteoff == SST_fbzMode ||
+                          byteoff == SST_chromaKey || byteoff == SST_clipLeftRight ||
+                          byteoff == SST_clipLowYHighY)) {
+            lfb_composite();
+        }
+        fbi[reg] = val; fbi_is_flt[reg] = 0;
+        return;
+    }
+    if (byteoff >= SST_fogTable && byteoff < SST_fogTable + 0x80) {
         if ((chips & 1) && fbi[reg] == val) return;
+        if (batch_tris && (fbi[SST_fogMode >> 2] & 1u)) flush_pending();
+        if (chips & 1) { fbi[reg] = val; fbi_is_flt[reg] = 0; }
+        return;
     }
     if (batch_tris && !is_param_reg(byteoff)) flush_pending();
     if (byteoff >= 0x200 && byteoff < 0x300) {
@@ -1782,6 +2485,7 @@ static void reg_write(uint32_t off, uint32_t val) {
                     lfb_sync_force = 0;
                     lfb_sync_dirty = 0;
                     ds_x0 = ds_y0 = 1 << 20; ds_x1 = ds_y1 = -1;
+                    lfb_reset_dirty();
                 }
             }
             if (live_mode) live_visibility();
@@ -1817,19 +2521,19 @@ static void reg_write(uint32_t off, uint32_t val) {
         if (is_tmu_iter) {
             if (chips & 2) {
                 if (need_fx) tmu[fr] = cv;
-                tmu_flt[fr] = dv;
+                tmu_flt[fr] = (float)dv;
                 tmu_is_flt[fr] = 1;
             }
             if (fixed == SST_startW || fixed == SST_dWdX || fixed == SST_dWdY) {
                 if (chips & 1) {
                     if (need_fx) fbi[fr] = cv;
-                    fbi_flt[fr] = dv;
+                    fbi_flt[fr] = (float)dv;
                     fbi_is_flt[fr] = 1;
                 }
             }
         } else if (chips & 1) {
             if (need_fx) fbi[fr] = cv;
-            fbi_flt[fr] = dv;
+            fbi_flt[fr] = (float)dv;
             fbi_is_flt[fr] = 1;
         }
         return;
@@ -1861,6 +2565,7 @@ static void reg_write(uint32_t off, uint32_t val) {
             cur_pi = NULL;
             cur_tex_slot = -1;
             gl_state_valid = 0;
+            vbo_attribs_bound = 0;
             glEnableVertexAttribArray(1);
             glEnableVertexAttribArray(2);
             glEnableVertexAttribArray(3);
@@ -1875,10 +2580,25 @@ static void reg_write(uint32_t off, uint32_t val) {
     case SST_nopCMD: lfb_sync_to_shadow(); need_tail_sync = 1; return;
     default: break;
     }
-    if (is_tmu_iter) {
-        if (chips & 2) { tmu[reg] = val; tmu_is_flt[reg] = 0; }
-        if ((byteoff == SST_startW || byteoff == SST_dWdX || byteoff == SST_dWdY) && (chips & 1)) {
-            fbi[reg] = val; fbi_is_flt[reg] = 0;
+    /* Integer vertex / iterator registers (0x008..0x07c): keep *_flt[] in sync
+     * so draw_triangle() reads *_flt[] directly with zero *_is_flt[] branches! */
+    if (byteoff >= SST_vertexAx && byteoff <= SST_dWdY) {
+        if (is_tmu_iter) {
+            float fv = (byteoff == SST_startW || byteoff == SST_dWdX || byteoff == SST_dWdY)
+                       ? ((float)(int32_t)val * (1.0f / 1073741824.0f))
+                       : ((float)(int32_t)val * (1.0f / 262144.0f));
+            if (chips & 2) { tmu[reg] = val; tmu_flt[reg] = fv; tmu_is_flt[reg] = 0; }
+            if ((byteoff == SST_startW || byteoff == SST_dWdX || byteoff == SST_dWdY) && (chips & 1)) {
+                fbi[reg] = val; fbi_flt[reg] = fv; fbi_is_flt[reg] = 0;
+            }
+            return;
+        }
+        if (chips & 1) {
+            float fv;
+            if (byteoff <= SST_vertexCy) fv = (float)sext(val, 16) * (1.0f / 16.0f);
+            else if (byteoff == SST_startZ || byteoff == SST_dZdX || byteoff == SST_dZdY) fv = (float)(int32_t)val * (1.0f / 4096.0f);
+            else fv = (float)sext(val, 24) * (1.0f / 4096.0f);
+            fbi[reg] = val; fbi_flt[reg] = fv; fbi_is_flt[reg] = 0;
         }
         return;
     }
@@ -1889,11 +2609,48 @@ static void reg_write(uint32_t off, uint32_t val) {
     if (byteoff >= SST_fogTable && byteoff < SST_fogTable + 0x80) return;
     if (byteoff > SST_dWdY && byteoff != SST_triangleCMD && verbose > 1) n_unknown++;
 }
-static GLuint lfb_tex = 0, lfb_prog = 0, lfb_vbo = 0;
+
+static inline void reg_write(uint32_t off, uint32_t val) {
+    uint32_t reg = (off >> 2) & 0xffu;
+    uint32_t chips = (off >> 10) & 0xfu;
+    if (chips == 0) chips = 0xfu;
+    if ((off & 0x200000u) && (fbi[SST_fbiInit3 >> 2] & 1u)) {
+        if ((reg & 0xc0u) == 0u && (reg & 0x18u) != 0u) {
+            reg = sst_alt_lut[reg];
+            n_alt_remap++;
+        }
+    }
+    if (__builtin_expect((reg - 0x22u) <= 29u && session_swaps > 0 && !lfb_sync_force, 1)) {
+        uint32_t fr = reg - 0x20u;
+        uint8_t fl = sst_flt_flags[fr];
+        float fv; memcpy(&fv, &val, 4);
+        float dv = ((val & 0x7f800000u) != 0x7f800000u) ? fv : 0.0f;
+        if ((fl & 1u) && dv >= 524288.0f && dv < 1048576.0f) dv -= 786432.0f;
+        if ((fl & 2u) && (chips & 2u)) tmu_flt[fr] = dv;
+        if ((fl & 4u) && (chips & 1u)) fbi_flt[fr] = dv;
+        return;
+    }
+    if (__builtin_expect(reg == (SST_ftriangleCMD >> 2), 0)) {
+        draw_triangle(1);
+        if (__builtin_expect(session_swaps == 0 || lfb_sync_force, 0)) lfb_sync_mark_triangle(1);
+        return;
+    }
+    if (__builtin_expect(reg == (SST_triangleCMD >> 2), 0)) {
+        draw_triangle(0);
+        if (__builtin_expect(session_swaps == 0 || lfb_sync_force, 0)) lfb_sync_mark_triangle(0);
+        return;
+    }
+    reg_write_slow(reg, chips, val);
+}
+static GLuint lfb_tex = 0, lfb_tex565 = 0, lfb_prog = 0, lfb_vbo = 0;
 static GLint lfb_tex_loc = -1;
 static int lfb_tex_w = 0, lfb_tex_h = 0;
+static int lfb_tex565_w = 0, lfb_tex565_h = 0;
 static uint8_t *lfb_rgba = NULL;
 static size_t lfb_rgba_cap = 0;
+static uint16_t *lfb_565 = NULL;
+static size_t lfb_565_cap = 0;
+static double prof_lfb_ms = 0.0;
 
 static inline int lfb_is_32bit_fmt(int fmt) {
     return (fmt == 4 || fmt == 5 || fmt == 12 || fmt == 13 || fmt == 14);
@@ -1930,19 +2687,41 @@ static void lfb_mark_dirty(uint32_t off, uint32_t o) {
         y = (int)(o >> 11);
         span = ((o & 3u) == 0u) ? 2 : 1;
     }
-    if (x >= W || y >= H) return;
+    if ((uint32_t)x >= (uint32_t)W || (uint32_t)y >= (uint32_t)H ||
+        (uint32_t)x >= 1024u || (uint32_t)y >= 1024u) return;
     if (x < lfb_x0) lfb_x0 = x;
     if (y < lfb_y0) lfb_y0 = y;
     int rx = x + span;
     if (rx > W) rx = W;
+    if (rx > 1024) rx = 1024;
     if (rx > lfb_x1) lfb_x1 = rx;
     if (y + 1 > lfb_y1) lfb_y1 = y + 1;
+    uint32_t gidx = ((uint32_t)y << 10) | (uint32_t)x;
+    uint8_t gen = cur_lfb_gen;
+    if (lfb_gen[gidx] != gen) {
+        lfb_gen[gidx] = gen;
+        lfb_written_px++;
+    }
+    if (rx > x + 1 && lfb_gen[gidx + 1u] != gen) {
+        lfb_gen[gidx + 1u] = gen;
+        lfb_written_px++;
+    }
+    if (lfb_row_gen[y] != gen) {
+        lfb_row_gen[y] = gen;
+        lfb_row_x0[y] = (uint16_t)x;
+        lfb_row_x1[y] = (uint16_t)rx;
+    } else {
+        if (x < (int)lfb_row_x0[y]) lfb_row_x0[y] = (uint16_t)x;
+        if (rx > (int)lfb_row_x1[y]) lfb_row_x1[y] = (uint16_t)rx;
+    }
     lfb_dirty = 1;
 }
 
 static void lfb_composite(void) {
     if (!lfb_dirty) return;
+    double tl0 = now_ms();
     gl_state_valid = 0;
+    vbo_attribs_bound = 0;
     uint32_t lm = fbi[SST_lfbMode >> 2];
     int fmt = (int)(lm & 0xfu);
     int wbuf = (int)((lm >> 4) & 3u);
@@ -1954,96 +2733,66 @@ static void lfb_composite(void) {
     if (y0 < 0) y0 = 0;
     if (x1 > W) x1 = W;
     if (y1 > H) y1 = H;
+    if (x1 > 1024) x1 = 1024;
+    if (y1 > 1024) y1 = 1024;
     if (x1 <= x0 || y1 <= y0 || fmt == 15 || wbuf == 2 || !lfb_phys) {
-        lfb_dirty = 0;
-        lfb_x0 = W; lfb_y0 = H; lfb_x1 = 0; lfb_y1 = 0;
+        lfb_reset_dirty();
         return;
     }
     int dw = x1 - x0, dh = y1 - y0;
-    size_t need = (size_t)dw * (size_t)dh * 4u;
-    if (need > lfb_rgba_cap) {
-        uint8_t *nb = realloc(lfb_rgba, need);
-        if (!nb) return;
-        lfb_rgba = nb;
-        lfb_rgba_cap = need;
+    int fbz_chroma_en = (int)((fbi[SST_fbzMode >> 2] >> 1) & 1u);
+    int chroma_en = pipe_en && fbz_chroma_en;
+    int full_cover = (lfb_written_px >= (uint32_t)dw * (uint32_t)dh);
+    int use_565 = (fmt == 0) && full_cover && !chroma_en;
+    if (!lfb_rgb565_lut_ready) {
+        for (uint32_t v = 0; v < 65536u; v++) lfb_rgb565_lut[v] = lfb_rgb565_to_rgba32((uint16_t)v);
+        lfb_rgb565_lut_ready = 1;
     }
-    if (fmt == 0) {
-        /* Hot path: 16-bit RGB565 from PS-cached lfb_phys (zero /dev/mem reads) */
-        for (int y = y0; y < y1; y++) {
-            uint32_t row = (uint32_t)y * 2048u;
-            uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - y0) * (size_t)dw * 4u);
-            if (row + (uint32_t)x1 * 2u > VSHM_LFB_SIZE) {
-                memset(dst, 0, (size_t)dw * 4u);
-                continue;
-            }
-            const uint8_t *src = lfb_phys + row + (uint32_t)x0 * 2u;
-            int x = x0;
-            if ((x & 1) && x < x1) {
-                uint16_t v; memcpy(&v, src, 2);
-                *dst++ = lfb_rgb565_to_rgba32(v);
-                src += 2; x++;
-            }
-            for (; x + 1 < x1; x += 2, src += 4) {
-                uint32_t pair; memcpy(&pair, src, 4);
-                *dst++ = lfb_rgb565_to_rgba32((uint16_t)(pair & 0xffffu));
-                *dst++ = lfb_rgb565_to_rgba32((uint16_t)(pair >> 16));
-            }
-            if (x < x1) {
-                uint16_t v; memcpy(&v, src, 2);
-                *dst++ = lfb_rgb565_to_rgba32(v);
-            }
-        }
-    } else if (fmt == 4 || fmt == 5) {
-        /* 32-bit xRGB8888 (4) / ARGB8888 (5), 4096-byte stride */
-        for (int y = y0; y < y1; y++) {
-            uint32_t row = (uint32_t)y * 4096u;
-            uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - y0) * (size_t)dw * 4u);
-            for (int x = x0; x < x1; x++) {
-                uint32_t p = row + (uint32_t)x * 4u;
-                uint32_t v = 0;
-                if (p + 4u <= VSHM_LFB_SIZE) memcpy(&v, lfb_phys + p, 4);
-                uint32_t r, g, b, a;
-                if (lanes == 1) {        /* ABGR */
-                    a = (v >> 24) & 0xffu; b = (v >> 16) & 0xffu; g = (v >> 8) & 0xffu; r = v & 0xffu;
-                } else if (lanes == 2) { /* RGBA */
-                    r = (v >> 24) & 0xffu; g = (v >> 16) & 0xffu; b = (v >> 8) & 0xffu; a = v & 0xffu;
-                } else if (lanes == 3) { /* BGRA */
-                    b = (v >> 24) & 0xffu; g = (v >> 16) & 0xffu; r = (v >> 8) & 0xffu; a = v & 0xffu;
-                } else {                 /* ARGB (lanes == 0) */
-                    a = (v >> 24) & 0xffu; r = (v >> 16) & 0xffu; g = (v >> 8) & 0xffu; b = v & 0xffu;
-                }
-                if (fmt == 4) a = 0xffu;
-                *dst++ = r | (g << 8) | (b << 16) | (a << 24);
-            }
-        }
-    } else if (fmt == 12 || fmt == 13 || fmt == 14) {
-        /* 32-bit Depth[31:16] + Color[15:0] (565 / 555 / 1555), 4096-byte stride */
-        for (int y = y0; y < y1; y++) {
-            uint32_t row = (uint32_t)y * 4096u;
-            uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - y0) * (size_t)dw * 4u);
-            for (int x = x0; x < x1; x++) {
-                uint32_t p = row + (uint32_t)x * 4u;
-                uint32_t v = 0;
-                if (p + 4u <= VSHM_LFB_SIZE) memcpy(&v, lfb_phys + p, 4);
-                uint16_t c = (uint16_t)(v & 0xffffu);
-                if (fmt == 12) *dst++ = lfb_rgb565_to_rgba32(c);
-                else *dst++ = lfb_rgb1555_to_rgba32(c, fmt == 14);
-            }
-        }
+
+    /* Partition [y0, y1) into tight dirty horizontal bands (bridging <=12 empty rows)
+     * so sparse top+bottom HUDs (Carmageddon, Furcol) skip empty 3D viewport rows. */
+    typedef struct { int bx0, by0, bx1, by1; } lfb_band_t;
+    lfb_band_t bands[32];
+    int nbands = 0;
+    uint8_t gen = cur_lfb_gen;
+    if (use_565) {
+        bands[0].bx0 = x0; bands[0].by0 = y0; bands[0].bx1 = x1; bands[0].by1 = y1;
+        nbands = 1;
     } else {
-        /* 16-bit xRGB1555 (1) / ARGB1555 (2), 2048-byte stride */
-        int has_a = (fmt == 2);
-        for (int y = y0; y < y1; y++) {
-            uint32_t row = (uint32_t)y * 2048u;
-            uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - y0) * (size_t)dw * 4u);
-            for (int x = x0; x < x1; x++) {
-                uint32_t p = row + (uint32_t)x * 2u;
-                uint16_t v = 0;
-                if (p + 2u <= VSHM_LFB_SIZE) memcpy(&v, lfb_phys + p, 2);
-                *dst++ = lfb_rgb1555_to_rgba32(v, has_a);
+        int y = y0;
+        while (y < y1) {
+            while (y < y1 && lfb_row_gen[y] != gen) y++;
+            if (y >= y1) break;
+            int by0 = y, by1 = y + 1;
+            int bx0 = lfb_row_x0[y], bx1 = lfb_row_x1[y];
+            int gap = 0;
+            y++;
+            while (y < y1) {
+                if (lfb_row_gen[y] == gen) {
+                    if ((int)lfb_row_x0[y] < bx0) bx0 = lfb_row_x0[y];
+                    if ((int)lfb_row_x1[y] > bx1) bx1 = lfb_row_x1[y];
+                    by1 = y + 1;
+                    gap = 0;
+                } else {
+                    gap++;
+                    if (gap > 12 && nbands < 31) break;
+                }
+                y++;
+            }
+            if (bx0 < x0) bx0 = x0;
+            if (bx1 > x1) bx1 = x1;
+            if (bx1 > bx0 && by1 > by0) {
+                bands[nbands].bx0 = bx0; bands[nbands].by0 = by0;
+                bands[nbands].bx1 = bx1; bands[nbands].by1 = by1;
+                nbands++;
             }
         }
+        if (nbands == 0) {
+            lfb_reset_dirty();
+            return;
+        }
     }
+
     if (!lfb_prog) {
         const char *vs = "attribute vec2 a_pos; attribute vec2 a_uv; varying vec2 v_uv; void main(){ gl_Position=vec4(a_pos,0.0,1.0); v_uv=a_uv; }\n";
         const char *fs = "precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex; void main(){ gl_FragColor = texture2D(u_tex, v_uv); }\n";
@@ -2061,27 +2810,176 @@ static void lfb_composite(void) {
         glDeleteShader(v); glDeleteShader(f);
         lfb_tex_loc = glGetUniformLocation(lfb_prog, "u_tex");
         glGenTextures(1, &lfb_tex);
+        glGenTextures(1, &lfb_tex565);
         glGenBuffers(1, &lfb_vbo);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glViewport(0, 0, W, H);
+    cached_inv_w2 = 2.0f / (float)W;
+    cached_inv_h2 = 2.0f / (float)H;
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, lfb_tex);
-    if (lfb_tex_w != W || lfb_tex_h != H) {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-        lfb_tex_w = W; lfb_tex_h = H;
+    if (use_565) {
+        glBindTexture(GL_TEXTURE_2D, lfb_tex565);
+        if (lfb_tex565_w != W || lfb_tex565_h != H) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, W, H, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, NULL);
+            lfb_tex565_w = W; lfb_tex565_h = H;
+        }
+        size_t need565 = (size_t)dw * (size_t)dh * 2u;
+        if (need565 > lfb_565_cap) {
+            uint16_t *nb = realloc(lfb_565, need565);
+            if (!nb) return;
+            lfb_565 = nb;
+            lfb_565_cap = need565;
+        }
+        size_t row_copy = (size_t)dw * 2u;
+        for (int y = y0; y < y1; y++) {
+            uint32_t row = (uint32_t)y * 2048u;
+            uint16_t *dst = lfb_565 + (size_t)(y - y0) * (size_t)dw;
+            if (row + (uint32_t)x1 * 2u > VSHM_LFB_SIZE) {
+                memset(dst, 0, row_copy);
+            } else {
+                memcpy(dst, lfb_phys + row + (uint32_t)x0 * 2u, row_copy);
+            }
+        }
+        glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, dw, dh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, lfb_565);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, lfb_tex);
+        if (lfb_tex_w != W || lfb_tex_h != H) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            lfb_tex_w = W; lfb_tex_h = H;
+        }
+        uint32_t ck = fbi[SST_chromaKey >> 2];
+        uint32_t ck_r = (ck >> 16) & 0xffu, ck_g = (ck >> 8) & 0xffu, ck_b = ck & 0xffu;
+        uint32_t ck_rgba_rgb = ck_r | (ck_g << 8) | (ck_b << 16);
+        int ck_is_raw565 = ((ck_r & 7u) == 0u && (ck_g & 3u) == 0u && (ck_b & 7u) == 0u);
+        uint16_t ck565 = (uint16_t)(((ck_r >> 3) << 11) | ((ck_g >> 2) << 5) | (ck_b >> 3));
+        int ck_is_raw555 = ((ck_r & 7u) == 0u && (ck_g & 7u) == 0u && (ck_b & 7u) == 0u);
+        uint16_t ck555 = (uint16_t)(((ck_r >> 3) << 10) | ((ck_g >> 3) << 5) | (ck_b >> 3));
+
+        for (int bi = 0; bi < nbands; bi++) {
+            int bx0 = bands[bi].bx0, by0 = bands[bi].by0, bx1 = bands[bi].bx1, by1 = bands[bi].by1;
+            int bw = bx1 - bx0, bh = by1 - by0;
+            size_t need = (size_t)bw * (size_t)bh * 4u;
+            if (need > lfb_rgba_cap) {
+                uint8_t *nb = realloc(lfb_rgba, need);
+                if (!nb) return;
+                lfb_rgba = nb;
+                lfb_rgba_cap = need;
+            }
+            if (fmt == 0) {
+                for (int y = by0; y < by1; y++) {
+                    uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - by0) * (size_t)bw * 4u);
+                    if (lfb_row_gen[y] != gen) {
+                        memset(dst, 0, (size_t)bw * 4u);
+                        continue;
+                    }
+                    uint32_t row = (uint32_t)y * 2048u;
+                    const uint8_t *grow = lfb_gen + ((uint32_t)y << 10);
+                    const uint16_t *srow = (row + (uint32_t)bx1 * 2u <= VSHM_LFB_SIZE)
+                                           ? (const uint16_t *)(lfb_phys + row) : NULL;
+                    if (!chroma_en && srow) {
+                        for (int x = bx0; x < bx1; x++) {
+                            *dst++ = (grow[x] == gen) ? lfb_rgb565_lut[srow[x]] : 0x00000000u;
+                        }
+                    } else {
+                        for (int x = bx0; x < bx1; x++) {
+                            if (grow[x] != gen) { *dst++ = 0x00000000u; continue; }
+                            uint16_t v = srow ? srow[x] : 0;
+                            uint32_t px = lfb_rgb565_lut[v];
+                            if (chroma_en && (((px & 0x00ffffffu) == ck_rgba_rgb) || (ck_is_raw565 && v == ck565)))
+                                px = 0x00000000u;
+                            *dst++ = px;
+                        }
+                    }
+                }
+            } else if (fmt == 4 || fmt == 5) {
+                for (int y = by0; y < by1; y++) {
+                    uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - by0) * (size_t)bw * 4u);
+                    if (lfb_row_gen[y] != gen) { memset(dst, 0, (size_t)bw * 4u); continue; }
+                    uint32_t row = (uint32_t)y * 4096u;
+                    const uint8_t *grow = lfb_gen + ((uint32_t)y << 10);
+                    for (int x = bx0; x < bx1; x++) {
+                        if (grow[x] != gen) { *dst++ = 0x00000000u; continue; }
+                        uint32_t p = row + (uint32_t)x * 4u;
+                        uint32_t v = 0;
+                        if (p + 4u <= VSHM_LFB_SIZE) memcpy(&v, lfb_phys + p, 4);
+                        uint32_t r, g, b, a;
+                        if (lanes == 1) { a = (v >> 24) & 0xffu; b = (v >> 16) & 0xffu; g = (v >> 8) & 0xffu; r = v & 0xffu; }
+                        else if (lanes == 2) { r = (v >> 24) & 0xffu; g = (v >> 16) & 0xffu; b = (v >> 8) & 0xffu; a = v & 0xffu; }
+                        else if (lanes == 3) { b = (v >> 24) & 0xffu; g = (v >> 16) & 0xffu; r = (v >> 8) & 0xffu; a = v & 0xffu; }
+                        else { a = (v >> 24) & 0xffu; r = (v >> 16) & 0xffu; g = (v >> 8) & 0xffu; b = v & 0xffu; }
+                        if (fmt == 4 || !pipe_en) a = 0xffu;
+                        uint32_t px = r | (g << 8) | (b << 16) | (a << 24);
+                        if (chroma_en && ((px & 0x00ffffffu) == ck_rgba_rgb)) px = 0x00000000u;
+                        *dst++ = px;
+                    }
+                }
+            } else if (fmt == 12 || fmt == 13 || fmt == 14) {
+                for (int y = by0; y < by1; y++) {
+                    uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - by0) * (size_t)bw * 4u);
+                    if (lfb_row_gen[y] != gen) { memset(dst, 0, (size_t)bw * 4u); continue; }
+                    uint32_t row = (uint32_t)y * 4096u;
+                    const uint8_t *grow = lfb_gen + ((uint32_t)y << 10);
+                    for (int x = bx0; x < bx1; x++) {
+                        if (grow[x] != gen) { *dst++ = 0x00000000u; continue; }
+                        uint32_t p = row + (uint32_t)x * 4u;
+                        uint32_t v = 0;
+                        if (p + 4u <= VSHM_LFB_SIZE) memcpy(&v, lfb_phys + p, 4);
+                        uint16_t c = (uint16_t)(v & 0xffffu);
+                        uint32_t px;
+                        if (fmt == 12) {
+                            px = lfb_rgb565_lut[c];
+                            if (chroma_en && (((px & 0x00ffffffu) == ck_rgba_rgb) || (ck_is_raw565 && c == ck565)))
+                                px = 0x00000000u;
+                        } else {
+                            px = lfb_rgb1555_to_rgba32(c, (fmt == 14) && pipe_en);
+                            if (chroma_en && (((px & 0x00ffffffu) == ck_rgba_rgb) || (ck_is_raw555 && (c & 0x7fffu) == ck555)))
+                                px = 0x00000000u;
+                        }
+                        *dst++ = px;
+                    }
+                }
+            } else {
+                int has_a = (fmt == 2) && pipe_en;
+                for (int y = by0; y < by1; y++) {
+                    uint32_t *dst = (uint32_t *)(lfb_rgba + (size_t)(y - by0) * (size_t)bw * 4u);
+                    if (lfb_row_gen[y] != gen) { memset(dst, 0, (size_t)bw * 4u); continue; }
+                    uint32_t row = (uint32_t)y * 2048u;
+                    const uint8_t *grow = lfb_gen + ((uint32_t)y << 10);
+                    for (int x = bx0; x < bx1; x++) {
+                        if (grow[x] != gen) { *dst++ = 0x00000000u; continue; }
+                        uint32_t p = row + (uint32_t)x * 2u;
+                        uint16_t v = 0;
+                        if (p + 2u <= VSHM_LFB_SIZE) memcpy(&v, lfb_phys + p, 2);
+                        uint32_t px = lfb_rgb1555_to_rgba32(v, has_a);
+                        if (chroma_en && (((px & 0x00ffffffu) == ck_rgba_rgb) || (ck_is_raw555 && (v & 0x7fffu) == ck555)))
+                            px = 0x00000000u;
+                        *dst++ = px;
+                    }
+                }
+            }
+            glTexSubImage2D(GL_TEXTURE_2D, 0, bx0, by0, bw, bh, GL_RGBA, GL_UNSIGNED_BYTE, lfb_rgba);
+        }
     }
-    /* Persistent texture + glTexSubImage2D avoids per-frame 1.2 MB BO reallocation
-     * and allows Mesa Lima to promote lfb_tex to linear after LIMA_MAX_TILED_UPDATES. */
-    glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, dw, dh, GL_RGBA, GL_UNSIGNED_BYTE, lfb_rgba);
     glUseProgram(lfb_prog);
     glUniform1i(lfb_tex_loc, 0);
     glDisable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
+    if (use_565) {
+        glDisable(GL_BLEND);
+        lfb_fast565_hits++;
+    } else {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        lfb_sparse_hits++;
+    }
     glDisable(GL_POLYGON_OFFSET_FILL);
     if (pipe_en && (fbi[SST_fbzMode >> 2] & 1u)) {
         uint32_t lr = fbi[SST_clipLeftRight >> 2], lh = fbi[SST_clipLowYHighY >> 2];
@@ -2093,33 +2991,34 @@ static void lfb_composite(void) {
         glDisable(GL_SCISSOR_TEST);
     }
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    float xL = 2.0f * (float)x0 / (float)W - 1.0f, xR = 2.0f * (float)x1 / (float)W - 1.0f;
-    float u0 = (float)x0 / (float)W, u1 = (float)x1 / (float)W;
-    float v0 = (float)y0 / (float)H, v1 = (float)y1 / (float)H;
-    float yLow, yHigh, vLow, vHigh;
-    if (yorig) {
-        /* lfbMode[13] == 1: bottom-left LFB origin (independent of fbzMode[17]) */
-        yLow  = 2.0f * (float)y0 / (float)H - 1.0f;
-        yHigh = 2.0f * (float)y1 / (float)H - 1.0f;
-        vLow  = v0;
-        vHigh = v1;
-    } else {
-        /* lfbMode[13] == 0: top-left LFB origin (independent of fbzMode[17]) */
-        yLow  = 1.0f - 2.0f * (float)y1 / (float)H;
-        yHigh = 1.0f - 2.0f * (float)y0 / (float)H;
-        vLow  = v1;
-        vHigh = v0;
+    float q_all[32 * 24];
+    int qf = 0;
+    for (int bi = 0; bi < nbands; bi++) {
+        int bx0 = bands[bi].bx0, by0 = bands[bi].by0, bx1 = bands[bi].bx1, by1 = bands[bi].by1;
+        float xL = 2.0f * (float)bx0 / (float)W - 1.0f, xR = 2.0f * (float)bx1 / (float)W - 1.0f;
+        float u0 = (float)bx0 / (float)W, u1 = (float)bx1 / (float)W;
+        float v0 = (float)by0 / (float)H, v1 = (float)by1 / (float)H;
+        float yLow, yHigh, vLow, vHigh;
+        if (yorig) {
+            yLow  = 2.0f * (float)by0 / (float)H - 1.0f;
+            yHigh = 2.0f * (float)by1 / (float)H - 1.0f;
+            vLow  = v0;
+            vHigh = v1;
+        } else {
+            yLow  = 1.0f - 2.0f * (float)by1 / (float)H;
+            yHigh = 1.0f - 2.0f * (float)by0 / (float)H;
+            vLow  = v1;
+            vHigh = v0;
+        }
+        q_all[qf++] = xL; q_all[qf++] = yLow;  q_all[qf++] = u0; q_all[qf++] = vLow;
+        q_all[qf++] = xR; q_all[qf++] = yLow;  q_all[qf++] = u1; q_all[qf++] = vLow;
+        q_all[qf++] = xL; q_all[qf++] = yHigh; q_all[qf++] = u0; q_all[qf++] = vHigh;
+        q_all[qf++] = xR; q_all[qf++] = yLow;  q_all[qf++] = u1; q_all[qf++] = vLow;
+        q_all[qf++] = xR; q_all[qf++] = yHigh; q_all[qf++] = u1; q_all[qf++] = vHigh;
+        q_all[qf++] = xL; q_all[qf++] = yHigh; q_all[qf++] = u0; q_all[qf++] = vHigh;
     }
-    float q[] = {
-        xL, yLow,  u0, vLow,
-        xR, yLow,  u1, vLow,
-        xL, yHigh, u0, vHigh,
-        xR, yLow,  u1, vLow,
-        xR, yHigh, u1, vHigh,
-        xL, yHigh, u0, vHigh
-    };
     glBindBuffer(GL_ARRAY_BUFFER, lfb_vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof q, q, GL_STREAM_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)qf * sizeof(float)), q_all, GL_STREAM_DRAW);
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
     glDisableVertexAttribArray(2);
@@ -2127,7 +3026,8 @@ static void lfb_composite(void) {
     glDisableVertexAttribArray(4);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (void *)0);
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void *)8);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDrawArrays(GL_TRIANGLES, 0, nbands * 6);
+    if (!use_565) glDisable(GL_BLEND);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
@@ -2136,11 +3036,13 @@ static void lfb_composite(void) {
     glEnableVertexAttribArray(4);
     cur_pi = NULL;
     cur_tex_slot = -1;
-    lfb_dirty = 0;
-    lfb_x0 = W; lfb_y0 = H; lfb_x1 = 0; lfb_y1 = 0;
+    gl_state_valid = 0;
+    vbo_attribs_bound = 0;
+    lfb_reset_dirty();
+    prof_lfb_ms += (now_ms() - tl0);
 }
 
-static void lfb_write(uint32_t off, uint32_t val) {
+static inline void lfb_write(uint32_t off, uint32_t val) {
     if (batch_tris) flush_pending();
     uint32_t o = off - SST_LFB_BASE;
     n_lfbw++;
@@ -2181,7 +3083,7 @@ static void lfb_write(uint32_t off, uint32_t val) {
  * The PL mirror stores downloads at the raw BAR offset (no texBaseAddr), which is only correct
  * while texBaseAddr == 0. Glide's tmuMemSize() sense() writes texel 0 with texBaseAddr = 2 MB,
  * 1 MB and 0, so the daemon rebuilds the physical TMU image from the ring entries itself. */
-static void tex_write(uint32_t off, uint32_t val) {
+static inline void tex_write(uint32_t off, uint32_t val) {
     if (batch_tris && ((fbi[SST_fbzColorPath >> 2] >> 27) & 1)) flush_pending();
     uint32_t tmunum = (off >> 21) & 3;
     n_texw++;
@@ -2243,8 +3145,73 @@ static void tex_write(uint32_t off, uint32_t val) {
         tex_dirty = 1;
     }
 }
-static void process_entry(const vshm_entry_t *e) {
-    if (live_mode) live_count(e);
+static inline void dma_rmb(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("dmb oshld" ::: "memory");
+#else
+    __sync_synchronize();
+#endif
+}
+static inline void dma_wmb_flush(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("dsb oshst" ::: "memory");
+#else
+    __sync_synchronize();
+#endif
+}
+static inline void publish_tail(uint32_t t) {
+#if defined(__aarch64__)
+    __asm__ volatile("dmb oshst" ::: "memory");
+    __atomic_store_n(&hdr->tail, t, __ATOMIC_RELAXED);
+    __asm__ volatile("dsb oshst" ::: "memory");
+#else
+    __atomic_store_n(&hdr->tail, t, __ATOMIC_RELEASE);
+#endif
+}
+static inline void ring_copy_u64(uint64_t *dst, const volatile uint64_t *src, uint32_t cnt) {
+    uint32_t k = 0;
+#if defined(__aarch64__)
+    if (cnt && (((uintptr_t)src) & 15u)) { dst[0] = src[0]; k = 1u; }
+    if (ring_is_wc) {
+        for (; k + 8u <= cnt; k += 8u) {
+            uint64_t a0, a1, a2, a3, a4, a5, a6, a7;
+            __asm__ volatile(
+                "prfm pldl1strm, [%8, #128]\n\t"
+                "ldp %0, %1, [%8]\n\t"
+                "ldp %2, %3, [%8, #16]\n\t"
+                "ldp %4, %5, [%8, #32]\n\t"
+                "ldp %6, %7, [%8, #48]"
+                : "=&r"(a0), "=&r"(a1), "=&r"(a2), "=&r"(a3),
+                  "=&r"(a4), "=&r"(a5), "=&r"(a6), "=&r"(a7)
+                : "r"(src + k) : "memory");
+            dst[k] = a0; dst[k+1u] = a1; dst[k+2u] = a2; dst[k+3u] = a3;
+            dst[k+4u] = a4; dst[k+5u] = a5; dst[k+6u] = a6; dst[k+7u] = a7;
+        }
+    } else {
+        for (; k + 8u <= cnt; k += 8u) {
+            uint64_t a0, a1, a2, a3, a4, a5, a6, a7;
+            __asm__ volatile(
+                "ldp %0, %1, [%8]\n\t"
+                "ldp %2, %3, [%8, #16]\n\t"
+                "ldp %4, %5, [%8, #32]\n\t"
+                "ldp %6, %7, [%8, #48]"
+                : "=&r"(a0), "=&r"(a1), "=&r"(a2), "=&r"(a3),
+                  "=&r"(a4), "=&r"(a5), "=&r"(a6), "=&r"(a7)
+                : "r"(src + k) : "memory");
+            dst[k] = a0; dst[k+1u] = a1; dst[k+2u] = a2; dst[k+3u] = a3;
+            dst[k+4u] = a4; dst[k+5u] = a5; dst[k+6u] = a6; dst[k+7u] = a7;
+        }
+    }
+    for (; k + 2u <= cnt; k += 2u) {
+        uint64_t a0, a1;
+        __asm__ volatile("ldp %0, %1, [%2]" : "=&r"(a0), "=&r"(a1) : "r"(src + k) : "memory");
+        dst[k] = a0; dst[k+1u] = a1;
+    }
+#endif
+    for (; k < cnt; k++) dst[k] = src[k];
+}
+static inline void process_entry(const vshm_entry_t *e) {
+    if (__builtin_expect(live_mode && (verbose || live_log != NULL), 0)) live_count(e);
     uint32_t off = e->offset & 0xffffff;
     if (off < SST_LFB_BASE) reg_write(off, e->value);
     else if (off < SST_TEX_BASE) lfb_write(off, e->value);
@@ -2261,6 +3228,358 @@ static int iomem_reserved_ok(void) {
             if (a <= VSHM_PL_WINDOW_BASE && b >= VSHM_PL_WINDOW_END && strstr(name, "reserved")) ok = 1;
     }
     fclose(f); return ok;
+}
+
+static int read_sysfs_ull(const char *path, unsigned long long *out) {
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    int ok = (fscanf(f, " %llx", out) == 1);
+    fclose(f);
+    return ok;
+}
+
+/* Try mapping phys..phys+VSHM_SIZE via a UIO device exposing Normal-NC (pgprot_writecombine),
+ * e.g. z86_uio_plddr map1 (0x40000000..0x4FFFFFFF, 256 MiB, sub-slice at 0x4E000000) or
+ * an optional dedicated map2 ("voodoo-shm"). */
+static uint8_t *try_map_uio_wc(uint64_t phys, char *desc, size_t desc_sz) {
+    const char *no_uio = getenv("VOODOO_NO_UIO");
+    if (no_uio && no_uio[0] == '1') return NULL;
+    DIR *d = opendir("/sys/class/uio");
+    if (!d) return NULL;
+    long pgsz = sysconf(_SC_PAGESIZE);
+    if (pgsz <= 0) pgsz = 4096;
+    struct dirent *de;
+    uint8_t *res = NULL;
+    while ((de = readdir(d)) != NULL && !res) {
+        if (strncmp(de->d_name, "uio", 3) != 0) continue;
+        /* map0 on z86_uio_plddr is Device-nGnRE registers; Normal-NC maps are mi >= 1. */
+        for (int mi = 1; mi < 5; mi++) {
+            char p_addr[320], p_size[320], devpath[300];
+            snprintf(p_addr, sizeof p_addr, "/sys/class/uio/%s/maps/map%d/addr", de->d_name, mi);
+            snprintf(p_size, sizeof p_size, "/sys/class/uio/%s/maps/map%d/size", de->d_name, mi);
+            unsigned long long maddr = 0, msize = 0;
+            if (!read_sysfs_ull(p_addr, &maddr) || !read_sysfs_ull(p_size, &msize)) continue;
+            if (phys < maddr) continue;
+            uint64_t off = phys - maddr;
+            if (off > msize || VSHM_SIZE > msize - off) continue;
+            if ((off & ((uint64_t)pgsz - 1u)) != 0) continue;
+            snprintf(devpath, sizeof devpath, "/dev/%s", de->d_name);
+            int fd = open(devpath, O_RDWR);
+            if (fd < 0) continue;
+            size_t map_len = (size_t)(off + VSHM_SIZE);
+            uint8_t *m = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)mi * (off_t)pgsz);
+            if (m == MAP_FAILED && map_len < (size_t)msize) {
+                map_len = (size_t)msize;
+                m = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)mi * (off_t)pgsz);
+            }
+            close(fd);
+            if (m != MAP_FAILED) {
+                res = m + off;
+                snprintf(desc, desc_sz, "%s map%d (Normal-NC/WC, base=0x%llx size=0x%llx off=0x%llx map_len=0x%zx)",
+                         devpath, mi, maddr, msize, (unsigned long long)off, map_len);
+                break;
+            }
+        }
+    }
+    closedir(d);
+    return res;
+}
+
+static void consume_ring_chunk(const uint64_t *chunk, uint32_t cnt, int even_only, int log_active,
+                               uint32_t *tail_p, uint32_t *consumed_p, uint32_t *b_p, uint32_t *next_tail_b_p) {
+    uint32_t tail = *tail_p, consumed_live = *consumed_p, b = *b_p, next_tail_b = *next_tail_b_p;
+    for (uint32_t k = 0; k < cnt; ) {
+        uint64_t raw = chunk[k];
+        uint32_t off = (uint32_t)raw & 0xffffffu;
+        if (__builtin_expect(!even_only && !log_active, 1)) {
+            if (off < SST_LFB_BASE) {
+                uint32_t alt_en = fbi[SST_fbiInit3 >> 2] & 1u;
+                uint32_t reg = (off >> 2) & 0xffu;
+                if ((off & 0x200000u) && alt_en && (reg & 0xc0u) == 0u && (reg & 0x18u) != 0u) {
+                    reg = sst_alt_lut[reg];
+                }
+                /* Inline fast burst for steady-state float vertex/iterator writes + alt_remap + ftriangleCMD */
+                if (__builtin_expect(((reg - 0x22u) <= 29u || reg == (SST_ftriangleCMD >> 2)) &&
+                                     session_swaps > 0 && !lfb_sync_force, 1)) {
+                    uint32_t k0 = k;
+                    uint32_t alt_cnt = 0;
+                    while (k < cnt) {
+                        uint64_t r2 = chunk[k];
+                        uint32_t o2 = (uint32_t)r2 & 0xffffffu;
+                        if (__builtin_expect(o2 >= SST_LFB_BASE, 0)) break;
+                        uint32_t rg2 = (o2 >> 2) & 0xffu;
+                        if ((o2 & 0x200000u) && alt_en && (rg2 & 0xc0u) == 0u && (rg2 & 0x18u) != 0u) {
+                            rg2 = sst_alt_lut[rg2];
+                            alt_cnt++;
+                        }
+                        if (__builtin_expect((rg2 - 0x22u) <= 29u, 1)) {
+                            uint32_t v2 = (uint32_t)(r2 >> 32);
+                            uint32_t chips = (o2 >> 10) & 0xfu;
+                            if (chips == 0) chips = 0xfu;
+                            uint32_t fr = rg2 - 0x20u;
+                            uint8_t fl = sst_flt_flags[fr];
+                            float fv; memcpy(&fv, &v2, 4);
+                            float dv = ((v2 & 0x7f800000u) != 0x7f800000u) ? fv : 0.0f;
+                            if ((fl & 1u) && dv >= 524288.0f && dv < 1048576.0f) dv -= 786432.0f;
+                            if ((fl & 2u) && (chips & 2u)) tmu_flt[fr] = dv;
+                            if ((fl & 4u) && (chips & 1u)) fbi_flt[fr] = dv;
+                            k++;
+                        } else if (rg2 == (SST_ftriangleCMD >> 2)) {
+                            draw_triangle(1);
+                            k++;
+                        } else {
+                            /* Undo alt_cnt for this non-matching entry (reg_write will count it) */
+                            if ((o2 & 0x200000u) && alt_en && (((o2 >> 2) & 0xffu) & 0xc0u) == 0u &&
+                                ((((o2 >> 2) & 0xffu) & 0x18u) != 0u)) alt_cnt--;
+                            break;
+                        }
+                    }
+                    uint32_t run = k - k0;
+                    n_alt_remap += alt_cnt;
+                    tail += run;
+                    consumed_live += run;
+                    b += run;
+                    if (b >= next_tail_b) {
+                        publish_tail(tail);
+                        next_tail_b = b + 2048u;
+                    }
+                    continue;
+                }
+                /* Inline fast burst for 256-entry palette downloads (nccTable0[4..11] = 0x334..0x350) */
+                if (__builtin_expect((reg - 0xcdu) <= 7u, 0)) {
+                    uint32_t chips = (off >> 10) & 0xfu;
+                    if (chips == 0) chips = 0xfu;
+                    uint32_t v0 = (uint32_t)(raw >> 32);
+                    if ((chips & 2u) && (v0 & 0x80000000u)) {
+                        uint32_t k0 = k;
+                        int any_chg = 0;
+                        int flushed_pal = 0;
+                        int cur_uses_pal = ((fbi[SST_fbzColorPath >> 2] >> 27) & 1u) != 0u;
+                        if (cur_uses_pal) {
+                            uint32_t fmt = (tmu[SST_textureMode >> 2] >> 8) & 0xfu;
+                            cur_uses_pal = (fmt == 5u || fmt == 6u || fmt == 14u);
+                        }
+                        while (k < cnt) {
+                            uint64_t r2 = chunk[k];
+                            uint32_t o2 = (uint32_t)r2 & 0xffffffu;
+                            if (__builtin_expect(o2 >= SST_LFB_BASE, 0)) break;
+                            uint32_t rg2 = (o2 >> 2) & 0xffu;
+                            if (__builtin_expect((rg2 - 0xcdu) > 7u, 0)) break;
+                            uint32_t c2 = (o2 >> 10) & 0xfu;
+                            if (c2 == 0) c2 = 0xfu;
+                            uint32_t v2 = (uint32_t)(r2 >> 32);
+                            if (__builtin_expect(!(c2 & 2u) || !(v2 & 0x80000000u), 0)) break;
+                            int index = (int)(((v2 >> 24) & 0x7fu) << 1) | (int)((rg2 - 0xcdu) & 1u);
+                            uint32_t want = pal_pack_word(v2);
+                            uint32_t cur;
+                            memcpy(&cur, pal[index], 4);
+                            if (cur != want) {
+                                if (!flushed_pal && batch_tris && cur_uses_pal) {
+                                    flush_pending();
+                                    flushed_pal = 1;
+                                }
+                                memcpy(pal[index], &want, 4);
+                                any_chg = 1;
+                            }
+                            tmu[rg2] = v2;
+                            k++;
+                        }
+                        if (any_chg) {
+                            pal_hash_dirty = 1;
+                            pal_argb_hash_dirty = 1;
+                            pal_argb_decode_dirty = 1;
+                            tex_dirty = 1;
+                        }
+                        uint32_t run = k - k0;
+                        tail += run;
+                        consumed_live += run;
+                        b += run;
+                        if (b >= next_tail_b) {
+                            publish_tail(tail);
+                            next_tail_b = b + 2048u;
+                        }
+                        continue;
+                    }
+                }
+            } else if (off < SST_TEX_BASE) {
+                /* Inline fast path for contiguous 16-bit LFB write bursts (Carmageddon, D2) */
+                uint32_t lm = fbi[SST_lfbMode >> 2];
+                uint32_t fmt = lm & 0xfu;
+                uint32_t wbuf = (lm >> 4) & 3u;
+                if (lfb_direct && ((lm & 0x1800u) == 0u) && fmt <= 2u && wbuf != 2u) {
+                    if (batch_tris) flush_pending();
+                    if (!lfb_phys) lfb_phys = calloc(1, VSHM_LFB_SIZE);
+                    uint8_t *lp = lfb_phys;
+                    uint8_t *lg = lfb_gen;
+                    uint8_t gen = cur_lfb_gen;
+                    uint16_t gen2 = (uint16_t)gen | ((uint16_t)gen << 8);
+                    uint32_t wpx = lfb_written_px;
+                    int lx0 = lfb_x0, ly0 = lfb_y0, lx1 = lfb_x1, ly1 = lfb_y1;
+                    int ld = lfb_dirty;
+                    int ww = W, hh = H;
+                    uint32_t k0 = k;
+                    while (k < cnt) {
+                        uint64_t r2 = chunk[k];
+                        uint32_t o2 = (uint32_t)r2 & 0xffffffu;
+                        if (__builtin_expect(o2 < SST_LFB_BASE || o2 >= SST_TEX_BASE, 0)) break;
+                        uint32_t rel = o2 - SST_LFB_BASE;
+                        uint32_t v2 = (uint32_t)(r2 >> 32);
+                        if (__builtin_expect((rel & 3u) == 0u && rel + 4u <= VSHM_LFB_SIZE, 1)) {
+                            memcpy(lp + rel, &v2, 4);
+                            int x = (int)((rel & 2047u) >> 1);
+                            int y = (int)(rel >> 11);
+                            if (__builtin_expect((uint32_t)x < (uint32_t)ww && (uint32_t)y < (uint32_t)hh &&
+                                                 (uint32_t)x < 1024u && (uint32_t)y < 1024u, 1)) {
+                                if (x < lx0) lx0 = x;
+                                if (y < ly0) ly0 = y;
+                                int rx = x + 2;
+                                if (rx > ww) rx = ww;
+                                if (rx > 1024) rx = 1024;
+                                if (rx > lx1) lx1 = rx;
+                                if (y + 1 > ly1) ly1 = y + 1;
+                                uint32_t gidx = ((uint32_t)y << 10) | (uint32_t)x;
+                                uint16_t prev2;
+                                memcpy(&prev2, lg + gidx, 2);
+                                if (__builtin_expect(prev2 != gen2, 1)) {
+                                    if (__builtin_expect(rx > x + 1, 1)) {
+                                        memcpy(lg + gidx, &gen2, 2);
+                                        wpx += (uint32_t)((prev2 & 0xffu) != gen) + (uint32_t)((prev2 >> 8) != gen);
+                                    } else if ((prev2 & 0xffu) != gen) {
+                                        lg[gidx] = gen;
+                                        wpx++;
+                                    }
+                                }
+                                ld = 1;
+                            }
+                        } else {
+                            if (lx1 > ww) lx1 = ww;
+                            lfb_x0 = lx0; lfb_y0 = ly0; lfb_x1 = lx1; lfb_y1 = ly1; lfb_dirty = ld;
+                            lfb_written_px = wpx;
+                            lfb_write(o2, v2);
+                            n_lfbw--; /* counted by run below */
+                            lx0 = lfb_x0; ly0 = lfb_y0; lx1 = lfb_x1; ly1 = lfb_y1; ld = lfb_dirty;
+                            wpx = lfb_written_px;
+                            gen = cur_lfb_gen;
+                            gen2 = (uint16_t)gen | ((uint16_t)gen << 8);
+                        }
+                        k++;
+                    }
+                    uint32_t run = k - k0;
+                    if (lx1 > ww) lx1 = ww;
+                    lfb_x0 = lx0; lfb_y0 = ly0; lfb_x1 = lx1; lfb_y1 = ly1; lfb_dirty = ld;
+                    lfb_written_px = wpx;
+                    n_lfbw += run;
+                    tail += run;
+                    consumed_live += run;
+                    b += run;
+                    if (b >= next_tail_b) {
+                        publish_tail(tail);
+                        next_tail_b = b + 2048u;
+                    }
+                    continue;
+                }
+            } else {
+                /* Inline fast burst for contiguous TMU texture downloads (Blood, Quake, SW, Carma) */
+                if (batch_tris && ((fbi[SST_fbzColorPath >> 2] >> 27) & 1u)) flush_pending();
+                if (tex_layout_dirty) {
+                    sst_compute_tex_layout(&cached_tex_layout);
+                    tex_layout_dirty = 0;
+                }
+                const sst_tex_layout_t *L = &cached_tex_layout;
+                uint32_t tm = tmu[SST_textureMode >> 2], tl = tmu[SST_tLOD >> 2];
+                uint32_t swap_bits = (tl >> 25) & 3u;
+                int bpp_shift = L->bpp_shift;
+                int t8_linear = (tm & 0x80000000u) != 0u;
+                int lodsplit = L->lodsplit, lododd = L->lododd;
+                uint8_t *tp = tmu_phys;
+                uint32_t *pe = tmu_page_epoch;
+                uint32_t new_epoch = tmu_epoch + 1u;
+                int any_changed = 0;
+                uint32_t k0 = k;
+                while (k < cnt) {
+                    uint64_t r2 = chunk[k];
+                    uint32_t o2 = (uint32_t)r2 & 0xffffffu;
+                    if (__builtin_expect(o2 < SST_TEX_BASE, 0)) break;
+                    uint32_t tmunum = (o2 >> 21) & 3u;
+                    if (__builtin_expect(tmunum == 0u, 1)) {
+                        uint32_t dl = (o2 - SST_TEX_BASE) & 0x1fffffu;
+                        uint32_t lod = (dl >> 17) & 0xfu;
+                        if (__builtin_expect(lod <= 8u && (!lodsplit || (((int)lod & 1) == lododd)), 1)) {
+                            uint32_t t = (dl >> 9) & 0xffu;
+                            if (__builtin_expect((int)t < L->lod_h[lod], 1)) {
+                                uint32_t valid_row_bytes = (uint32_t)L->lod_w[lod] << bpp_shift;
+                                uint32_t col_bytes;
+                                if (bpp_shift == 1) col_bytes = dl & 0x1fcu;
+                                else if (t8_linear) col_bytes = dl & 0xfcu;
+                                else                col_bytes = (dl & 0x1f8u) >> 1;
+                                if (__builtin_expect(col_bytes < valid_row_bytes, 1)) {
+                                    uint32_t v2 = (uint32_t)(r2 >> 32);
+                                    if (__builtin_expect(swap_bits != 0u, 0)) {
+                                        if (swap_bits & 1u) v2 = __builtin_bswap32(v2);
+                                        if (swap_bits & 2u) v2 = (v2 >> 16) | (v2 << 16);
+                                    }
+                                    uint32_t row_stride = (uint32_t)L->lod_mem_w[lod] << bpp_shift;
+                                    uint32_t nbytes = valid_row_bytes - col_bytes;
+                                    if (nbytes > 4u) nbytes = 4u;
+                                    uint32_t dst = (L->lod_off[lod] + t * row_stride + col_bytes) & (VSHM_TMU0_SIZE - 1);
+                                    if (__builtin_expect(nbytes == 4u && (dst & 3u) == 0u, 1)) {
+                                        uint32_t prev;
+                                        memcpy(&prev, tp + dst, 4);
+                                        if (prev != v2) {
+                                            memcpy(tp + dst, &v2, 4);
+                                            pe[dst >> TMU_PAGE_SHIFT] = new_epoch;
+                                            any_changed = 1;
+                                        }
+                                    } else {
+                                        uint8_t bytes[4] = { (uint8_t)v2, (uint8_t)(v2 >> 8), (uint8_t)(v2 >> 16), (uint8_t)(v2 >> 24) };
+                                        int c = 0;
+                                        for (uint32_t i = 0; i < nbytes; i++) {
+                                            uint32_t idx2 = (dst + i) & (VSHM_TMU0_SIZE - 1);
+                                            if (tp[idx2] != bytes[i]) { tp[idx2] = bytes[i]; c = 1; }
+                                        }
+                                        if (c) {
+                                            pe[dst >> TMU_PAGE_SHIFT] = new_epoch;
+                                            pe[((dst + nbytes - 1u) & (VSHM_TMU0_SIZE - 1)) >> TMU_PAGE_SHIFT] = new_epoch;
+                                            any_changed = 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    k++;
+                }
+                if (any_changed) {
+                    tmu_epoch = new_epoch;
+                    tex_dirty = 1;
+                }
+                uint32_t run = k - k0;
+                n_texw += run;
+                tail += run;
+                consumed_live += run;
+                b += run;
+                if (b >= next_tail_b) {
+                    publish_tail(tail);
+                    next_tail_b = b + 2048u;
+                }
+                continue;
+            }
+        }
+        vshm_entry_t ev = { (uint32_t)raw, (uint32_t)(raw >> 32) };
+        need_tail_sync = 0;
+        if (!even_only || (tail & 1u) == 0) process_entry(&ev);
+        tail++;
+        consumed_live++;
+        k++;
+        b++;
+        if (need_tail_sync || b >= next_tail_b) {
+            if (need_tail_sync && ((int32_t)(hdr->head - tail) > 0))
+                prof_swaps_with_lag++;
+            publish_tail(tail);
+            if (b >= next_tail_b) next_tail_b = b + 2048u;
+        }
+    }
+    *tail_p = tail; *consumed_p = consumed_live; *b_p = b; *next_tail_b_p = next_tail_b;
 }
 
 int main(int argc, char **argv) {
@@ -2297,10 +3616,24 @@ int main(int argc, char **argv) {
     } else if (phys >= 0) {
         if (!iomem_reserved_ok()) { fprintf(stderr, "refusing /dev/mem: /proc/iomem lacks '40000000-5fffffff : reserved'\n"); return 1; }
         if ((uint64_t)phys < VSHM_PL_WINDOW_BASE || (uint64_t)phys + VSHM_SIZE - 1 > VSHM_PL_WINDOW_END) { fprintf(stderr, "phys slice outside reserved window\n"); return 1; }
-        int fd = open("/dev/mem", O_RDWR | O_SYNC); if (fd < 0) { perror("/dev/mem"); return 1; }
-        base = mmap(NULL, VSHM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)phys);
-        if (base == MAP_FAILED) { perror("mmap /dev/mem"); return 1; }
-        printf("backend=phys addr=0x%llx iomem=reserved-ok\n", phys);
+        char uio_desc[384] = "";
+        base = try_map_uio_wc((uint64_t)phys, uio_desc, sizeof uio_desc);
+        if (base) {
+            ring_is_wc = 1;
+            printf("shm: %s phys=0x%llx\n", uio_desc, (unsigned long long)phys);
+            fflush(stdout);
+        } else {
+            const char *ms = getenv("VOODOO_MEM_SYNC");
+            int mem_flags = (ms && ms[0] == '1') ? (O_RDWR | O_SYNC) : O_RDWR;
+            int fd = open("/dev/mem", mem_flags); if (fd < 0) { perror("/dev/mem"); return 1; }
+            ring_is_wc = 0;
+            printf("shm: /dev/mem phys=0x%llx mode=%s\n", (unsigned long long)phys,
+                   (mem_flags & O_SYNC) ? "O_SYNC(Device-nGnRE)" : "no-map(Device-nGnRE)");
+            fflush(stdout);
+            base = mmap(NULL, VSHM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)phys);
+            if (base == MAP_FAILED) { perror("mmap /dev/mem"); return 1; }
+        }
+        printf("backend=phys addr=0x%llx iomem=reserved-ok wc=%d\n", phys, ring_is_wc);
     } else { fprintf(stderr, "need --shm or --phys\n"); return 1; }
     hdr = (vshm_hdr_t *)(base + VSHM_HDR_OFF);
     if (hdr->magic != VSHM_MAGIC) {
@@ -2364,7 +3697,7 @@ int main(int argc, char **argv) {
         fflush(stdout);
     }
     hdr->flags |= DAEMON_ALIVE_FLAG;
-    __sync_synchronize();
+    dma_wmb_flush();
 
     /* replay: consume [tail, head). Remember the span so bench can replay it. */
     uint32_t start_tail = hdr->tail, end_head = hdr->head;
@@ -2422,7 +3755,7 @@ int main(int argc, char **argv) {
              * from previous runs so plane 37 does not lock onto saved_fb (MiSTer menu). */
             hdr->voodoo_active = 0;
             hdr->fbiInit[0] = 0;
-            __sync_synchronize();
+            dma_wmb_flush();
         }
         uint32_t tail = hdr->tail;
         uint32_t idx = tail % n;
@@ -2441,7 +3774,7 @@ int main(int argc, char **argv) {
                 tmu_direct = (fl & 2u) ? 1 : 0;
                 lfb_direct = (fl & 1u) ? 1 : 0;
                 *flags_p = fl | DAEMON_ALIVE_FLAG;
-                __sync_synchronize();
+                dma_wmb_flush();
                 printf("live: re-asserted DAEMON_ALIVE_FLAG (PL reset? head=%u tail=%u)\n", hdr->head, tail);
                 fflush(stdout);
             }
@@ -2464,9 +3797,12 @@ int main(int argc, char **argv) {
                         if (live_mode) live_visibility();
                         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
                         glViewport(0, 0, W, H);
+    cached_inv_w2 = 2.0f / (float)W;
+    cached_inv_h2 = 2.0f / (float)H;
                         cur_pi = NULL;
                         cur_tex_slot = -1;
                         gl_state_valid = 0;
+                        vbo_attribs_bound = 0;
                         glEnableVertexAttribArray(1);
                         glEnableVertexAttribArray(2);
                         glEnableVertexAttribArray(3);
@@ -2479,44 +3815,57 @@ int main(int argc, char **argv) {
                 if (live_mode) live_visibility();
                 hdr->cons_heartbeat++;
                 double ti0 = now_ms();
-                usleep(hdr->voodoo_active ? 50 : 200);
+                if (hdr->voodoo_active) {
+                    /* Brief spin-poll (~200 us) before sleeping to eliminate usleep(15) wake latency
+                     * when guest polls sync_req or streams FIFO bursts. */
+                    int woke = 0;
+                    for (int spin = 0; spin < 4096; spin++) {
+                        if (__atomic_load_n(&hdr->head, __ATOMIC_ACQUIRE) != tail) { woke = 1; break; }
+#if defined(__aarch64__)
+                        __asm__ volatile("yield" ::: "memory");
+#elif defined(__x86_64__)
+                        __asm__ volatile("pause" ::: "memory");
+#endif
+                        if ((spin & 63) == 63 && (now_ms() - ti0) >= 0.20) break;
+                    }
+                    if (!woke) usleep(15);
+                } else {
+                    usleep(200);
+                }
                 prof_idle_ms += (now_ms() - ti0);
             } else {
+                dma_rmb();
                 lfb_front_idle_since = 0.0;
                 if ((uint32_t)avail > prof_max_lag) prof_max_lag = (uint32_t)avail;
                 uint32_t lim = (uint32_t)avail > 65536u ? 65536u : (uint32_t)avail;
-                uint64_t chunk[256];
+                uint64_t chunk[2048];
                 uint32_t b = 0;
+                uint32_t next_tail_b = 2048u;
                 while (b < lim) {
                     uint32_t cnt = lim - b;
-                    if (cnt > 256u) cnt = 256u;
+                    if (cnt > 2048u) cnt = 2048u;
                     double tr0 = now_ms();
-                    for (uint32_t k = 0; k < cnt; k++) {
-                        chunk[k] = *(const volatile uint64_t *)&ring[idx];
-                        if (++idx == n) idx = 0;
+                    uint32_t first = n - idx;
+                    uint32_t c1 = (first >= cnt) ? cnt : first;
+                    ring_copy_u64(chunk, (const volatile uint64_t *)&ring[idx], c1);
+                    idx += c1;
+                    if (idx == n) idx = 0;
+                    if (c1 < cnt) {
+                        uint32_t rem = cnt - c1;
+                        ring_copy_u64(chunk + c1, (const volatile uint64_t *)&ring[0], rem);
+                        idx = rem;
                     }
                     double tr1 = now_ms();
                     prof_ring_rd_ms += (tr1 - tr0);
-                    double fl_before = prof_flush_ms, bl_before = prof_blit_ms, pr_before = prof_present_ms;
-                    for (uint32_t k = 0; k < cnt; k++, b++) {
-                        uint64_t raw = chunk[k];
-                        vshm_entry_t ev = { (uint32_t)raw, (uint32_t)(raw >> 32) };
-                        need_tail_sync = 0;
-                        if (!even_only || (tail & 1u) == 0) process_entry(&ev);
-                        tail++;
-                        consumed_live++;
-                        if (need_tail_sync || (b & 2047u) == 2047u) {
-                            if (need_tail_sync && ((int32_t)(hdr->head - tail) > 0))
-                                prof_swaps_with_lag++;
-                            __atomic_store_n(&hdr->tail, tail, __ATOMIC_RELEASE);
-                        }
-                    }
+                    double fl_before = prof_flush_ms, bl_before = prof_blit_ms, pr_before = prof_present_ms, lf_before = prof_lfb_ms;
+                    int log_active = (verbose || live_log != NULL);
+                    consume_ring_chunk(chunk, cnt, even_only, log_active, &tail, &consumed_live, &b, &next_tail_b);
                     double tr2 = now_ms();
-                    double sub_ms = (prof_flush_ms - fl_before) + (prof_blit_ms - bl_before) + (prof_present_ms - pr_before);
+                    double sub_ms = (prof_flush_ms - fl_before) + (prof_blit_ms - bl_before) + (prof_present_ms - pr_before) + (prof_lfb_ms - lf_before);
                     double parse_dt = (tr2 - tr1) - sub_ms;
                     if (parse_dt > 0.0) prof_parse_ms += parse_dt;
                 }
-                __atomic_store_n(&hdr->tail, tail, __ATOMIC_RELEASE);
+                publish_tail(tail);
             }
             clock_gettime(CLOCK_MONOTONIC, &now);
             double dt = (now.tv_sec - last.tv_sec) + (now.tv_nsec - last.tv_nsec) / 1e9;
@@ -2532,16 +3881,17 @@ int main(int argc, char **argv) {
         lfb_composite();
         glFinish();
         *(volatile uint32_t *)&hdr->flags &= ~DAEMON_ALIVE_FLAG;
-        __sync_synchronize();
+        dma_wmb_flush();
         pace_print();
-        printf("prof: swaps=%u n_lfb_sync=%u n_nop=%u blit_ms=%.1f (%.2f/f) present_ms=%.1f (%.2f/f) batches=%u draws=%u texuploads=%u hits=%u misses=%u shaders=%d\n",
-               n_swap, n_lfb_sync, n_nop_cmds, prof_blit_ms, n_swap ? prof_blit_ms / n_swap : 0.0, prof_present_ms, n_swap ? prof_present_ms / n_swap : 0.0, n_batches, n_draws, tex_uploads, tex_cache_hits, tex_cache_misses, prog_compiles);
-        printf("prof_detail: ring_rd=%.1fms (%.2f/f) parse=%.1fms (%.2f/f) gl_flush=%.1fms (%.2f/f) idle=%.1fms (%.2f/f) max_lag=%u swaps_with_lag=%u\n",
+        printf("prof: swaps=%u n_lfb_sync=%u n_nop=%u blit_ms=%.1f (%.2f/f) present_ms=%.1f (%.2f/f) batches=%u draws=%u texuploads=%u hits=%u misses=%u shaders=%d rekey=%u fdirty=%u subimg=%u\n",
+               n_swap, n_lfb_sync, n_nop_cmds, prof_blit_ms, n_swap ? prof_blit_ms / n_swap : 0.0, prof_present_ms, n_swap ? prof_present_ms / n_swap : 0.0, n_batches, n_draws, tex_uploads, tex_cache_hits, tex_cache_misses, prog_compiles, tex_content_rekeys, tex_false_dirty_skips, tex_subimage_reuses);
+        printf("prof_detail: ring_rd=%.1fms (%.2f/f) parse=%.1fms (%.2f/f) gl_flush=%.1fms (%.2f/f) lfb_comp=%.1fms (%.2f/f) idle=%.1fms (%.2f/f) max_lag=%u swaps_with_lag=%u vbo_ring=%d wc=%d\n",
                prof_ring_rd_ms, n_swap ? prof_ring_rd_ms / n_swap : 0.0,
                prof_parse_ms, n_swap ? prof_parse_ms / n_swap : 0.0,
                prof_flush_ms, n_swap ? prof_flush_ms / n_swap : 0.0,
+               prof_lfb_ms, n_swap ? prof_lfb_ms / n_swap : 0.0,
                prof_idle_ms, n_swap ? prof_idle_ms / n_swap : 0.0,
-               prof_max_lag, prof_swaps_with_lag);
+               prof_max_lag, prof_swaps_with_lag, use_vbo_ring, ring_is_wc);
         printf("live: stopped head=%u tail=%u consumed=%u swaps=%u tris=%u fastfills=%u lfbwrites=%u texwrites=%u alt_remap=%u gl_errors=%u active=%u\n",
                hdr->head, hdr->tail, consumed_live, n_swap, n_tri, n_fill, n_lfbw, n_texw, n_alt_remap, gl_err_count, hdr->voodoo_active);
         printf("hist: lfb=%u tex=%u other=%u\n", hist_lfb, hist_tex, hist_other);

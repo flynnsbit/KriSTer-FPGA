@@ -206,7 +206,7 @@ module mob
     logic [31:0] memory_outstanding;
     store_entry_t sb_entries[NST];
     logic sb_address_valid, sb_data_valid, sb_address_valid_raw, sb_data_valid_raw;
-    logic sb_address_device, sb_address_alloc, sb_address_cache_maint;
+    logic sb_address_device, sb_address_alloc, sb_address_cache_maint, sb_address_cm_fast;
     logic [28:0] sb_address_next_qword;
     logic dtlb_maint_valid, dtlb_maint_all;
     logic [31:0] dtlb_maint_linear;
@@ -276,7 +276,8 @@ module mob
     logic arriving_no_rrf_merge, arriving_fast_alu_ok;
     logic [NL-1:0] arriving_slot_match;
     logic [$clog2(NL)-1:0] arriving_slot_index;
-    logic arrival_direct_live, fwd_select_arrival, arrival_fwd_active;
+    logic arrival_direct_live, arrival_fwd_active;
+    (* max_fanout = 16 *) logic fwd_select_arrival;
     logic io_launch, io_launch_ready, io_fragment_valid, io_drained;
     logic [31:0] io_launch_data;
     memory_request_t io_fragment;
@@ -373,7 +374,7 @@ module mob
         .STORES            (NST),
         .DATA_BYTES        (DCU_BYTES),
         .CACHEABLE_LIMIT   (CACHEABLE_LIMIT),
-        .PIPELINE_STORES   (!SHARED_AGU),
+        .PIPELINE_STORES   (!SHARED_AGU || (NST >= 8)),
         .USE_RAW_DATA_VALID(1'b1),
         .SINGLE_ROTATOR    (STORE_SINGLE_ROTATOR),
         .COALESCE_QWORD    (DCU_BYTES == 8 && !SHARED_AGU),
@@ -409,6 +410,8 @@ module mob
         .address_size        (sta_payload.size),
         .address_fence       (sta_payload.op[4]),
         .address_cache_maint (sb_address_cache_maint),
+        .address_cm_fast_en  (1'b1),
+        .address_cm_fast     (sb_address_cm_fast),
         .address_canceled    (sta_payload.canceled),
         .address_alloc       (sb_address_alloc),
         .address_value       (sb_address_value),
@@ -742,7 +745,7 @@ module mob
             {direct_phys[31:3], 3'b000} : {direct_phys[31:2], 2'b00};
         direct_request.owner = MEMORY_LOAD;
         direct_request.wide = direct_use_wide;
-        direct_request.index = arrival_direct_q.index;
+        direct_request.index = ($clog2((NL > NST) ? NL : NST))'(arrival_direct_q.index);
         direct_request.slot_gen = lb_slot_gen[arrival_direct_q.index];
         direct_request.be = direct_use_wide ?
             (direct_required_bytes << arrival_direct_q.address[2:0]) :
@@ -973,7 +976,7 @@ module mob
         if (lb_entries[j].phase == LB_READY &&
             !(arrival_direct_q.valid && arrival_direct_q.index == ($clog2(NL))'(j)) &&
             !(held_presented && held_request.owner == MEMORY_LOAD &&
-              held_request.index == ($clog2(NL))'(j))) begin
+              held_request.index == ($clog2((NL > NST) ? NL : NST))'(j))) begin
             load_blocked    = |(lb_older_sb_q[j] & sb_block_vec);
             has_older_store = |(lb_older_sb_q[j] & sb_live_vec);
             if (!load_blocked && (!lb_entries[j].device ||
@@ -1268,6 +1271,9 @@ module mob
         sb_address_alloc = sta_payload.alloc_line && !cr0_cd && !p1_res.resolved_dev &&
             !(sta_payload.needs_translation && p1_res.dtlb_pwt);
         sb_address_cache_maint = sta_payload.cache_maint;
+        sb_address_cm_fast = reset_n && !init_valid && sta_execute && sta_status_grant &&
+            !smc_probe2_valid_q && !sta_fault && (sta_payload.kind == U_STA) &&
+            sta_payload.op[4] && sta_payload.cache_maint && !sta_payload.canceled;
         sb_data_macro = std_payload.macrotag;
         sb_address_macro = sta_payload.macrotag;
         sb_data_value = std_packed_data;
@@ -1355,6 +1361,9 @@ module mob
                 sb_entries[x].store_id[3:0] == std_payload.u.sb_idx)
                 std_store_found_sim = 1'b1;
         end
+        if (sta_execute && (sta_payload.kind == U_STA) && sta_payload.op[4] && sta_payload.cache_maint)
+            assert (!sta_payload.needs_translation)
+                else $fatal(1, "MOB cache_maint STA unexpectedly requested DTLB translation");
         if (io_launch)
             assert (serial_active && rob_oldest_macro_tag == memory_payload.macrotag)
             else $fatal(1, "Scalar IO lacks nonspeculative permission");
@@ -1382,7 +1391,7 @@ module mob
             memory_candidate.address = sb_fragment_address;
             memory_candidate.tag = sb_fragment_tag;
             memory_candidate.owner = MEMORY_STORE;
-            memory_candidate.index = ($clog2(NL))'(sb_issue_index);
+            memory_candidate.index = ($clog2((NL > NST) ? NL : NST))'(sb_issue_index);
             memory_candidate.data = 64'(sb_fragment_data);
             memory_candidate.be = 8'(sb_fragment_be);
             memory_candidate.write = 1;
@@ -1402,7 +1411,7 @@ module mob
             memory_candidate.be = 8'(load_fragment_be);
             memory_candidate.tag = lb_entries[dispatch_index].tag;
             memory_candidate.owner = MEMORY_LOAD;
-            memory_candidate.index = ($clog2(NL))'(dispatch_index);
+            memory_candidate.index = ($clog2((NL > NST) ? NL : NST))'(dispatch_index);
             memory_candidate.slot_gen = lb_slot_gen[dispatch_index];
             memory_candidate.bypass = lb_entries[dispatch_index].device;
             memory_candidate.wide = load_fragment_wide;

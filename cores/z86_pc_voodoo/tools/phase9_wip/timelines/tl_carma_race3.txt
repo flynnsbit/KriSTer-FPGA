@@ -1,0 +1,17 @@
+20 key esc
+32 key esc
+45 key enter
+60 key enter
+75 key enter
+90 key enter
+105 key enter
+120 key enter
+135 key enter
+150 key enter
+165 key up
+167 key up
+169 key up
+171 key up
+173 key right
+175 key up
+177 key up

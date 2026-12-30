@@ -501,27 +501,14 @@ always @(posedge clk) begin
 end
 
 // Keyboard timeout counter (detects stuck communication)
-reg [25:0] keyb_timeout;
-always @(posedge clk) begin
-    if(rst_n == 1'b0)                                                       keyb_timeout <= 26'h0;
-    else if(keyb_state == PS2_SEND_INHIBIT || keyb_state == PS2_RECV_START) keyb_timeout <= 26'h3FFFFFF;  // ~1.3 seconds @ 50MHz
-    else if(keyb_state == PS2_IDLE)                                         keyb_timeout <= 26'h0;
-    else if(keyb_timeout > 26'd0)                                           keyb_timeout <= keyb_timeout - 26'd1;
-end
+wire [25:0] keyb_timeout;
+// (instantiated after state/localparam declarations below)
 
 wire keyb_timeout_reset = keyb_timeout == 26'd1;  // Timeout occurred
 
 // Keyboard timer for protocol timing
-reg [12:0] keyb_timer;
-always @(posedge clk) begin
-    if(rst_n == 1'b0)                           keyb_timer <= 13'd0;
-    else if(keyb_timeout_reset)                 keyb_timer <= 13'd0;
-
-    else if(keyb_state == PS2_SEND_INHIBIT)     keyb_timer <= 13'd8191;  // ~164us @ 50MHz
-    else if(keyb_state == PS2_WAIT_START)       keyb_timer <= 13'd8191;
-
-    else if(keyb_timer > 13'd0)                 keyb_timer <= keyb_timer - 13'd1;
-end
+wire [12:0] keyb_timer;
+// (instantiated after state/localparam declarations below)
 
 // Keyboard bit counter for serial communication
 reg [3:0] keyb_bit_counter;
@@ -791,26 +778,14 @@ always @(posedge clk) begin
 end
 
 // Mouse timeout counter
-reg [25:0] mouse_timeout;
-always @(posedge clk) begin
-    if(rst_n == 1'b0)                                                           mouse_timeout <= 26'h0;
-    else if(mouse_state == PS2_SEND_INHIBIT || mouse_state == PS2_RECV_START)   mouse_timeout <= 26'h3FFFFFF;
-    else if(mouse_state == PS2_IDLE)                                            mouse_timeout <= 26'h0;
-    else if(mouse_timeout > 26'd0)                                              mouse_timeout <= mouse_timeout - 26'd1;
-end
+wire [25:0] mouse_timeout;
+// (instantiated after state/localparam declarations below)
 
 wire mouse_timeout_reset = mouse_timeout == 26'd1;
 
 // Mouse timer for protocol timing
-reg [12:0] mouse_timer;
-always @(posedge clk) begin
-    if(rst_n == 1'b0)                           mouse_timer <= 13'd0;
-    else if(mouse_timeout_reset)                mouse_timer <= 13'd0;
-    else if(mouse_state == PS2_SEND_INHIBIT)    mouse_timer <= 13'd8191;
-    else if(mouse_state == PS2_WAIT_START)      mouse_timer <= 13'd8191;
-
-    else if(mouse_timer > 13'd0)                mouse_timer <= mouse_timer - 13'd1;
-end
+wire [12:0] mouse_timer;
+// (instantiated after state/localparam declarations below)
 
 // Mouse bit counter
 reg [3:0] mouse_bit_counter;
@@ -927,5 +902,39 @@ mouse_fifo(
 
 
 //------------------------------------------------------------------------------
+
+
+// DSP48E2 counters placed after PS2_* localparam and state declarations for Verilog-2001/Vivado:
+dsp_cnt48 #(.W(26)) u_ps2_keyb_timeout (
+    .clk(clk), .rst_n(rst_n), .clr(keyb_state == PS2_IDLE),
+    .load_en(keyb_state == PS2_SEND_INHIBIT || keyb_state == PS2_RECV_START),
+    .load_val(26'h3FFFFFF),
+    .en(|keyb_timeout), .sub(1'b1), .step(26'd0), .cin(1'b1),
+    .q(keyb_timeout)
+);
+
+dsp_cnt48 #(.W(13)) u_ps2_keyb_timer (
+    .clk(clk), .rst_n(rst_n), .clr(keyb_timeout_reset),
+    .load_en(keyb_state == PS2_SEND_INHIBIT || keyb_state == PS2_WAIT_START),
+    .load_val(13'd8191),
+    .en(|keyb_timer), .sub(1'b1), .step(13'd0), .cin(1'b1),
+    .q(keyb_timer)
+);
+
+dsp_cnt48 #(.W(26)) u_ps2_mouse_timeout (
+    .clk(clk), .rst_n(rst_n), .clr(mouse_state == PS2_IDLE),
+    .load_en(mouse_state == PS2_SEND_INHIBIT || mouse_state == PS2_RECV_START),
+    .load_val(26'h3FFFFFF),
+    .en(|mouse_timeout), .sub(1'b1), .step(26'd0), .cin(1'b1),
+    .q(mouse_timeout)
+);
+
+dsp_cnt48 #(.W(13)) u_ps2_mouse_timer (
+    .clk(clk), .rst_n(rst_n), .clr(mouse_timeout_reset),
+    .load_en(mouse_state == PS2_SEND_INHIBIT || mouse_state == PS2_WAIT_START),
+    .load_val(13'd8191),
+    .en(|mouse_timer), .sub(1'b1), .step(13'd0), .cin(1'b1),
+    .q(mouse_timer)
+);
 
 endmodule

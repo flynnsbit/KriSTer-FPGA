@@ -12,7 +12,7 @@
  * The top 16 MB is unused by any documented core. */
 #define VSHM_PL_WINDOW_BASE   0x40000000u
 #define VSHM_PL_WINDOW_END    0x5FFFFFFFu
-#define VSHM_PHYS_BASE        0x5F000000u
+#define VSHM_PHYS_BASE        0x4E000000u
 #define VSHM_SIZE             0x01000000u   /* 16 MB */
 
 #define VSHM_MAGIC            0x31584456u   /* "VDX1" little-endian */

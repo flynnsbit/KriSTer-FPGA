@@ -92,6 +92,57 @@ module control_registers
     logic        snapshot_valid;
 
     logic [39:0] pmc[2];
+    logic        tsc_wr_lo, tsc_wr_hi, tsc_inc_en, tsc_lo_max;
+    logic        pmc0_wr_lo, pmc0_wr_hi, pmc0_load, pmc0_inc_en;
+    logic        pmc1_wr_lo, pmc1_wr_hi, pmc1_load, pmc1_inc_en;
+    logic [39:0] pmc0_load_val, pmc1_load_val;
+    assign tsc_wr_lo  = write_accept && (write_index == CREG_TSC_LOW);
+    assign tsc_wr_hi  = write_accept && (write_index == CREG_TSC_HIGH);
+    assign tsc_inc_en = !tsc_wr_lo && !tsc_wr_hi;
+    assign tsc_lo_max = &tsc[31:0];
+
+    dsp_cnt48 #(.W(32)) u_tsc_lo (
+        .clk(clk),
+        .rst_n(RESET_TSC[31:0] == 32'd0 ? reset_n : 1'b1),
+        .clr(1'b0),
+        .load_en((RESET_TSC[31:0] != 32'd0 && !reset_n) || tsc_wr_lo),
+        .load_val((RESET_TSC[31:0] != 32'd0 && !reset_n) ? RESET_TSC[31:0] : write_data),
+        .en(tsc_inc_en), .sub(1'b0), .step(32'd0), .cin(1'b1),
+        .q(tsc[31:0])
+    );
+    dsp_cnt48 #(.W(32)) u_tsc_hi (
+        .clk(clk),
+        .rst_n(RESET_TSC[63:32] == 32'd0 ? reset_n : 1'b1),
+        .clr(1'b0),
+        .load_en((RESET_TSC[63:32] != 32'd0 && !reset_n) || tsc_wr_hi),
+        .load_val((RESET_TSC[63:32] != 32'd0 && !reset_n) ? RESET_TSC[63:32] : write_data),
+        .en(tsc_inc_en && tsc_lo_max), .sub(1'b0), .step(32'd0), .cin(1'b1),
+        .q(tsc[63:32])
+    );
+
+    assign pmc0_wr_lo    = !hw_db_we && write_accept && !ram_w_hit && (write_index == CREG_PMC0_LOW);
+    assign pmc0_wr_hi    = !hw_db_we && write_accept && !ram_w_hit && (write_index == CREG_PMC0_HIGH);
+    assign pmc0_load     = pmc0_wr_lo || pmc0_wr_hi;
+    assign pmc0_load_val = pmc0_wr_lo ? {{8{write_data[31]}}, write_data} : {write_data[7:0], pmc[0][31:0]};
+    assign pmc0_inc_en   = !(write_accept && (write_index == CREG_PMC0_LOW || write_index == CREG_PMC0_HIGH)) && (pmc_inc0 != 6'd0);
+    dsp_cnt48 #(.W(40)) u_pmc0 (
+        .clk(clk), .rst_n(reset_n), .clr(1'b0),
+        .load_en(pmc0_load), .load_val(pmc0_load_val),
+        .en(pmc0_inc_en), .sub(1'b0), .step({34'd0, pmc_inc0}), .cin(1'b0),
+        .q(pmc[0])
+    );
+
+    assign pmc1_wr_lo    = !hw_db_we && write_accept && !ram_w_hit && (write_index == CREG_PMC1_LOW);
+    assign pmc1_wr_hi    = !hw_db_we && write_accept && !ram_w_hit && (write_index == CREG_PMC1_HIGH);
+    assign pmc1_load     = pmc1_wr_lo || pmc1_wr_hi;
+    assign pmc1_load_val = pmc1_wr_lo ? {{8{write_data[31]}}, write_data} : {write_data[7:0], pmc[1][31:0]};
+    assign pmc1_inc_en   = !(write_accept && (write_index == CREG_PMC1_LOW || write_index == CREG_PMC1_HIGH)) && (pmc_inc1 != 6'd0);
+    dsp_cnt48 #(.W(40)) u_pmc1 (
+        .clk(clk), .rst_n(reset_n), .clr(1'b0),
+        .load_en(pmc1_load), .load_val(pmc1_load_val),
+        .en(pmc1_inc_en), .sub(1'b0), .step({34'd0, pmc_inc1}), .cin(1'b0),
+        .q(pmc[1])
+    );
     logic [31:0] perfevtsel_q[2];
     logic [9:0]  debugctl_q;
     logic [31:0] dr_q[4], dr6_q, dr7_q, altdr6_q;
@@ -433,11 +484,8 @@ module control_registers
 `endif
     always_ff @(posedge clk) begin
         if (!reset_n) begin
-            tsc <= RESET_TSC;
             high_snapshot <= 32'd0;
             snapshot_valid <= 1'b0;
-            pmc[0] <= 40'd0;
-            pmc[1] <= 40'd0;
             perfevtsel_q[0] <= 32'd0;
             perfevtsel_q[1] <= 32'd0;
             crbus_valid_q <= 128'd0;
@@ -473,13 +521,6 @@ module control_registers
             msr_mask_id_q <= 3'd0;
             msr_query_reply_q <= 32'd0;
         end else begin
-            if (write_accept && write_index == CREG_TSC_LOW)
-                tsc[31:0] <= write_data;
-            else if (write_accept && write_index == CREG_TSC_HIGH)
-                tsc[63:32] <= write_data;
-            else
-                tsc <= tsc + 64'd1;
-
             if (sasz_sync_consume)
                 sasz_override_pending_q <= 1'b0;
             itlb_inv_valid_q <= !clear && sig_cc_accept && itlb_cmd_armed_q;
@@ -524,13 +565,6 @@ module control_registers
                     else msr_query_replied_q <= 1'b1;
                 end
             end
-
-            if (!(write_accept && (write_index == CREG_PMC0_LOW || write_index == CREG_PMC0_HIGH)) &&
-                pmc_inc0 != 6'd0)
-                pmc[0] <= pmc[0] + {34'd0, pmc_inc0};
-            if (!(write_accept && (write_index == CREG_PMC1_LOW || write_index == CREG_PMC1_HIGH)) &&
-                pmc_inc1 != 6'd0)
-                pmc[1] <= pmc[1] + {34'd0, pmc_inc1};
 
             if (cmd_1ce_accept) begin
                 altdr6_q <= 32'h0000_0ff0;
@@ -583,16 +617,8 @@ module control_registers
                         CREG_CR3:       cr3 <= write_data & 32'hffff_f018;
                         CREG_CR2:       cr2 <= write_data;
                         CREG_CR4:       cr4 <= write_data & CR4_VALID_MASK;
-                        CREG_PMC0_LOW: begin
-                            pmc[0][31:0]  <= write_data;
-                            pmc[0][39:32] <= {8{write_data[31]}};
-                        end
-                        CREG_PMC0_HIGH: pmc[0][39:32] <= write_data[7:0];
-                        CREG_PMC1_LOW: begin
-                            pmc[1][31:0]  <= write_data;
-                            pmc[1][39:32] <= {8{write_data[31]}};
-                        end
-                        CREG_PMC1_HIGH: pmc[1][39:32] <= write_data[7:0];
+                        CREG_PMC0_LOW, CREG_PMC0_HIGH,
+                        CREG_PMC1_LOW, CREG_PMC1_HIGH: ; // Handled by u_pmc0 / u_pmc1 DSP48E2 counters.
                         CREG_MSRPLA_ADDR: begin
                             if (write_data[3] && msr_query_replied_q && msr_query_write_q &&
                                 msr_query_reply_q[21] && write_data[31:4] == msr_query_index_q) begin

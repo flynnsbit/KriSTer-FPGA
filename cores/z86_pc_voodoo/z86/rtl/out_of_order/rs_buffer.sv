@@ -1206,7 +1206,7 @@ module rs_buffer
     function automatic preview_sel_t encode_preview_src(
         input logic row_ready, input logic row_dev, input uop_tag_t row_tag,
         input logic [2:0] src_q, input logic [WB_LANES-1:0] wb_m,
-        input logic b0_ok, input logic b1_ok, input logic b2_ok, input logic b3_ok, input logic b4_ok
+        input logic b0_ok, input logic b1_ok, input logic b2_ok, input logic b3_ok
     );
         preview_sel_t r;
         r.ram_sel = COMPACT_MUX8 ? dense_src3(src_q) : src_q;
@@ -1230,8 +1230,6 @@ module rs_buffer
                 r.byp_sel = 3'd4; r.use_byp = 1'b1; r.ready = 1'b1; r.dev = eu_bypass2_payload.device;
             end else if (b3_ok && src_tag_eq(row_tag, eu_bypass3_payload.tag)) begin
                 r.byp_sel = 3'd5; r.use_byp = 1'b1; r.ready = 1'b1; r.dev = eu_bypass3_payload.device;
-            end else if (b4_ok && src_tag_eq(row_tag, eu_bypass4_tag)) begin
-                r.byp_sel = 3'd6; r.use_byp = 1'b1; r.ready = 1'b1; r.dev = 1'b0;
             end
         end
         return r;
@@ -1281,7 +1279,7 @@ module rs_buffer
         return '{data: {hi, lo}, fp_hi: fp};
     endfunction
     function automatic preview_val_t mux_preview_byp(
-        input logic [2:0] byp_sel, input logic only32, input bit has_b4
+        input logic [2:0] byp_sel, input logic only32
     );
         logic [31:0] lo, hi;
         fp_hi22_t fp;
@@ -1293,26 +1291,14 @@ module rs_buffer
                 default: begin lo = eu_bypass3_payload.data[31:0]; hi = eu_bypass3_payload.data[63:32]; fp = eu_bypass3_payload.fp_hi; end
             endcase
         end else begin
-            if (has_b4) begin
-                case (byp_sel)
-                    3'd0:    lo = wb_payload[0].data[31:0];
-                    3'd1:    lo = wb_payload[1].data[31:0];
-                    3'd2:    lo = wb_payload[(WB_LANES > 2) ? 2 : 0].data[31:0];
-                    3'd3:    lo = eu_bypass1_payload.data[31:0];
-                    3'd4:    lo = eu_bypass2_payload.data[31:0];
-                    3'd5:    lo = eu_bypass3_payload.data[31:0];
-                    default: lo = eu_bypass4_data;
-                endcase
-            end else begin
-                case (byp_sel)
-                    3'd0:    lo = wb_payload[0].data[31:0];
-                    3'd1:    lo = wb_payload[1].data[31:0];
-                    3'd2:    lo = wb_payload[(WB_LANES > 2) ? 2 : 0].data[31:0];
-                    3'd3:    lo = eu_bypass1_payload.data[31:0];
-                    3'd4:    lo = eu_bypass2_payload.data[31:0];
-                    default: lo = eu_bypass3_payload.data[31:0];
-                endcase
-            end
+            case (byp_sel)
+                3'd0:    lo = wb_payload[0].data[31:0];
+                3'd1:    lo = wb_payload[1].data[31:0];
+                3'd2:    lo = wb_payload[(WB_LANES > 2) ? 2 : 0].data[31:0];
+                3'd3:    lo = eu_bypass1_payload.data[31:0];
+                3'd4:    lo = eu_bypass2_payload.data[31:0];
+                default: lo = eu_bypass3_payload.data[31:0];
+            endcase
             if (only32) begin
                 hi = 32'd0;
                 fp = fp_hi22_t'('0);
@@ -1338,8 +1324,11 @@ module rs_buffer
         end else begin : p_preview_active
         // Fanout-capped select controls per operand so Vivado replicates locally
         // across 86-bit datapaths instead of routing one fo=270 select net.
+        // Decouple late 32-bit `eu_bypass4` (speculative load-hit bypass) out of the
+        // 6:1 `byp_sel` mux into a dedicated final 2:1 mux on `lo[31:0]` only.
         (* max_fanout = 32 *) logic [2:0] a_ram_sel, a_byp_sel, b_ram_sel, b_byp_sel;
         (* max_fanout = 32 *) logic       a_use_eu0, a_use_byp, b_use_eu0, b_use_byp;
+        (* max_fanout = 16 *) logic       a_use_eu4, b_use_eu4;
         preview_sel_t ps_a_w, ps_b_w, ps_f_w;
         logic b0_ok_w, b1_ok_w, b2_ok_w, b3_ok_w, b4_ok_w;
         assign b0_ok_w = (p != 2 || RS_STD_EU_BYPASS) && eu_bypass0_valid;
@@ -1350,15 +1339,15 @@ module rs_buffer
         assign ps_a_w  = encode_preview_src(
             resident[preview_index[p]].a.ready, resident[preview_index[p]].a.device,
             resident[preview_index[p]].a.tag, a_src_q[preview_index[p]],
-            wb_match_a[preview_index[p]], b0_ok_w, b1_ok_w, b2_ok_w, b3_ok_w, b4_ok_w);
+            wb_match_a[preview_index[p]], b0_ok_w, b1_ok_w, b2_ok_w, b3_ok_w);
         assign ps_b_w  = (p != 2) ? encode_preview_src(
             resident[preview_index[p]].b.ready, resident[preview_index[p]].b.device,
             resident[preview_index[p]].b.tag, b_src_q[preview_index[p]],
-            wb_match_b[preview_index[p]], b0_ok_w, b1_ok_w, b2_ok_w, b3_ok_w, b4_ok_w) : '0;
+            wb_match_b[preview_index[p]], b0_ok_w, b1_ok_w, b2_ok_w, b3_ok_w) : '0;
         assign ps_f_w  = (p != 2) ? encode_preview_src(
             resident[preview_index[p]].f.ready, 1'b0,
             resident[preview_index[p]].f.tag, f_src_q[preview_index[p]],
-            wb_match_f[preview_index[p]], b0_ok_w, b1_ok_w, b2_ok_w, b3_ok_w, 1'b0) : '0;
+            wb_match_f[preview_index[p]], b0_ok_w, b1_ok_w, b2_ok_w, b3_ok_w) : '0;
         assign a_ram_sel = ps_a_w.ram_sel;
         assign a_byp_sel = ps_a_w.byp_sel;
         assign a_use_eu0 = ps_a_w.use_eu0;
@@ -1367,9 +1356,21 @@ module rs_buffer
         assign b_byp_sel = ps_b_w.byp_sel;
         assign b_use_eu0 = ps_b_w.use_eu0;
         assign b_use_byp = ps_b_w.use_byp;
+        if (L1D_VIPT_FAST_HIT_EN && !COMPACT_MUX8 && (p < 2)) begin : gen_eu4_late
+            // Pre-evaluate tag match against registered `eu_bypass4_tag` so late
+            // `eu_bypass4_valid` enters only at the final 2-input gate (`a_use_eu4`).
+            (* keep = "true" *) logic a_want_eu4, b_want_eu4;
+            assign a_want_eu4 = !ps_a_w.ready && src_tag_eq(resident[preview_index[p]].a.tag, eu_bypass4_tag);
+            assign b_want_eu4 = !ps_b_w.ready && src_tag_eq(resident[preview_index[p]].b.tag, eu_bypass4_tag);
+            assign a_use_eu4  = b4_ok_w && a_want_eu4;
+            assign b_use_eu4  = b4_ok_w && b_want_eu4;
+        end else begin : gen_no_eu4_late
+            assign a_use_eu4  = 1'b0;
+            assign b_use_eu4  = 1'b0;
+        end
 
         // 32: assemble dispatched preview entry from parallel RAM + early-bypass muxes
-        // followed by a single final 3:1 LUT4 mux for late `eu_bypass0`.
+        // followed by a single final 3:1 LUT4 mux for late `eu_bypass0` and 2:1 `eu_bypass4` on lo32.
         always_comb begin : preview_dispatch
             rs_entry_t row_entry;
             logic [INDEX_BITS-1:0] pidx;
@@ -1386,14 +1387,14 @@ module rs_buffer
                 init_a_fp_preview[0][p], init_a_fp_preview[(LANES > 1) ? 1 : 0][p], init_a_fp_preview[(LANES > 2) ? 2 : 0][p],
                 wb_a_preview[0][p], wb_a_preview[1][p], wb_a_preview[(WB_LANES > 2) ? 2 : 0][p],
                 wb_a_fp_preview[0][p], wb_a_fp_preview[1][p], wb_a_fp_preview[(WB_LANES > 2) ? 2 : 0][p]);
-            byp_a = mux_preview_byp(a_byp_sel, PORT1_32BIT && p == 1, L1D_VIPT_FAST_HIT_EN && !COMPACT_MUX8 && (p < 2));
+            byp_a = mux_preview_byp(a_byp_sel, PORT1_32BIT && p == 1);
             pv_a  = a_use_eu0 ? eu0_v : (a_use_byp ? byp_a : ram_a);
 
             preview_entry[p]          = row_entry;
-            preview_entry[p].a.ready  = ps_a_w.ready;
-            preview_entry[p].a.data   = pv_a.data;
+            preview_entry[p].a.ready  = ps_a_w.ready || a_use_eu4;
+            preview_entry[p].a.data   = {pv_a.data[63:32], a_use_eu4 ? eu_bypass4_data : pv_a.data[31:0]};
             preview_entry[p].a.fp_hi  = pv_a.fp_hi;
-            preview_entry[p].a.device = ps_a_w.dev;
+            preview_entry[p].a.device = a_use_eu4 ? 1'b0 : ps_a_w.dev;
 
             ram_b = '0; byp_b = '0; pv_b = '0;
             f_ram_w = 13'd0; f_byp_w = 13'd0; f_word = 13'd0;
@@ -1418,7 +1419,7 @@ module rs_buffer
                     init_b_fp_preview[0][p], init_b_fp_preview[(LANES > 1) ? 1 : 0][p], init_b_fp_preview[(LANES > 2) ? 2 : 0][p],
                     wb_b_preview[0][p], wb_b_preview[1][p], wb_b_preview[(WB_LANES > 2) ? 2 : 0][p],
                     wb_b_fp_preview[0][p], wb_b_fp_preview[1][p], wb_b_fp_preview[(WB_LANES > 2) ? 2 : 0][p]);
-                byp_b = mux_preview_byp(b_byp_sel, PORT1_32BIT && p == 1, L1D_VIPT_FAST_HIT_EN && !COMPACT_MUX8 && (p < 2));
+                byp_b = mux_preview_byp(b_byp_sel, PORT1_32BIT && p == 1);
                 pv_b  = b_use_eu0 ? eu0_v : (b_use_byp ? byp_b : ram_b);
 
                 if (COMPACT_MUX8) begin
@@ -1458,10 +1459,10 @@ module rs_buffer
                 f_word = ps_f_w.use_eu0 ? extract_wb_flags(eu_bypass0_payload, row_entry.u.flags_local) :
                          ps_f_w.use_byp ? f_byp_w : f_ram_w;
 
-                preview_entry[p].b.ready       = ps_b_w.ready;
-                preview_entry[p].b.data        = pv_b.data;
+                preview_entry[p].b.ready       = ps_b_w.ready || b_use_eu4;
+                preview_entry[p].b.data        = {pv_b.data[63:32], b_use_eu4 ? eu_bypass4_data : pv_b.data[31:0]};
                 preview_entry[p].b.fp_hi       = pv_b.fp_hi;
-                preview_entry[p].b.device      = ps_b_w.dev;
+                preview_entry[p].b.device      = b_use_eu4 ? 1'b0 : ps_b_w.dev;
                 preview_entry[p].f.ready       = ps_f_w.ready;
                 preview_entry[p].f.data        = f_word[12:6];
                 preview_entry[p].f.flags_valid = f_word[5:0];
